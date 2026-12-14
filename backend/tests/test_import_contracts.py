@@ -586,6 +586,18 @@ class CurrentLetterboxdMarkupTests(unittest.TestCase):
         self.assertTrue(scraper._declares_empty(empty, "lists"))
         self.assertEqual(scraper._extract_rating(rating), 3.5)
 
+    def test_watchlist_accepts_title_count_but_not_a_generic_empty_heading(self) -> None:
+        for header, expected in (("wants to see 0&nbsp;titles", True),
+                                 ("wants to see 20 titles", False), ("", False)):
+            with self.subTest(header=header):
+                soup = BeautifulSoup(
+                    f'<main><h1>Viewer {header}</h1>'
+                    '<section class="empty-text"><h2>No titles yet</h2></section></main>',
+                    'html.parser',
+                )
+                self.assertEqual(EnhancedLetterboxdScraper._declares_empty(soup, 'watchlist'), expected)
+                self.assertFalse(EnhancedLetterboxdScraper._declares_empty(soup, 'films'))
+
     def test_rewatch_status_is_read_from_the_table_cell_not_the_icon_span(self) -> None:
         markup = BeautifulSoup(
             """

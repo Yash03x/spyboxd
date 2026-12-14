@@ -355,21 +355,20 @@ def _reconcile_legacy_rows(
     seen_rating_ids = set()
     ratings_by_movie_id: Dict[int, Rating] = {}
     pending_title_updates: List[Tuple[Rating, str, Optional[int]]] = []
+    pending_replacements: List[Rating] = []
     for payload in legacy_movies.values():
         identity = payload["identity"]
         movie = resolver.resolve(identity)
         legacy_key = (normalize_title(payload["movie_title"]), payload["movie_year"])
         rating = ratings_by_movie.get(movie.id) or ratings_by_legacy_key.get(legacy_key)
         conflicting_rating = all_ratings_by_legacy_key.get(legacy_key)
-        if (
+        title_occupied = (
             rating is None
             and conflicting_rating is not None
             and conflicting_rating.movie_id != movie.id
-        ):
-            # The legacy table cannot represent two canonical movies sharing a
-            # title/year because of its compatibility uniqueness constraint.
-            # Never steal the existing row from another ProfileFilm; the
-            # normalized ProfileFilm below remains the source of truth.
+        )
+        if title_occupied and not films_authoritative:
+            # A partial source cannot retire an existing alias.
             continue
         created_rating = rating is None
         if created_rating:
@@ -378,7 +377,13 @@ def _reconcile_legacy_rows(
                 movie_id=movie.id,
                 first_seen_profile_sync_id=sync.id,
             )
-            db.add(rating)
+            if title_occupied:
+                # Full bundles are keyed by title/year. A feed-only alias
+                # can still occupy that key until stale rows are detached
+                # below. Defer the new row, never repoint the old film's ID.
+                pending_replacements.append(rating)
+            else:
+                db.add(rating)
         rating.movie_id = movie.id
         rating.last_seen_profile_sync_id = sync.id
         rating.removed_at = None
@@ -404,8 +409,9 @@ def _reconcile_legacy_rows(
             rating.tags = payload["tags"]
         rating.film_slug = payload["film_slug"] or rating.film_slug
         rating.poster_url = payload["poster_url"] or rating.poster_url
-        db.flush()
-        seen_rating_ids.add(rating.id)
+        if not title_occupied:
+            db.flush()
+            seen_rating_ids.add(rating.id)
         ratings_by_movie_id[movie.id] = rating
 
     if films_authoritative:
@@ -420,7 +426,7 @@ def _reconcile_legacy_rows(
                 synchronize_session=False,
             )
             db.query(Rating).filter(Rating.id.in_(stale_rating_ids)).delete(
-                synchronize_session=False
+                synchronize_session="fetch"
             )
     db.flush()
 
@@ -428,6 +434,9 @@ def _reconcile_legacy_rows(
         rating.movie_title = title
         rating.movie_year = year
     db.flush()
+    if pending_replacements:
+        db.add_all(pending_replacements)
+        db.flush()
 
     existing_reviews = db.query(Review).filter(Review.profile_id == profile_id).all()
     reviews_by_key = {

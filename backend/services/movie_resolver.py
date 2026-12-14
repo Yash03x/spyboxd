@@ -114,6 +114,18 @@ class MovieResolver:
     def _merge_metadata(self, movie: Movie, identity: MovieIdentity) -> None:
         if identity.letterboxd_id and not movie.letterboxd_id:
             movie.letterboxd_id = identity.letterboxd_id
+        elif (
+            identity.letterboxd_id
+            and movie.letterboxd_id != identity.letterboxd_id
+            and movie.canonical_key == identity.canonical_key
+            and identity.letterboxd_slug
+            and movie.letterboxd_slug == identity.letterboxd_slug
+            and movie.normalized_title == identity.normalized_title
+            and movie.release_year == identity.release_year
+        ):
+            # Repair a split key left by a previous import. A reused slug
+            # alone is never sufficient to replace a stable numeric ID.
+            movie.letterboxd_id = identity.letterboxd_id
         if identity.letterboxd_slug and not movie.letterboxd_slug:
             movie.letterboxd_slug = identity.letterboxd_slug
         # Every source funnels through the resolver, so normalising here keeps
@@ -137,6 +149,14 @@ class MovieResolver:
 
         # Promote a title-only fallback key after a stable Letterboxd identifier arrives,
         # but only when the desired key is not already owned by another movie.
+        if not movie.letterboxd_id or movie.letterboxd_id == identity.letterboxd_id:
+            self._promote_key(movie, identity)
+
+        movie.last_seen_profile_sync_id = self.profile_sync_id
+        self.db.flush()
+        self._cache(movie, identity)
+
+    def _promote_key(self, movie: Movie, identity: MovieIdentity) -> None:
         if movie.canonical_key != identity.canonical_key and (
             identity.letterboxd_id or identity.letterboxd_slug
         ):
@@ -150,10 +170,6 @@ class MovieResolver:
             )
             if conflict is None:
                 movie.canonical_key = identity.canonical_key
-
-        movie.last_seen_profile_sync_id = self.profile_sync_id
-        self.db.flush()
-        self._cache(movie, identity)
 
     def _cache(self, movie: Movie, identity: MovieIdentity) -> None:
         self._by_key[identity.canonical_key] = movie

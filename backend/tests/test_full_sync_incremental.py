@@ -387,6 +387,31 @@ def test_full_import_renames_retained_rating_after_removing_stale_title_collisio
     assert stale_film.removed_at is not None
 
 
+def test_full_import_replaces_stale_alias_when_canonical_film_has_no_legacy_row(database, tmp_path):
+    profile = _create_profile(database)
+    first = tmp_path / "alias"
+    _write_full_html_bundle(first, films=[_movie("New Title", 2026, "alias", rating=3.0)])
+    _import_bundle(database, profile, first)
+    stale_id = _movie_id(database, "alias")
+
+    # A full source identifies a movie with the same title/year but a
+    # different stable ID and URL from the stale, feed-derived alias.
+    canonical = _movie("New Title", 2026, "canonical", rating=4.5)
+    canonical.update(Slug="new-title-2026", Film_URL="https://letterboxd.com/film/new-title-2026/")
+    second = tmp_path / "canonical"
+    _write_full_html_bundle(second, films=[canonical])
+    _import_bundle(database, profile, second)
+
+    replacement_id = _movie_id(database, "canonical")
+    assert replacement_id is not None and replacement_id != stale_id
+    rating = database.query(Rating).filter_by(profile_id=profile.id).one()
+    assert (rating.movie_id, rating.rating) == (replacement_id, 4.5)
+    active = database.query(ProfileFilm).filter_by(profile_id=profile.id, removed_at=None).one()
+    assert (active.movie_id, active.legacy_rating_id) == (replacement_id, rating.id)
+    stale = database.query(ProfileFilm).filter_by(profile_id=profile.id, movie_id=stale_id).one()
+    assert stale.removed_at is not None and stale.legacy_rating_id is None
+
+
 def test_second_full_import_updates_review_rows_in_place(database, tmp_path):
     profile = _create_profile(database)
 
