@@ -48,6 +48,21 @@ def test_relative_film_link_is_stored_absolute():
     db.close()
 
 
+def test_movie_id_repairs_only_a_split_key_with_matching_source_evidence():
+    with _session() as db:
+        movie = MovieResolver(db, profile_sync_id=1).resolve(_identity())
+        movie.letterboxd_id = "old-id"
+        db.flush()
+        MovieResolver(db, profile_sync_id=2).resolve(_identity())
+        assert movie.letterboxd_id == "51896"
+        assert movie.canonical_key == "letterboxd:51896"
+        MovieResolver(db, profile_sync_id=3).resolve(_identity(letterboxd_id=None))
+        assert movie.canonical_key == "letterboxd:51896"
+        MovieResolver(db, profile_sync_id=4).resolve(_identity(letterboxd_id="different-id"))
+        assert movie.letterboxd_id == "51896"
+        assert movie.canonical_key == "letterboxd:51896"
+
+
 def test_placeholder_poster_is_never_persisted():
     # Letterboxd resolves posters client-side; the scraped src is a static
     # placeholder that would otherwise block TMDB artwork forever.

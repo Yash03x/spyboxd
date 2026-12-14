@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd Profile Refresh"
+  short_description: "Check freshness and reconcile Letterboxd imports"
+  default_prompt: "Use $spyboxd-profile-refresh to check which Letterboxd profiles need a full sync and report coverage without changing data."

@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.database.models import (
     Base,
     Movie,
+    MovieEnrichment,
     MovieList,
     Profile,
     ProfileDataChange,
@@ -96,6 +97,7 @@ class ProfileChangePersistenceTests(TestCase):
             Profile.__table__,
             ProfileSync.__table__,
             Movie.__table__,
+            MovieEnrichment.__table__,
             MovieList.__table__,
             ProfileFilm.__table__,
             WatchEvent.__table__,
@@ -251,6 +253,15 @@ class ProfileChangePersistenceTests(TestCase):
         serialized = str(change.before_payload) + str(change.after_payload)
         self.assertNotIn("private-old-review-digest", serialized)
         self.assertNotIn("private-new-review-digest", serialized)
+
+        self.movie.poster_url = "https://letterboxd.com/film/heat/image-150/"
+        self.db.commit()
+        changes = get_recent_profile_changes(self.db, usernames=["viewer"])["changes"]
+        self.assertIsNone(changes[0]["movie"]["poster_url"])
+        self.db.add(MovieEnrichment(movie_id=self.movie.id, poster_path="/heat.jpg"))
+        self.db.commit()
+        changes = get_recent_profile_changes(self.db, usernames=["viewer"])["changes"]
+        self.assertEqual(changes[0]["movie"]["poster_url"], "https://image.tmdb.org/t/p/w92/heat.jpg")
 
     def test_latest_sync_feed_does_not_resurface_older_changes(self):
         current_sync = ProfileSync(

@@ -4,8 +4,6 @@ import React from 'react';
 import Rail from './Rail';
 import StatusBar from './StatusBar';
 import TabRow from './TabRow';
-import ExploreGuide from './ExploreGuide';
-import SavedWorkspace from './SavedWorkspace';
 import { getTab, type SectionDef } from './sections';
 
 export interface TerminalShellProps {
@@ -34,26 +32,20 @@ export default function TerminalShell({ section, tabId, controls, children }: Te
   const tab = getTab(section, tabId);
 
   return (
-    <div className="terminal-root flex min-h-screen items-stretch pb-[64px] md:pb-0">
+    <div className="terminal-root spy-shell flex min-h-screen items-stretch" data-section={section.id}>
       <a href="#main-content" className="sr-only z-[100] rounded bg-term-bg px-4 py-3 text-term-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2">Skip to insights</a>
       <Rail active={section.id} />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <StatusBar section={section} tab={tab} />
+        <StatusBar section={section} />
 
-        <header className="px-[14px] pt-[14px]">
-          <div className="flex flex-wrap items-baseline gap-[10px]">
-            <h1 className="m-0 font-term-sans text-t20 font-bold tracking-head text-term-ink">
-              {section.name}
-            </h1>
-            <span className="font-term-sans text-t11 text-term-muted">{section.question}</span>
-          </div>
-          <p className="m-0 mt-[6px] max-w-[54rem] font-term-sans text-t115 text-term-ink3">
-            {section.blurb}
-          </p>
-          <ExploreGuide />
-          <SavedWorkspace />
-        </header>
+        {section.id !== 'overview' ? (
+          <header className="spy-page-heading">
+            <h1>{section.name}</h1>
+            <p>{section.question}</p>
+            <p className="spy-page-help">{section.blurb}</p>
+          </header>
+        ) : null}
 
         <TabRow section={section} active={tab} />
 
@@ -62,8 +54,7 @@ export default function TerminalShell({ section, tabId, controls, children }: Te
         <main
           id="main-content"
           tabIndex={-1}
-          className="grid items-start gap-3 p-[14px]"
-          style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(400px,100%),1fr))' }}
+          className="spy-panels"
         >
           {children}
         </main>

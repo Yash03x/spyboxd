@@ -37,7 +37,7 @@ test('Overview renders the eight panels, each naming the table it reads', async 
     'MARATHON DAYS',
     'EXPLORE BEYOND THE OVERVIEW',
   ]) {
-    await expect(page.getByText(`▸ ${title}`, { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   }
 
   // Every panel header carries the table it reads, so no figure on the page is
@@ -53,6 +53,50 @@ test('the status bar names the section and the rail marks it active', async ({ p
     'aria-current',
     'page',
   );
+});
+
+test('keyboard search opens a profile, keeps the group, and returns focus on Escape', async ({ page }) => {
+  await page.goto('/overview?profiles=alpha&profiles=bravo');
+  const search = page.getByRole('button', { name: /Find a stat, profile or group trend/ });
+  await expect(page.getByRole('region', { name: 'EVERYONE WE ARE WATCHING' }).getByText('@bravo')).toBeVisible();
+  await search.focus();
+  await page.keyboard.press('Control+k');
+  const input = page.getByRole('searchbox', { name: 'What would you like to explore?' });
+  await expect(input).toBeFocused();
+  await input.fill('nomatchingstat');
+  await expect(page.getByText('No matches.', { exact: false })).toBeVisible();
+  await input.press('Escape');
+  await expect(search).toBeFocused();
+  await search.click();
+  await expect(input).toHaveValue('');
+  await input.fill('@bravo');
+  await input.press('ArrowDown');
+  await expect(page.getByRole('dialog').getByRole('link', { name: /@bravo/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('▸ @BRAVO', { exact: false })).toBeVisible();
+  expect(new URL(page.url()).searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
+});
+
+test('a group trends search opens the closest title first and retains the group', async ({ page }) => {
+  await page.goto('/overview?profiles=alpha&profiles=bravo');
+  await page.getByRole('button', { name: /Find a stat, profile or group trend/ }).click();
+  const search = page.getByRole('searchbox', { name: 'What would you like to explore?' });
+  await search.fill('group trends');
+  await search.press('Enter');
+  await expect(page.getByRole('heading', { name: /THE GROUP OVER TIME/ })).toBeVisible();
+  expect(new URL(page.url()).searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
+});
+
+test('the monthly chart exposes exact counts and the partial-month warning on tap', async ({ page }) => {
+  await page.goto('/overview');
+  const chart = page.getByRole('region', { name: 'THE LAST TWELVE MONTHS' });
+  const label = 'July 2026, month to date: 90 watch events; 70 unique films; average rating 3.9';
+  const july = chart.getByRole('button', { name: label });
+  await july.click();
+  await expect(july).toHaveAttribute('aria-pressed', 'true');
+  await expect(chart.getByRole('status')).toHaveText(label);
+  await july.click();
+  await expect(july).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('a profile with no join date shows when it started logging, never a guess', async ({ page }) => {

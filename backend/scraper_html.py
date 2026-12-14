@@ -269,6 +269,7 @@ class EnhancedLetterboxdScraper:
                 'no films in this watchlist',
                 'empty watchlist',
                 'wants to see 0 films',
+                'wants to see 0 titles',
                 'no films yet',
             ),
             'lists': ('no lists', 'hasn\u2019t made any lists', "hasn't made any lists"),

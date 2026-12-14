@@ -33,10 +33,10 @@ export function CoWatchMatrix({
 }: CoWatchMatrixProps) {
   const maxOverlap = Math.max(1, ...overlaps.flat());
   const maxGap = Math.max(0.01, ...gaps.flat().map((value) => value ?? 0));
-  const columns = `repeat(${labels.length + 1},minmax(64px,1fr))`;
+  const columns = `minmax(112px, 1fr) repeat(${labels.length},minmax(84px,1fr))`;
 
   const cells: Array<{ key: string; value: string; background: string; color: string; size: string }> =
-    [{ key: 'corner', value: '', background: 'transparent', color: 'var(--muted)', size: '9px' }];
+    [{ key: 'corner', value: '', background: 'transparent', color: 'var(--muted)', size: '11px' }];
 
   labels.forEach((label) => {
     cells.push({
@@ -44,7 +44,7 @@ export function CoWatchMatrix({
       value: label,
       background: 'transparent',
       color: 'var(--muted)',
-      size: '9px',
+      size: '11px',
     });
   });
 
@@ -54,7 +54,7 @@ export function CoWatchMatrix({
       value: rowLabel,
       background: 'transparent',
       color: 'var(--muted)',
-      size: '9px',
+      size: '11px',
     });
     labels.forEach((_, j) => {
       if (i === j) {
@@ -73,8 +73,8 @@ export function CoWatchMatrix({
           key: `${i}-${j}`,
           value: value ? value.toLocaleString() : '—',
           background: heatBackground(value, maxOverlap),
-          color: 'var(--ink)',
-          size: '10.5px',
+          color: value / maxOverlap > 0.53 ? 'var(--onaccent)' : 'var(--ink)',
+          size: '12px',
         });
       } else {
         const value = gaps[i]?.[j];
@@ -92,22 +92,24 @@ export function CoWatchMatrix({
                 : value >= maxGap * 0.85
                   ? 'var(--bad)'
                   : 'var(--ink3)',
-          size: '10.5px',
+          size: '12px',
         });
       }
     });
   });
 
   return (
-    <div className="overflow-x-auto">
+    <div className="spy-matrix overflow-x-auto" role="region" aria-label="Profile comparisons" tabIndex={0}>
       <div style={{ minWidth }} className="px-[10px] py-[9px]">
         <div className="grid gap-[2px]" style={{ gridTemplateColumns: columns }}>
-          {cells.map((item) => (
+          {cells.map((item, index) => (
             <span
               key={item.key}
               className="terminal-num grid place-items-center"
+              data-head={index <= labels.length || undefined}
+              data-row={index % (labels.length + 1) === 0 || undefined}
               style={{
-                height: cellHeight,
+                minHeight: cellHeight,
                 background: item.background,
                 color: item.color,
                 fontSize: item.size,
@@ -168,7 +170,7 @@ export function CalendarHeat({
                 style={{
                   height: cellHeight,
                   background: heatBackground(value, max),
-                  color: value > 0 ? 'var(--ink)' : 'transparent',
+                  color: value > 0 ? (value / max > 0.53 ? 'var(--onaccent)' : 'var(--ink)') : 'transparent',
                 }}
               >
                 {value > 0 ? value : ''}

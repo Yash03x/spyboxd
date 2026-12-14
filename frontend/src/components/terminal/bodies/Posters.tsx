@@ -1,5 +1,6 @@
 'use client';
 
+import { Film } from 'lucide-react';
 import Image from 'next/image';
 import React from 'react';
 
@@ -21,7 +22,7 @@ export interface PosterDatum {
 }
 
 /**
- * The 34×44 slot is drawn as a striped placeholder when a film has no poster.
+ * The 34×44 slot is drawn as a film icon when a film has no poster.
  * Films with no poster are the subject of Films › Gaps, so hiding the row
  * would hide the very thing that tab is about.
  *
@@ -29,31 +30,25 @@ export interface PosterDatum {
  * broken image: a stale poster path is our problem to absorb, not something to
  * show the reader as a torn icon.
  */
-function PosterSlot({ url, alt }: { url?: string | null; alt: string }) {
-  const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => setFailed(false), [url]);
-
-  if (url && !failed) {
+export function PosterSlot({ url, alt }: { url?: string | null; alt: string }) {
+  const [failedUrl, setFailedUrl] = React.useState<string>();
+  if (url && url !== failedUrl) {
     return (
       <Image
         src={url}
         alt={alt}
         width={34}
         height={44}
-        className="h-[44px] w-[34px] object-cover"
+        className="spy-poster object-cover" referrerPolicy="no-referrer"
         unoptimized
-        onError={() => setFailed(true)}
+        onError={() => setFailedUrl(url)}
       />
     );
   }
   return (
-    <span
-      className="block h-[44px] w-[34px]"
-      style={{
-        background:
-          'linear-gradient(135deg, var(--poster1) 0 4px, var(--poster2) 4px 8px)',
-      }}
-    />
+    <span className="spy-poster grid place-items-center bg-term-track text-term-muted" aria-hidden>
+      <Film size={16} />
+    </span>
   );
 }
 

@@ -32,7 +32,7 @@ export default function Bars({ items, max }: BarsProps) {
   const ceiling = max ?? (largest > 0 ? largest : 1);
 
   return (
-    <div>
+    <div className="spy-bars">
       {items.map((item, index) => (
         <div
           key={`${item.name}-${index}`}
@@ -40,13 +40,11 @@ export default function Bars({ items, max }: BarsProps) {
           style={{ gridTemplateColumns: 'minmax(96px,1.4fr) minmax(60px,2fr) auto' }}
         >
           <span className="min-w-0 truncate font-term-sans text-t11 text-term-ink2">{item.name}</span>
-          <span className="relative block h-[7px] overflow-hidden bg-term-track">
+          <span className="relative block h-[8px] overflow-hidden rounded-sm bg-term-track">
             <span
               className="absolute inset-y-0 left-0"
               style={{
-                // A 2% floor keeps a real-but-tiny value visible; zero rows
-                // still read as zero because the number beside them says so.
-                width: `${Math.max(2, Math.round((item.weight / ceiling) * 100))}%`,
+                width: `${ceiling > 0 ? Math.min(100, Math.max(0, item.weight / ceiling * 100)) : 0}%`,
                 background: item.tone ?? 'var(--accent)',
               }}
             />

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd UI"
+  short_description: "Design and improve Spyboxd dashboards and navigation"
+  default_prompt: "Use $spyboxd-ui to improve the Spyboxd dashboard while preserving the selected group and saved statistics."

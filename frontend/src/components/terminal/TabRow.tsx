@@ -41,12 +41,7 @@ export default function TabRow({ section, active }: { section: SectionDef; activ
     <div
       ref={rowRef}
       role="tablist"
-      // The status bar is one 34px row only from `md` up; below that it
-      // wraps onto a second line and is roughly 60px tall, so pinning the
-      // tabs at 34px slid them under it on a phone. Not sticky at all
-      // below `md`: the wrapped bar already eats enough of a small
-      // viewport without a second fixed strip under it.
-      className="z-40 mt-3 flex items-stretch overflow-x-auto border-b border-term-rule bg-term-bg px-[14px] md:sticky md:top-[34px]"
+      className="spy-tabs sticky z-40 flex items-stretch overflow-x-auto border-b border-term-rule bg-term-bg"
     >
       {section.tabs.map((tab) => {
         const isActive = tab.id === active.id;
@@ -58,13 +53,13 @@ export default function TabRow({ section, active }: { section: SectionDef; activ
             role="tab"
             aria-selected={isActive}
             scroll={false}
-            className="relative shrink-0 px-4 pb-[9px] pt-2 font-term text-t11 font-bold tracking-tab no-underline hover:no-underline"
+            className="relative shrink-0 px-4 py-3 font-term-sans text-xs font-semibold tracking-tab no-underline hover:no-underline"
             style={{ color: isActive ? 'var(--accent)' : 'var(--muted)' }}
           >
             {tab.label}
             <span className="ml-[7px] text-t95 font-normal text-term-dim">{tab.panels}</span>
             <span
-              className="absolute inset-x-0 bottom-[-1px] h-[2px]"
+              className="absolute inset-x-0 bottom-0 h-[2px]"
               style={{ background: isActive ? 'var(--accent)' : 'transparent' }}
             />
           </Link>

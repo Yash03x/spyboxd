@@ -9,6 +9,8 @@ from sqlalchemy import false, func
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from database.models import (
+    Movie,
+    MovieEnrichment,
     MovieList,
     MovieListItem,
     Profile,
@@ -21,6 +23,7 @@ from database.models import (
     WatchEvent,
     WatchlistItem,
 )
+from services.film_artwork import film_poster_url
 
 
 def _utcnow() -> datetime:
@@ -563,6 +566,11 @@ def get_recent_profile_changes(
     bounded_limit = min(max(int(limit), 1), 100)
     query = (
         db.query(ProfileDataChange, Profile, MovieList)
+        .options(
+            joinedload(ProfileDataChange.movie)
+            .joinedload(Movie.enrichment)
+            .load_only(MovieEnrichment.poster_path)
+        )
         .join(Profile, Profile.id == ProfileDataChange.profile_id)
         .outerjoin(MovieList, MovieList.id == ProfileDataChange.movie_list_id)
         .filter(Profile.is_active.is_(True))
@@ -614,7 +622,7 @@ def get_recent_profile_changes(
                         "id": movie.id,
                         "title": movie.title,
                         "year": movie.release_year,
-                        "poster_url": movie.poster_url,
+                        "poster_url": film_poster_url(movie, movie.enrichment, size="w92"),
                     }
                     if movie is not None
                     else None

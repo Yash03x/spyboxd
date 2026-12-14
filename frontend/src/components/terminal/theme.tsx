@@ -54,11 +54,11 @@ export function ThemeToggle() {
     <button
       type="button"
       onClick={toggle}
-      title="Toggle light mode"
-      className="inline-flex items-center gap-[5px] rounded-[3px] border border-term-rule px-[7px] py-[3px] font-term text-t105 text-term-ink3 hover:border-term-accent hover:text-term-accent"
+      title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+      aria-label={theme === 'light' ? 'DARK' : 'LIGHT'}
+      className="spy-icon-button"
     >
-      <Icon size={11} aria-hidden />
-      {theme === 'light' ? 'DARK' : 'LIGHT'}
+      <Icon size={20} strokeWidth={1.8} aria-hidden />
     </button>
   );
 }

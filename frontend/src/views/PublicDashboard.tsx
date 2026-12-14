@@ -5,11 +5,12 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
+import { Wordmark } from '../components/terminal/Rail';
 import Panel from '../components/terminal/Panel';
 import Bars from '../components/terminal/bodies/Bars';
 import Notes from '../components/terminal/bodies/Notes';
 import Rows, { cell } from '../components/terminal/bodies/Rows';
-import Spark from '../components/terminal/bodies/Spark';
+import MonthlyActivity from '../components/terminal/bodies/MonthlyActivity';
 import { BarsSkeleton, PanelError, PanelSkeleton } from '../components/terminal/states';
 import { ThemeToggle } from '../components/terminal/theme';
 import { publicDashboardApi } from '../services/api';
@@ -20,8 +21,6 @@ const STAR_LABEL: Record<string, string> = {
   '5.0': '★★★★★', '4.5': '★★★★½', '4.0': '★★★★', '3.5': '★★★½', '3.0': '★★★',
   '2.5': '★★½', '2.0': '★★', '1.5': '★½', '1.0': '★', '0.5': '½',
 };
-
-const MONTH_INITIAL = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 
 /**
  * The signed-out landing page. Deliberately outside the six sections — no rail,
@@ -44,22 +43,13 @@ export default function PublicDashboard() {
   const renderShell = (content: ReactNode) => (
     <main className="terminal-root min-h-screen" data-testid="public-dashboard">
       <PublicHeader isSignedIn={isSignedIn} />
-      <div className="px-[14px] pt-[14px]">
-        <div className="flex flex-wrap items-baseline gap-[10px]">
-          <h1 className="m-0 max-w-4xl font-term-sans text-t20 font-bold tracking-head text-term-ink">
-            Movie activity at a glance, without exposing anyone&apos;s profile.
-          </h1>
+      <div className="spy-public-content">
+        <div className="spy-page-heading">
+          <h1>Movie activity at a glance, without exposing anyone&apos;s profile.</h1>
+          <p>These are database-wide totals and anonymous distributions. Sign in to choose the profiles
+            you monitor, compare people, and investigate same-day watches.</p>
         </div>
-        <p className="m-0 mt-[6px] max-w-[54rem] font-term-sans text-t115 text-term-ink3">
-          These are database-wide totals and anonymous distributions. Sign in to choose the profiles
-          you monitor, compare people, and investigate same-day watches.
-        </p>
-      </div>
-      <div
-        className="grid items-start gap-3 p-[14px]"
-        style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(400px,100%),1fr))' }}
-      >
-        {content}
+        <div className="spy-panels">{content}</div>
       </div>
     </main>
   );
@@ -67,10 +57,10 @@ export default function PublicDashboard() {
   if (dashboardQuery.isLoading) {
     return renderShell(
       <>
-        <Panel title="THE WHOLE DATABASE, IN FOUR NUMBERS" src="rollups">
+        <Panel title="THE WHOLE DATABASE, IN FOUR NUMBERS" src="rollups" placement="summary" wide>
           <PanelSkeleton rows={2} height={21} />
         </Panel>
-        <Panel title="HOW EVERYBODY RATES" src="ratings.rating">
+        <Panel title="HOW EVERYBODY RATES" src="ratings.rating" placement="ratings">
           <BarsSkeleton rows={10} />
         </Panel>
       </>,
@@ -136,23 +126,12 @@ export default function PublicDashboard() {
     ? `${partialLabel} is month to date and is excluded from the completed-month average, which is taken over ${completed.months} completed month${completed.months === 1 ? '' : 's'}.`
     : `Averaged over ${completed.months} completed month${completed.months === 1 ? '' : 's'}.`;
 
-  const sparkItems = activity.map((entry) => {
-    const month = Number(entry.month?.slice(5, 7) ?? '1') - 1;
-    return {
-      label: MONTH_INITIAL[Number.isNaN(month) ? 0 : month] ?? '?',
-      value: entry.movies_watched,
-      inner: entry.unique_movies ?? undefined,
-      display: entry.movies_watched === 0 ? '—' : String(entry.movies_watched),
-      partial: entry.is_partial,
-      hint: `${new Date(`${entry.month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })}${entry.is_partial ? ', month to date' : ''}: ${entry.movies_watched} watch events; ${entry.unique_movies ?? 0} unique films${entry.average_rating === null ? '' : `; average rating ${entry.average_rating}`}`,
-    };
-  });
-
   return renderShell(
     <>
       <Panel
         title="THE WHOLE DATABASE, IN FOUR NUMBERS"
         src="rollups · profiles · movies"
+        placement="summary" wide
         stats={[
           { big: stats.total_profiles.toLocaleString(), unit: 'PROFILES', tone: 'var(--accent)' },
           { big: stats.total_movies_tracked.toLocaleString(), unit: 'UNIQUE FILMS' },
@@ -167,7 +146,7 @@ export default function PublicDashboard() {
 
       <Panel
         title="HOW EVERYBODY RATES"
-        src="ratings.rating"
+        src="ratings.rating" placement="ratings"
         blurb="The whole distribution, not an average. Anonymous — a bar is a count of ratings, never a person."
       >
         <Bars items={ratingBars} />
@@ -176,7 +155,7 @@ export default function PublicDashboard() {
       <Panel
         title="ACTIVITY, MONTH BY MONTH"
         src="watch_events.watched_date"
-        blurb="Full bar is watches. The lighter block inside it is films nobody in the database had logged before."
+        placement="months"
         stats={
           completed.months
             ? [
@@ -187,7 +166,7 @@ export default function PublicDashboard() {
         }
         caveat={activityCaveat}
       >
-        <Spark items={sparkItems} />
+        <MonthlyActivity activity={activity} />
       </Panel>
 
       <Panel
@@ -252,18 +231,8 @@ export default function PublicDashboard() {
 
 function PublicHeader({ isSignedIn }: { isSignedIn: boolean | undefined }) {
   return (
-    <header className="sticky top-0 z-50 flex h-[34px] items-center justify-between gap-4 border-b border-term-rule bg-term-bg2 px-3 text-t105">
-      <Link href="/" className="flex shrink-0 items-center gap-[10px] no-underline hover:no-underline" aria-label="Spyboxd public dashboard">
-        <span className="grid h-[22px] w-[22px] place-items-center rounded-[3px] bg-term-accent text-[11px] font-extrabold text-term-onaccent">
-          S
-        </span>
-        {/* Phone-width controls need this space more than a repeated wordmark
-            does. The S remains the visible home affordance, and the link's
-            accessible name still carries the full product name. */}
-        <span className="hidden font-bold tracking-crumb text-term-accent sm:inline">SPYBOXD</span>
-        <span className="hidden text-term-dim2 sm:inline">›</span>
-        <span className="hidden text-term-ink3 sm:inline">PUBLIC TOTALS</span>
-      </Link>
+    <header className="spy-public-header">
+      <Wordmark />
       <div className="flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto text-term-muted">
         {isSignedIn ? (
           <>
