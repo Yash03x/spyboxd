@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd Browser Checks"
+  short_description: "Verify Spyboxd on desktop and mobile in isolation"
+  default_prompt: "Use $spyboxd-browser-checks to verify the affected Spyboxd routes on desktop and mobile."
