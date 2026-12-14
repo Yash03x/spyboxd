@@ -43,6 +43,12 @@ export default defineConfig({
       ...(isCI ? {
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: `pk_live_${testClerkKey}`,
         CLERK_SECRET_KEY: `sk_live_${testClerkKey}`,
+        // Match the CI build in a clean checkout. Otherwise anonymous requests
+        // leave localhost for the placeholder Clerk account portal.
+        NEXT_PUBLIC_CLERK_SIGN_IN_URL: '/sign-in',
+        NEXT_PUBLIC_CLERK_SIGN_UP_URL: '/sign-up',
+        NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL: '/',
+        NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL: '/',
       } : {}),
     },
   },

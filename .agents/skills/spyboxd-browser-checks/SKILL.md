@@ -11,6 +11,7 @@ Run commands from `frontend/` with Node 24 and the locked dependencies. Read `pl
 
 - Check that port 3100 is free. If another process owns it, identify it; do not kill an unrelated process or reuse the user's server. Keep localhost:3000 and its `.next` build untouched.
 - Use the repository's CI-style runner. The Playwright web server supplies test-only authentication, uses `.next-e2e` and runs at localhost:3100. Never copy those auth settings into local environment files or a release. Do not put credentials in commands, screenshots or reports.
+- In a clean checkout, anonymous redirects must stay on the fixture server's `/sign-in` page. If a trace leaves localhost for the placeholder Clerk portal, compare the CI-only web server routes in `playwright.config.ts` with the build job in `.github/workflows/ci.yml`. Rebuild the fixture; do not supply a real key.
 - Do not inherit a CI artifact reuse setting for a fresh local build. A focused example:
 
 ```sh
