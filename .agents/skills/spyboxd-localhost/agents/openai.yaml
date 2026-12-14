@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd Localhost"
+  short_description: "Verify local services and safely apply an update"
+  default_prompt: "Use $spyboxd-localhost to check the local website, API, database readiness and worker health."

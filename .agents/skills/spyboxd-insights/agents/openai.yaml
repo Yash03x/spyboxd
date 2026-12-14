@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd Insights"
+  short_description: "Check film metrics, group trends and recommendations"
+  default_prompt: "Use $spyboxd-insights to verify a group trend against the underlying watch events and filters."

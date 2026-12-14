@@ -1,5 +1,7 @@
 .git
 .github
+.agents
+AGENTS.md
 .venv
 backend/venv
 frontend/node_modules
