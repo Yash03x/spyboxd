@@ -142,6 +142,53 @@ Refresh all configured profiles from the repository root with `PYTHONPATH=backen
 
 ## Research and your workspace
 
+Overview → **Wrapped** opens a personal or group film recap. Choose a completed
+profile and year (default 2026), or select **Group** and edit the group. The
+authenticated `GET /api/wrapped` requires a subject for Personal or an explicit
+selection of 2–50 completed profiles for Group (`group=true` and repeated
+`profiles`). Only active diary events count as watches and use the watch date.
+The current year ends today (UTC); comparisons
+stop at the same calendar date a year earlier, clamping leap day to February 28.
+**All stats** also includes the full prior year when different. Counts describe
+the recorded diary, not import completeness. Runtime and ratings use known
+entries; catalogue traits count distinct films once per label.
+
+The **LB twin** is drawn from completed profiles in the current scope, not
+just the currently selected group. It uses each film's latest rated watch
+in the period, with watch-event ID breaking same-day ties. At least five
+shared ratings, variation on both sides and positive Pearson correlation are
+required. Rank by `r × n / (n + 5)`, then larger sample, then username. Closest
+film overlap uses intersection over union, even for unrated films. Neither
+measure establishes that people watched together.
+
+**Circle** ranks all pairs in Group and compares the subject to all peers in
+Personal. An inverse match uses the most negative adjusted score; soulmate
+counts exact scores on at least five co-rated films. Clusters connect pairs
+with adjusted scores ≥0.35. A friendship highlight requires ten shared ratings
+in each year and an increase in r of at least 0.25 to a positive value. Samples
+can change. Firsts and 1–7 day echoes are based on first diary dates within the
+period, not historical premieres or claims of influence. Group awards use
+three or more raters (two for a pair), counting each person's last score once.
+
+**Taste** and **Microgenres** rank distinct films. Highest-rated labels need
+three rated films, weighting films equally after averaging viewers. Spyboxd
+pairs genres with filtered catalogue keywords, independently of Nanocrowd.
+Changes compare recorded labels, not lifetime discoveries. The country map
+shows presence, not volume; the ranked list also includes unmapped places.
+The local outline is derived from [Natural Earth 1:110m countries v5.1.2](https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson)
+(public domain, Equal Earth projection, simplified to integer SVG coordinates).
+
+**Highlights** uses current stored community averages and rating counts, not
+historical values. Watchlist additions, public lists, published reviews and
+comments use recorded source dates and can be partial. Still to see uses the
+current imported queues, excluding films in any selected member's active
+film state or diary. Franchise counts have no presumed completion totals.
+All-time list progress covers imported public lists only.
+
+**Export** creates a 1080 × 1350 summary PNG without handles or film titles,
+or personal files with names: print all chapters to PDF, save a side-by-side
+CSV or download the full JSON including the twin's rating evidence.
+
 Films → **Research** compares a chosen date range with the immediately preceding,
 equal-length period. Select an optional second group to compare like-for-like
 filters. Member-normalised rates distinguish group size from recorded activity;

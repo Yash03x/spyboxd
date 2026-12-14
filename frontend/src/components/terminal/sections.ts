@@ -62,7 +62,10 @@ export const SECTIONS: SectionDef[] = [
     question: 'What happened while I was away?',
     blurb:
       'Catch up on recorded changes and the key stats across your monitored profiles. Use the insight guide to explore one person, compare friends or investigate a group.',
-    tabs: [{ id: 'now', label: 'EVERYTHING', panels: 8 }],
+    tabs: [
+      { id: 'now', label: 'EVERYTHING', panels: 8 },
+      { id: 'wrapped', label: 'WRAPPED', panels: 1 },
+    ],
   },
   {
     id: 'overlaps',

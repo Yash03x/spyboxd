@@ -1,6 +1,7 @@
 import type { Page, Route } from '@playwright/test';
 import { researchFixture, evaluationFixture } from './research';
 import { animeFixture } from './anime';
+import { wrappedFixture } from './wrapped';
 
 const PROFILE_NAMES = [
   'alpha',
@@ -1158,6 +1159,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
   if (path === '/api/anime/sync') return json(route, { configured: false, enabled: false, interval_hours: 6, running: false, username: 'anime_fixture', last_attempt_at: null, last_success_at: null, next_sync_at: null, last_error: null });
   if (path === '/api/anime/import') return json(route, { ...animeFixture, created: true, message: 'Anime export imported privately.' });
   if (path === '/api/research') return json(route, researchFixture(url));
+  if (path === '/api/wrapped') return json(route, wrappedFixture(url));
   if (path === '/api/recommendation-evaluation') return json(route, evaluationFixture(url.searchParams.getAll('profiles')));
   if (path === '/upload' && method === 'POST') {
     return json(route, {

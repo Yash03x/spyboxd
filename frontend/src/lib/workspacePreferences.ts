@@ -12,6 +12,10 @@ const QUERY_KEYS = new Set(['tab', 'profiles', 'subject', 'region', 'close', 'ga
 for (const key of ['anime_snapshot', 'anime_q', 'anime_id', 'anime_status', 'anime_format', 'anime_score', 'anime_year', 'anime_issue', 'anime_sort', 'anime_page', 'anime_timeline_year']) QUERY_KEYS.add(key);
 for (const key of ['anime_genre', 'anime_studio', 'anime_theme', 'anime_microgenre', 'anime_scope', 'anime_trait_min', 'anime_pick_format', 'anime_pick_max_minutes', 'category', 'category_q', 'category_min', 'category_order', 'category_id', 'category_rows']) QUERY_KEYS.add(key);
 
+QUERY_KEYS.add('wrapped_year');
+QUERY_KEYS.add('wrapped_mode');
+QUERY_KEYS.add('chapter');
+
 export function safeWorkspaceHref(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 6000 || !value.startsWith('/') || value.startsWith('//')) return null;
   try {
