@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from auth import ClerkUser, get_current_user
@@ -11,9 +11,27 @@ from database.connection import get_db
 from services.insights import InsightRequestError, InsightsService
 from services.profile_access import accessible_profiles
 from services.research import build_research, evaluate_recommendations
+from services.wrapped import build_wrapped
 
 
 router = APIRouter(prefix="/api", tags=["insights"])
+
+
+@router.get("/wrapped")
+def get_wrapped(
+    response: Response,
+    subject: Optional[str] = Query(default=None, min_length=1, max_length=100),
+    group: bool = Query(default=False),
+    year: int = Query(default=2026, ge=1901),
+    profiles: Optional[List[str]] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: ClerkUser = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return build_wrapped(_service(db, user), subject, year, profiles=profiles, group=group)
+    except InsightRequestError as exc:
+        raise _translate_request_error(exc) from exc
 
 
 @router.get("/research")

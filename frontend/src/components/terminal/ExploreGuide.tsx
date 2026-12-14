@@ -7,6 +7,7 @@ import { ArrowUpRight, Search, UserRound, X } from 'lucide-react';
 import type { ProfileInfo } from '../../services/api';
 
 export const INSIGHT_DESTINATIONS = [
+  { section: 'overview', tab: 'wrapped', title: '2026 Wrapped', description: 'Your year in films, your Letterboxd twin and what changed since last year.', keywords: 'annual recap personal stats diary review lb twin correlation export' },
   { section: 'anime', tab: 'overview', title: 'Explore my anime insights', description: 'A private MAL export workspace for scores, episode progress, timelines and searchable title evidence.', keywords: 'anime myanimelist mal personal export manga' },
   { section: 'films', tab: 'research', title: 'Research periods and compare groups', description: 'Custom date ranges, period changes, exact watch evidence, sortable results and CSV exports.', keywords: 'deep dive statistical research trends group comparison export download csv period dates' },
   { section: 'people', tab: 'one', title: 'Explore one person', description: 'Watching history, rating habits, favourite genres, directors and activity.', keywords: 'individual profile stats statistics streak runtime' },
