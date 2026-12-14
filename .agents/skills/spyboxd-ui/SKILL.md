@@ -20,4 +20,10 @@ Start from the user’s question and a route that answers it. Identify the audie
 - Prefer a compact answer with a path to the evidence. Keep the source and coverage caveat next to the figure. Distinguish watch events from unique films and unknown values from zero. Mark partial months; exclude them from completed-month averages.
 - Keep tables locally scrollable with labels still legible. Test keyboard focus, touch targets, long usernames, missing artwork and loading, empty and error states. Use visible controls or accessible names in tests, not decorative glyphs.
 
-From `frontend/` with Node 24, run `npm run lint`, `npm run typecheck` and `npm run test:unit`. For navigation or layout changes, follow the repository's isolated browser checks. Report the routes and viewports tested; distinguish implementation from deployment.
+## Keep interactions fast and scoped
+
+- Reuse `useTerminalSelection`, `useUrlProfileSelection` and `useScopedProfiles` in `frontend/src/hooks/`. Preserve draft vs applied groups, minimum sizes and order. Render real links for navigable chips so copy, new tab and pre-hydration clicks work.
+- Start independent panel reads together once scope is known. Include the relevant account/scope, group and filters in query keys. Do not display another scope's cached data while loading. Defer expensive optional evidence (such as held-out recommendations) until requested. Check the request count after a filter change.
+- For a [new metric](../spyboxd-insights/SKILL.md), show one answer, a denominator and a route to the exact evidence. Use text as well as color for direction or uncertainty. Check focus returns after a disclosure closes.
+
+From `frontend/` with Node 24, run `npm run lint`, `npm run typecheck` and `npm run test:unit`. For navigation or layout changes, follow [isolated browser checks](../spyboxd-browser-checks/SKILL.md). Report the routes and viewports tested; distinguish implementation from deployment.

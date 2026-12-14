@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd GitHub CI"
+  short_description: "Trace CI failures and verify protected Spyboxd merges"
+  default_prompt: "Use $spyboxd-github-ci to find the first failed check on the current pull request and explain the fix."

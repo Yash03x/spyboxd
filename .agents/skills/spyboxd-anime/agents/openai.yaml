@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spyboxd Anime"
+  short_description: "Develop and verify private MAL snapshot workflows"
+  default_prompt: "Use $spyboxd-anime to check private snapshot comparison and sync without fetching a real list."

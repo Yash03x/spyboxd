@@ -27,6 +27,15 @@ If only a spec changed and the isolated build matches the current source, set bo
 
 ## Exercise the affected flow
 
+| Risk | Focused specs under `frontend/e2e/` |
+| --- | --- |
+| Public response vs member/admin scope | `public-smoke.spec.ts`, `auth.spec.ts`, `admin.spec.ts` |
+| Group parameters, pins and back/forward history | `terminal-shell.spec.ts`, `research-and-workspace.spec.ts` |
+| Timing, comparison or ranking evidence | `same-day-cowatches.spec.ts`, `pair-evidence.spec.ts`, `group-pick-composition.spec.ts` |
+| Private imports and snapshot comparison | `anime.spec.ts` with `fixtures/anime.ts` |
+
+Install `installApiMocks` before navigating. Pair a user-visible assertion with the changed request or URL. For repeated keys use `new URL(page.url()).searchParams.getAll('profiles')`; a single-value lookup misses lost selections. Prefer role/name locators scoped to the relevant panel and retrying assertions to sleeps. Check reload and a missing/denied response, not only the happy path.
+
 Use `e2e/fixtures/api.ts` and existing specs to reproduce the issue. Check the visible outcome as well as the URL, e.g. search → group trends → reload with both profile parameters. For scope changes check network requests as well as visible selections. For a disclosure activate the actual summary, not an icon or clipped text inside it.
 
 For layout work, inspect desktop and phone screenshots, both themes, keyboard-only navigation, and horizontal overflow. Test admin and non-admin controls when the toolbar changes. Retained traces, screenshots and video go to the runner's temporary results directory; review the first failure before retrying.
