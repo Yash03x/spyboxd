@@ -1,18 +1,20 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
+import { ChevronRight } from 'lucide-react';
+import { PosterSlot } from '../../components/terminal/bodies/Posters';
 import { useQuery } from '@tanstack/react-query';
 
 import Panel from '../../components/terminal/Panel';
 import PanelCollection from '../../components/terminal/PanelCollection';
 import Bars from '../../components/terminal/bodies/Bars';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
-import Spark from '../../components/terminal/bodies/Spark';
+import MonthlyActivity from '../../components/terminal/bodies/MonthlyActivity';
 import { CoWatchMatrix } from '../../components/terminal/bodies/Matrix';
 import { BarsSkeleton, PanelSkeleton, panelState } from '../../components/terminal/states';
-import { sectionHref } from '../../components/terminal/sections';
+import { getSection, sectionHref } from '../../components/terminal/sections';
 import { formatDay } from '../../components/terminal/dates';
-import { count } from '../../components/terminal/plural';
 import { importState, sinceLabel } from '../../components/terminal/profileState';
 import { MIN_RATED_OVERLAP, withRatedEvidence } from '../../components/terminal/pairEvidence';
 import { useAdminScope } from '../../hooks/useAdminScope';
@@ -41,14 +43,14 @@ const STAR_LABEL: Record<string, string> = {
   '0.5': '½',
 };
 
-const MONTH_INITIAL = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
-
 function relativeDays(iso: string | null | undefined): string {
   if (!iso) return 'never';
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return 'never';
-  const hours = Math.round((Date.now() - then) / 36e5);
-  if (hours < 1) return 'just now';
+  const minutes = Math.floor((Date.now() - then) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours}h ago`;
   return `${Math.round(hours / 24)}d ago`;
 }
@@ -81,7 +83,12 @@ function describeChange(change: RecentChange): { what: string; where: string; hr
       return { what: `${film} — like changed`, where: 'People › One person', href: sectionHref('people', 'one') };
     case 'review_added':
       return { what: `${film} reviewed`, where: 'People › Reach', href: sectionHref('people', 'reach') };
-    case 'review_updated':
+    case 'review_updated': {
+      const fields = change.after && typeof change.after === 'object' ? change.after : {};
+      const action = 'text_changed' in fields && fields.text_changed ? 'review edited'
+        : 'likes_count' in fields || 'comments_count' in fields ? 'review reactions changed' : 'review updated';
+      return { what: `${film} — ${action}`, where: 'People › Reach', href: sectionHref('people', 'reach') };
+    }
     case 'text_changed':
       return { what: `${film} — review rewritten`, where: 'People › Reach', href: sectionHref('people', 'reach') };
     case 'review_removed':
@@ -92,6 +99,8 @@ function describeChange(change: RecentChange): { what: string; where: string; hr
       return { what: `${film} left the watchlist`, where: 'Tonight › Picks', href: sectionHref('tonight', 'picks') };
     case 'favorite_added':
       return { what: `${film} made a favourite`, where: 'People › One person', href: sectionHref('people', 'one') };
+    case 'favorite_moved':
+      return { what: `${film} moved in favourites`, where: 'People › One person', href: sectionHref('people', 'one') };
     case 'favorite_removed':
       return { what: `${film} dropped as a favourite`, where: 'People › One person', href: sectionHref('people', 'one') };
     case 'follow_added':
@@ -200,22 +209,6 @@ export default function OverviewTab() {
       ]
     : undefined;
 
-  // ---- 05 · this year, month by month -------------------------------------
-  const sparkItems = activity.map((entry) => {
-    const month = Number(entry.month?.slice(5, 7) ?? '1') - 1;
-    return {
-      label: MONTH_INITIAL[Number.isNaN(month) ? 0 : month] ?? '?',
-      value: entry.movies_watched,
-      inner: entry.unique_movies ?? undefined,
-      display: entry.movies_watched === 0 ? '—' : String(entry.movies_watched),
-      // The month in progress is drawn hatched, as it is everywhere else that
-      // renders this feed. Solid, five days of August stood next to twelve
-      // full months and read as the group's watching collapsing.
-      partial: entry.is_partial,
-      hint: `${entry.month}${entry.is_partial ? ', month to date' : ''}: ${count(entry.movies_watched, 'watch', 'watches')}`,
-    };
-  });
-
   // ---- 06 · how the group rates -------------------------------------------
   const ratingTotal = Object.values(distribution).reduce((sum, value) => sum + value, 0);
   const ratingBars = RATING_ORDER.filter((key) => key in distribution).map((key) => ({
@@ -241,13 +234,15 @@ export default function OverviewTab() {
     (a, b) => (a.average_rating_gap ?? 9) - (b.average_rating_gap ?? 9),
   )[0];
 
+  const section = getSection('overview');
   return (
-    <PanelCollection customizable ready={[analyticsQuery, changesQuery, marathonsQuery].every((query) => query.isFetched || !usernames.length)}>
+    <PanelCollection heading={<header className="spy-page-heading"><h1>{section.name}</h1><p>{section.question}</p></header>} customizable ready={[analyticsQuery, changesQuery, marathonsQuery].every((query) => query.isFetched || !usernames.length)}>
       <Panel
+        placement="summary"
         title="THE GROUP, IN FIVE NUMBERS"
         src="rollups · profiles · movies"
         stats={groupStats}
-        caveat="Totals for the current monitoring scope, not just this month. Corrections, source removals and changes to the monitored profiles can change these totals."
+        wide
       >
         {panelState({
           isLoading: analyticsQuery.isLoading,
@@ -266,12 +261,12 @@ export default function OverviewTab() {
           rows -- so the query stays and the copy stops claiming otherwise.
           The caveat prints the window it actually drew from. */}
       <Panel
+        placement="activity"
         title="THE LATEST CHANGES WE DETECTED"
         src="profile_data_changes · detected_at"
-        blurb="The most recent changes across the selection, newest first — not one sync's worth. A profile that was not due yet has nothing here, which is not the same as nothing having happened."
         caveat={
           oldestChangeAt
-            ? `The ${count(changesQuery.data?.changes.length ?? 0, 'most recent change')}, reaching back to ${formatDay(oldestChangeAt)}. Change needs two authoritative reads: a profile's first import is a baseline and deliberately emits nothing.`
+            ? `Detected changes reaching back to ${formatDay(oldestChangeAt)}. Times show detection, not watch dates.`
             : "Change needs two authoritative reads. A profile's first import is a baseline and deliberately emits nothing."
         }
       >
@@ -298,25 +293,30 @@ export default function OverviewTab() {
                   cta: { label: 'OPEN REFRESH LEDGER', href: sectionHref('data', 'refreshes') },
                 },
         }) ?? (
-          <Rows
-            columns="minmax(0,1.6fr) 62px minmax(0,1.4fr)"
-            head={['WHAT', ['WHO', 'right'], 'WHERE IT IS EXPLAINED']}
-            rows={(changesQuery.data?.changes ?? []).map((change) => {
-              const described = describeChange(change);
-              return {
-                href: `${described.href}&subject=${encodeURIComponent(change.username)}&profiles=${encodeURIComponent(change.username)}`,
-                cells: [
-                  cell(described.what, { font: 's', wrap: true }),
-                  cell(`@${change.username}`, { align: 'right', size: '10px', tone: 'var(--muted)' }),
-                  cell(described.where, { size: '10px', tone: 'var(--accent)' }),
-                ],
-              };
+          <div className="spy-feed">
+            {(changesQuery.data?.changes ?? []).map((change) => {
+              const { what, where, href } = describeChange(change);
+              const name = encodeURIComponent(change.username);
+              return (
+                <Link key={change.id} href={`${href}&subject=${name}&profiles=${name}`} prefetch={false}>
+                  <PosterSlot url={change.movie?.poster_url} alt="" />
+                  <span className="min-w-0">
+                    <strong>{what}</strong>
+                    <span>@{change.username}{change.detected_at ? (
+                      <time dateTime={change.detected_at} title={new Date(change.detected_at).toLocaleString()}> · {relativeDays(change.detected_at)}</time>
+                    ) : null}</span>
+                  </span>
+                  <span className="spy-feed-target">{where}</span>
+                  <ChevronRight size={16} aria-hidden />
+                </Link>
+              );
             })}
-          />
+          </div>
         )}
       </Panel>
 
       <Panel
+        placement="matrix"
         title="WHO WATCHES WITH WHOM"
         src="watch_events pairs"
         wide
@@ -345,6 +345,7 @@ export default function OverviewTab() {
       </Panel>
 
       <Panel
+        placement="profiles"
         title="EVERYONE WE ARE WATCHING"
         src="profiles · refresh_runs"
         caveat="SINCE is the earliest diary entry we hold, not a join date — Letterboxd publishes no join date on a public page, and guessing one would be the easiest lie in the product. Stop watching somebody and their history stays: the store is append-only, so untracking hides a profile without deleting anything."
@@ -364,7 +365,7 @@ export default function OverviewTab() {
           },
         }) ?? (
           <Rows
-            columns="minmax(0,1.1fr) 54px 66px 62px minmax(0,1fr)"
+            columns="minmax(145px,1.45fr) 54px 78px 72px minmax(72px,1fr)"
             head={[
               'PROFILE',
               ['FILMS', 'right'],
@@ -376,8 +377,9 @@ export default function OverviewTab() {
               const state = importState(profile);
               const since = sinceLabel(profile);
               return {
+                href: `/people?tab=one&subject=${encodeURIComponent(profile.username)}`,
                 cells: [
-                  cell(`@${profile.username}`),
+                  cell(`@${profile.username}`, { tone: 'var(--ink)', wrap: true }),
                   cell((profile.total_films ?? 0).toLocaleString(), {
                     align: 'right',
                     tone: 'var(--ink)',
@@ -401,15 +403,14 @@ export default function OverviewTab() {
       </Panel>
 
       <Panel
+        placement="months"
         title="THE LAST TWELVE MONTHS"
         src="watch_events.watched_date"
-        blurb="Full bar is watches. The lighter block inside it is how many were films nobody in the group had logged before — the gap between the two is rewatching and catching up."
-        caveat="A month with no bar had no dated entry at all. The window ends with the month in progress, drawn hatched because it is not finished, not a collapse in watching."
       >
         {panelState({
           isLoading: analyticsQuery.isLoading,
           error: analyticsQuery.error,
-          isEmpty: sparkItems.length === 0,
+          isEmpty: activity.length === 0,
           onRetry: () => analyticsQuery.refetch(),
           errorTitle: 'No activity data available',
           errorBody: 'The monthly aggregate did not answer.',
@@ -417,13 +418,13 @@ export default function OverviewTab() {
             title: 'No dated watches this year',
             body: 'No dated watch events fall inside the charted window. Undated entries are excluded rather than placed on a guessed month.',
           },
-        }) ?? <Spark items={sparkItems} />}
+        }) ?? <MonthlyActivity activity={activity} />}
       </Panel>
 
       <Panel
+        placement="ratings"
         title="HOW THE GROUP RATES"
         src="ratings.rating"
-        blurb="The whole distribution, not an average. Where a group almost never uses the bottom of the scale, that is worth knowing before reading any gap figure elsewhere."
       >
         {panelState({
           isLoading: analyticsQuery.isLoading,
@@ -441,6 +442,7 @@ export default function OverviewTab() {
       </Panel>
 
       <Panel
+        placement="marathons"
         title="MARATHON DAYS"
         src="watch_events grouped by date"
         blurb="Three or more films logged by one person in a day. Rare enough to be interesting, common enough to have a pattern."
@@ -488,6 +490,7 @@ export default function OverviewTab() {
       </Panel>
 
       <Panel
+        placement="explore"
         title="EXPLORE BEYOND THE OVERVIEW"
         blurb="Start with one question, then drill into the evidence. Every detailed view lets you choose the profiles it describes."
       >

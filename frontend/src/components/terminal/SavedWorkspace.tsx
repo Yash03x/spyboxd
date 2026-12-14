@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { Bookmark, Pin } from 'lucide-react';
 import { useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useWorkspacePreferences } from '../../hooks/useWorkspacePreferences';
@@ -51,12 +52,12 @@ export function PinStatistic({ title, panelId, pinParams }: { title: string; pan
   const savedTitle = names.length ? `${title} · ${[names].flat().map((name) => `@${name}`).join(', ')}` : title;
   const saved = preferences.statistics.some((statistic) => statistic.href === href);
   return <span className="flex shrink-0 flex-wrap items-center gap-1">
-    <button type="button" className={BUTTON} disabled={!ready || !href || !contextReady} aria-label={`${saved ? 'Unpin' : 'Pin'} ${title}`} aria-pressed={saved} onClick={() => {
+    <button type="button" className="spy-icon-button spy-pin" title={saved ? 'Unpin statistic' : 'Pin statistic'} disabled={!ready || !href || !contextReady} aria-label={`${saved ? 'Unpin' : 'Pin'} ${title}`} aria-pressed={saved} onClick={() => {
       if (!href) return;
       if (!saved && preferences.statistics.length >= 40) { setError('40 pins maximum'); return; }
       const success = save((current) => ({ ...current, statistics: saved ? current.statistics.filter((statistic) => statistic.href !== href) : [...current.statistics, { title: savedTitle, href }] }));
       setError(success ? '' : 'Storage unavailable');
-    }}>{saved ? 'Pinned' : 'Pin'}</button>
+    }}><Pin size={16} aria-hidden fill={saved ? 'currentColor' : 'none'} /></button>
     {error ? <span role="status" className="text-t9 text-term-muted">{error}</span> : null}
   </span>;
 }
@@ -64,8 +65,18 @@ export function PinStatistic({ title, panelId, pinParams }: { title: string; pan
 export default function SavedWorkspace() {
   const { preferences, save } = useWorkspacePreferences();
   const [message, setMessage] = useState('');
-  return <details className="mt-2 border-b border-term-rule pb-2 font-term-sans">
-    <summary className="cursor-pointer py-1 text-t115 text-term-accent">Your workspace · {preferences.groups.length} groups · {preferences.statistics.length} pinned stats</summary>
+  return <details className="spy-workspace" onKeyDown={(event) => {
+    if (event.key === 'Escape') {
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary')?.focus();
+    }
+  }} onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+  }}>
+    <summary className="spy-button" title="Your workspace"><Bookmark size={17} aria-hidden /><span>Your workspace<span className="sr-only"> · {preferences.groups.length} groups · {preferences.statistics.length} pinned stats</span></span></summary>
+    <div className="spy-saved" onClick={(event) => {
+      if (event.target instanceof Element && event.target.closest('a')) event.currentTarget.closest('details')!.open = false;
+    }}>
     <p className="text-t105 text-term-muted">Saved only in this browser for this account. Pins preserve the selected profiles and filters; source permissions are still checked when opened.</p>
     <div className="grid gap-3 py-2 sm:grid-cols-2">
       <div><h3 className="text-t115">Saved groups</h3>{!preferences.groups.length ? <p className="text-t11 text-term-muted">Save a selected group from Films, Tonight or Overlaps.</p> : null}{preferences.groups.map((group) => {
@@ -76,5 +87,6 @@ export default function SavedWorkspace() {
       <div><h3 className="text-t115">Pinned statistics</h3>{!preferences.statistics.length ? <p className="text-t11 text-term-muted">Use Pin on an Overview, individual or pair statistic.</p> : null}{preferences.statistics.map((statistic) => <div key={statistic.href} className="my-2 flex flex-wrap items-center gap-2"><Link className="text-t11 text-term-accent" href={statistic.href}>{statistic.title}</Link><button className={BUTTON} aria-label={`Remove pinned statistic ${statistic.title}`} onClick={() => setMessage(save((current) => ({ ...current, statistics: current.statistics.filter((item) => item.href !== statistic.href) })) ? 'Statistic unpinned.' : 'Browser storage is unavailable.')}>Remove</button></div>)}</div>
     </div>
     <p role="status" className="text-t11 text-term-muted">{message}</p>
+    </div>
   </details>;
 }

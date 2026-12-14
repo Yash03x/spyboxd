@@ -31,7 +31,7 @@ function ArchitectureMap() {
     <div className="terminal-root flex min-h-screen items-stretch pb-[52px] md:pb-0">
       <Rail active="overview" />
       <div className="flex min-w-0 flex-1 flex-col">
-        <StatusBar section={section} tab={{ id: 'map', label: 'ARCHITECTURE MAP', panels: 0 }} />
+        <StatusBar section={section} />
 
         <header className="px-[14px] pt-[14px]">
           <div className="flex flex-wrap items-baseline gap-[10px]">

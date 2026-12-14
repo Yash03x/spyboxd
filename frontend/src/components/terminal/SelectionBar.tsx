@@ -4,7 +4,7 @@ import Link from 'next/link';
 import React from 'react';
 import { SaveGroup } from './SavedWorkspace';
 
-const CHIP_BASE = 'rounded-[3px] border px-2 py-[3px] text-t10 no-underline hover:no-underline';
+const CHIP_BASE = 'inline-flex min-h-8 items-center rounded-lg border px-2.5 py-1 text-xs no-underline hover:no-underline hover:underline-offset-4 focus-visible:outline-offset-2';
 
 function chipStyle(active: boolean): React.CSSProperties {
   return {
@@ -51,8 +51,8 @@ export default function SelectionBar({
   const visibleProfiles = profiles.filter((username) => username.toLowerCase().includes(query));
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-term-rule bg-term-bg2 px-[14px] py-[7px]">
-      <span className="text-t9 tracking-tab text-term-muted2">{label} · {selected.length} selected</span>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-term-rule bg-term-bg2 px-[var(--gutter)] py-3">
+      <span className="text-xs tracking-tab text-term-muted">{label} · {selected.length} selected</span>
       {profiles.length > 8 ? (
         <input
           type="search"
@@ -60,7 +60,7 @@ export default function SelectionBar({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={`Find among ${profiles.length} profiles`}
-          className="max-w-full rounded-[3px] border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-t11 text-term-ink"
+          className="max-w-full rounded-lg border border-term-rule bg-term-bg px-3 py-1.5 font-term-sans text-base text-term-ink sm:text-sm"
         />
       ) : null}
       <div className="flex flex-wrap items-center gap-1">

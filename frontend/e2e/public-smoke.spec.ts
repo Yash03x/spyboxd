@@ -76,7 +76,7 @@ test('Overview renders the scoped data and links on to the rest of the product',
   await expect(page).toHaveTitle(/Spyboxd/);
   await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
   await expect(page.getByText('10 PROFILES', { exact: false }).first()).toBeVisible();
-  await expect(page.getByText('▸ EVERYONE WE ARE WATCHING', { exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'EVERYONE WE ARE WATCHING' })).toBeVisible();
   await expectAccountControl(page);
 
   // The rail is the way on: Data still lives at its pre-redesign path until
@@ -256,7 +256,7 @@ test('terminal panels are flat: no blur, no shadow, nothing slower than 120ms', 
   for (const style of styles) {
     expect(style.backdropFilter).toBe('none');
     expect(style.boxShadow).toBe('none');
-    expect(style.borderRadius).toBe('0px');
+    expect(style.borderRadius).toBe('12px');
     // "No transitions longer than 120ms anywhere in the product."
     expect(style.transitionSeconds).toBeLessThanOrEqual(0.12);
   }

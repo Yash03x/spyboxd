@@ -12,6 +12,7 @@ from sqlalchemy import false, func
 from sqlalchemy.orm import Session, load_only
 
 from services.content_traits import film_themes, microgenres
+from services.film_artwork import film_poster_url
 
 from database.models import (
     Movie,
@@ -60,7 +61,6 @@ AVAILABILITY_TYPE_ALIASES = {
     "streaming": "flatrate",
     "subscription": "flatrate",
 }
-TMDB_POSTER_BASE_URL = "https://image.tmdb.org/t/p/w500"
 WATCH_TOGETHER_MODES = {
     "watchlist_overlap",
     "unseen_pick",
@@ -820,27 +820,7 @@ class InsightsService:
         movie: Movie,
         enrichment: Optional[MovieEnrichment] = None,
     ) -> Dict[str, Any]:
-        poster_url = None
-        poster_path = str(enrichment.poster_path or "").strip() if enrichment else ""
-        if poster_path:
-            poster_url = (
-                poster_path
-                if poster_path.startswith(("http://", "https://"))
-                else f"{TMDB_POSTER_BASE_URL}/{poster_path.lstrip('/')}"
-            )
-        else:
-            candidate = str(movie.poster_url or "").strip()
-            candidate_lower = candidate.casefold()
-            is_letterboxd_image_endpoint = (
-                "letterboxd.com/film/" in candidate_lower
-                and "/image-" in candidate_lower
-            )
-            if (
-                candidate.startswith(("http://", "https://"))
-                and "empty-poster" not in candidate_lower
-                and not is_letterboxd_image_endpoint
-            ):
-                poster_url = candidate
+        poster_url = film_poster_url(movie, enrichment)
         return {
             "movie_id": movie.id,
             "tmdb_id": movie.tmdb_id,

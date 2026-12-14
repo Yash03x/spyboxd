@@ -98,7 +98,7 @@ test('saved groups load without discarding filters, persist and can be removed',
   expect(new URL(page.url()).searchParams.get('research_from')).toBe('2026-07-01');
   expect(new URL(page.url()).searchParams.has('research_page')).toBe(false);
   await page.reload();
-  await page.getByText('Your workspace · 1 groups · 0 pinned stats', { exact: true }).click();
+  await page.locator('summary').filter({ has: page.getByText('Your workspace · 1 groups · 0 pinned stats', { exact: true }) }).click();
   await page.getByRole('button', { name: 'Remove saved group Friday crew' }).click();
   await expect(page.getByText('Your workspace · 0 groups · 0 pinned stats', { exact: true })).toBeVisible();
 });
@@ -107,17 +107,17 @@ test('pins and custom overview survive reload, hidden panels stay out of the out
   await page.goto('/overview?profiles=alpha&profiles=bravo');
   await page.getByRole('button', { name: 'Pin MARATHON DAYS', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Unpin MARATHON DAYS', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByText('Customise your overview', { exact: true }).click();
+  await page.locator('summary').filter({ hasText: /^Customise your overview$/ }).click();
   await page.getByLabel('Show MARATHON DAYS', { exact: true }).uncheck();
   await expect(page.locator('.terminal-root section')).toHaveCount(7);
   await page.reload();
   await expect(page.locator('.terminal-root section')).toHaveCount(7);
-  await page.getByText('Jump to a statistic · 7 panels', { exact: true }).click();
+  await page.locator('summary').filter({ has: page.getByText('Jump to a statistic · 7 panels', { exact: true }) }).click();
   await expect(page.getByRole('navigation', { name: 'Statistics on this page' }).getByRole('link', { name: 'MARATHON DAYS', exact: true })).toHaveCount(0);
-  await page.getByText('Customise your overview', { exact: true }).click();
+  await page.locator('summary').filter({ hasText: /^Customise your overview$/ }).click();
   await page.getByRole('button', { name: 'Restore all overview panels' }).click();
   await expect(page.locator('.terminal-root section')).toHaveCount(8);
-  await page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }).click();
+  await page.locator('summary').filter({ has: page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }) }).click();
   await page.getByRole('link', { name: 'MARATHON DAYS', exact: true }).first().click();
   await expect(page).toHaveURL(/profiles=alpha.*#insight-marathon-days-/);
   await expect(page.getByRole('heading', { name: /MARATHON DAYS/ })).toBeInViewport();
@@ -137,7 +137,7 @@ test('malformed or another account’s preferences cannot leak into this workspa
 test('a statistic pinned from a default subject stores the actual profile', async ({ page }) => {
   await page.goto('/people?tab=one');
   await page.getByRole('button', { name: 'Pin WHAT LANGUAGE THE FILMS SPEAK', exact: true }).click();
-  await page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }).click();
+  await page.locator('summary').filter({ has: page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }) }).click();
   const pin = page.getByRole('link', { name: 'WHAT LANGUAGE THE FILMS SPEAK · @alpha', exact: true });
   await expect(pin).toHaveAttribute('href', /subject=alpha#insight-/);
 });
