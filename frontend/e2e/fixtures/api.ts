@@ -1,3 +1,4 @@
+import { discoveryFixture } from './discovery';
 import type { Page, Route } from '@playwright/test';
 import { researchFixture, evaluationFixture } from './research';
 import { animeFixture } from './anime';
@@ -126,6 +127,7 @@ const pair = {
 };
 
 const signalEvent = {
+  movie_id: 28,
   title: 'Shared Fixture Film',
   year: 2024,
   start_date: '2026-07-28',
@@ -163,6 +165,7 @@ const followRelationship = {
 // event above deliberately carries no annotation: with no later watcher there
 // is nothing to say.
 const gapSignalEvent = {
+  movie_id: 26,
   title: 'Echoed Fixture Film',
   year: 2022,
   start_date: '2026-07-26',
@@ -1158,6 +1161,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
   if (path === '/api/anime') return json(route, animeFixture);
   if (path === '/api/anime/sync') return json(route, { configured: false, enabled: false, interval_hours: 6, running: false, username: 'anime_fixture', last_attempt_at: null, last_success_at: null, next_sync_at: null, last_error: null });
   if (path === '/api/anime/import') return json(route, { ...animeFixture, created: true, message: 'Anime export imported privately.' });
+  if (path === '/api/discovery') return json(route, discoveryFixture(url));
   if (path === '/api/research') return json(route, researchFixture(url));
   if (path === '/api/wrapped') return json(route, wrappedFixture(url));
   if (path === '/api/recommendation-evaluation') return json(route, evaluationFixture(url.searchParams.getAll('profiles')));

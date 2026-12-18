@@ -29,7 +29,8 @@ def summarize(events, profiles, days):
 
 
 def build_research(service: InsightsService, requested, *, comparison=(), start=None, end=None,
-                   basis="watched", dimension="genre", trait="", search="", sort="newest", offset=0, limit=100):
+                   basis="watched", dimension="genre", trait="", search="", movie_id=None,
+                   sort="newest", offset=0, limit=100):
     today = datetime.now(timezone.utc).date()
     end = end or today
     start = start or date(end.year, 1, 1)
@@ -45,7 +46,7 @@ def build_research(service: InsightsService, requested, *, comparison=(), start=
     if len(profiles) > 50:
         raise InsightRequestError("Compare at most 50 distinct profiles at once.")
     events = service._event_rows(profiles)
-    states = service._state_rows(profiles, analytical_enrichment=True)
+    states = service._state_rows(profiles, research_dimension=dimension)
     lookup = {(row.profile_id, row.movie_id): row for row in states}
     days = (end - start).days + 1
     previous_end = start - timedelta(days=1)
@@ -60,6 +61,8 @@ def build_research(service: InsightsService, requested, *, comparison=(), start=
         return list(dict.fromkeys(service._trait_values(state, dimension))) if state else []
 
     def matches(row):
+        if movie_id is not None and row.movie_id != movie_id:
+            return False
         return (not query or query in f"{row.movie.title} {row.username}".casefold()) and (
             not trait or trait.casefold() in {value.casefold() for value in traits(row)}
         )
@@ -130,7 +133,7 @@ def build_research(service: InsightsService, requested, *, comparison=(), start=
     return {
         "period": {"from": start.isoformat(), "to": end.isoformat(), "days": days,
                    "previous_from": previous_start.isoformat(), "previous_to": previous_end.isoformat(), "basis": basis},
-        "filters": {"dimension": dimension, "trait": trait, "search": search, "sort": sort},
+        "filters": {"dimension": dimension, "trait": trait, "search": search, "sort": sort, "movie_id": movie_id},
         "groups": cohorts, "evidence": {"rows": evidence, "total": len(current_rows), "offset": offset, "limit": limit},
         "facets": sorted({value for row in events if start <= when(row) <= end for value in traits(row)}),
         "coverage": {**coverage, "undated_known_watches": undated, "events_without_trait": without_trait, "warnings": warnings},

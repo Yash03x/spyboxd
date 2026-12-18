@@ -12,7 +12,7 @@ export interface ResearchRow {
 }
 export interface ResearchOptions {
   from: string; to: string; basis: string; dimension: string; trait: string;
-  q: string; sort: string; compareProfiles: string[]; offset?: number; limit?: number;
+  movie_id?: string; q: string; sort: string; compareProfiles: string[]; offset?: number; limit?: number;
 }
 export interface ResearchResponse {
   period: { from: string; to: string; days: number; previous_from: string; previous_to: string; basis: string };
@@ -41,7 +41,7 @@ export async function getResearch(profiles: string[], options: ResearchOptions):
   const params = new URLSearchParams();
   profiles.forEach((value) => params.append('profiles', value));
   options.compareProfiles.forEach((value) => params.append('compare_profiles', value));
-  for (const key of ['from', 'to', 'basis', 'dimension', 'trait', 'q', 'sort'] as const) {
+  for (const key of ['from', 'to', 'basis', 'dimension', 'trait', 'movie_id', 'q', 'sort'] as const) {
     if (options[key]) params.set(key, options[key]);
   }
   params.set('offset', String(options.offset ?? 0));

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
-  CalendarDays, ChartNoAxesColumn, Clapperboard, House, Layers, Tv, Users, Blend,
+  Moon, ChartNoAxesColumn, Film, House, Cat, Users, Blend,
 } from 'lucide-react';
 import { SECTIONS, type SectionId } from './sections';
 
@@ -11,10 +11,10 @@ const ICONS = {
   'layout-grid': House,
   radio: Blend,
   'users-round': Users,
-  popcorn: CalendarDays,
-  clapperboard: Clapperboard,
+  popcorn: Moon,
+  clapperboard: Film,
   database: ChartNoAxesColumn,
-  tv: Tv,
+  tv: Cat,
 } as const;
 
 export function Wordmark() {
@@ -35,7 +35,6 @@ export default function Rail({ active }: { active: SectionId }) {
 
   return (
     <nav aria-label="Sections" className="spy-rail">
-      <Wordmark />
       {SECTIONS.map((section) => {
         const Icon = ICONS[section.icon];
         const query = section.id === 'anime' || active === 'anime' ? '' : carried;
@@ -53,9 +52,6 @@ export default function Rail({ active }: { active: SectionId }) {
           </Link>
         );
       })}
-      <Link href="/architecture" title="Architecture map" className="spy-rail-item spy-architecture">
-        <Layers size={19} aria-hidden /> Architecture
-      </Link>
     </nav>
   );
 }

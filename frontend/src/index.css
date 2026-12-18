@@ -1,4 +1,5 @@
 @import './terminal.css';
+@import './cinema.css';
 
 @tailwind base;
 @tailwind components;
@@ -31,15 +32,15 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: rgba(31, 41, 55, 0.5);
+    background: var(--bg);
   }
 
   ::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, #f57c00, #e65100);
+    background: var(--scroll);
     border-radius: 4px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #e65100, #c44100);
+    background: var(--accent);
   }
 }

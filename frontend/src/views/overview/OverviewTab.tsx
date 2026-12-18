@@ -236,7 +236,7 @@ export default function OverviewTab() {
 
   const section = getSection('overview');
   return (
-    <PanelCollection heading={<header className="spy-page-heading"><h1>{section.name}</h1><p>{section.question}</p></header>} customizable ready={[analyticsQuery, changesQuery, marathonsQuery].every((query) => query.isFetched || !usernames.length)}>
+    <PanelCollection heading={<header className="spy-page-heading"><h1>{section.name}</h1><p>{section.question}</p><p className="spy-page-help">These panels cover the full data scope above, independent of the diary filters.</p></header>} customizable ready={[analyticsQuery, changesQuery, marathonsQuery].every((query) => query.isFetched || !usernames.length)}>
       <Panel
         placement="summary"
         title="THE GROUP, IN FIVE NUMBERS"

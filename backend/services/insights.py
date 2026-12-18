@@ -12,7 +12,7 @@ from sqlalchemy import false, func
 from sqlalchemy.orm import Session, load_only
 
 from services.content_traits import film_themes, microgenres
-from services.film_artwork import film_poster_url
+from services.film_artwork import backdrop_url, film_poster_url
 
 from database.models import (
     Movie,
@@ -838,6 +838,7 @@ class InsightsService:
         lightweight_enrichment: bool = False,
         analytical_enrichment: bool = False,
         content_only: bool = False,
+        research_dimension: Optional[str] = None,
     ) -> List[StateRow]:
         profile_ids = [profile.id for profile in profiles]
         if not profile_ids:
@@ -852,7 +853,21 @@ class InsightsService:
                 ProfileFilm.removed_at.is_(None),
             )
         )
-        if content_only:
+        if research_dimension is not None:
+            # Research still needs the entire selection for date coverage and
+            # facets, but a genre drill-down should never decode every film's
+            # cast, crew and raw provider payload to show one diary entry.
+            columns = {
+                "director": [MovieEnrichment.credits],
+                "genre": [MovieEnrichment.genres],
+                "country": [MovieEnrichment.production_countries],
+                "language": [MovieEnrichment.original_language],
+                "decade": [],
+            }
+            query = query.options(load_only(
+                MovieEnrichment.movie_id, *columns[research_dimension], raiseload=True,
+            ))
+        elif content_only:
             query = query.options(load_only(
                 MovieEnrichment.movie_id, MovieEnrichment.poster_path,
                 MovieEnrichment.genres, MovieEnrichment.keywords,
@@ -3843,6 +3858,7 @@ class InsightsService:
                 certification = enrichment.raw_payload.get("certification")
             item["movie"] = {
                 **self._movie_summary(movie, enrichment),
+                "backdrop_url": backdrop_url(enrichment.backdrop_path) if enrichment else None,
                 # Same guard as the candidate loop: TMDB writes an unfilled
                 # runtime as 0, and this second pass rebuilds the movie payload
                 # wholesale, so writing the raw column here put the zeros

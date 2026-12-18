@@ -20,22 +20,21 @@ export default function RouteError({
         minHeight: '100vh',
         display: 'grid',
         placeItems: 'center',
-        background: 'var(--bg, #101014)',
-        color: 'var(--ink, #e8e6e3)',
-        fontFamily: 'ui-monospace, monospace',
+        background: 'var(--bg, #140e0b)',
+        color: 'var(--ink, #fbf1e8)',
+        fontFamily: 'system-ui, sans-serif',
         padding: '24px',
       }}
     >
       <div style={{ maxWidth: '480px' }}>
-        <p style={{ margin: 0, fontSize: '11px', letterSpacing: '0.08em', opacity: 0.6 }}>
+        <p style={{ margin: 0, fontSize: '14px', letterSpacing: '0.08em', opacity: 0.6 }}>
           ▸ SOMETHING OUTSIDE A PANEL FAILED
         </p>
-        <h1 style={{ margin: '8px 0 0', fontSize: '15px', fontWeight: 600 }}>
+        <h1 style={{ margin: '8px 0 0', fontSize: '34px', fontWeight: 600 }}>
           This section could not render
         </h1>
-        <p style={{ margin: '10px 0 0', fontSize: '12.5px', lineHeight: 1.6, opacity: 0.8 }}>
-          A single panel failing degrades alone; this was something structural. Nothing about your
-          data changed — the store is append-only, and a render error writes nothing.
+        <p style={{ margin: '10px 0 0', fontSize: '16px', lineHeight: 1.6, opacity: 0.8 }}>
+          Try reloading this section. Your imported data hasn’t been changed by this display error.
           {error.digest ? ` Reference: ${error.digest}.` : ''}
         </p>
         <button
@@ -44,7 +43,7 @@ export default function RouteError({
           style={{
             marginTop: '16px',
             padding: '7px 14px',
-            fontSize: '11px',
+            fontSize: '14px',
             letterSpacing: '0.06em',
             background: 'transparent',
             color: 'inherit',

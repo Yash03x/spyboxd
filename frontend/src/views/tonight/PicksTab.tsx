@@ -1,5 +1,8 @@
 'use client';
 
+import Link from 'next/link';
+import { Poster } from '../../components/cinema/Artwork';
+import SectionIntro from '../../components/cinema/SectionIntro';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 
@@ -8,7 +11,7 @@ import Notes from '../../components/terminal/bodies/Notes';
 import Posters from '../../components/terminal/bodies/Posters';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { panelState } from '../../components/terminal/states';
-import { sectionHref } from '../../components/terminal/sections';
+import { getSection, sectionHref } from '../../components/terminal/sections';
 import { insightsApi, tonightApi, type WatchTogetherCandidate } from '../../services/api';
 import type { PickPreferences } from './PickFilters';
 import RecommendationEvaluation from './RecommendationEvaluation';
@@ -30,6 +33,27 @@ function availabilityLabel(candidate: WatchTogetherCandidate, region: string, co
   return `${summary}${health?.status === 'stale' ? ' · stale — confirm offers' : health?.status !== 'fresh' ? ' · read date unknown' : ''}`;
 }
 
+function useShortlist(profiles: string[], region: string, preferences: PickPreferences) {
+  return useQuery({
+    queryKey: ['watch-together', profiles, region, preferences],
+    queryFn: () =>
+      insightsApi.getWatchTogether(profiles, { mode: 'watchlist_overlap', region, ...preferences }),
+    enabled: profiles.length >= 2,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function TonightCover({ profiles, region, preferences }: {
+  profiles: string[]; region: string; preferences: PickPreferences;
+}) {
+  const { data } = useShortlist(profiles, region, preferences);
+  const top = data?.recommendations[0];
+  return <SectionIntro section={getSection('tonight')} src={top?.movie.backdrop_url || top?.movie.poster_url}>
+    {top && <>Top pick: <strong>{top.movie.title}</strong>{top.movie.runtime_minutes ? ` · ${top.movie.runtime_minutes} min` : ''} · {top.on_watchlist_by.length} of {profiles.length} queued it</>}
+  </SectionIntro>;
+}
+
 export default function PicksTab({
   profiles,
   region,
@@ -48,14 +72,7 @@ export default function PicksTab({
 }) {
   const ready = profiles.length >= 2;
 
-  const shortlistQuery = useQuery({
-    queryKey: ['watch-together', profiles, region, preferences],
-    queryFn: () =>
-      insightsApi.getWatchTogether(profiles, { mode: 'watchlist_overlap', region, ...preferences }),
-    enabled: ready,
-    staleTime: 60 * 1000,
-    refetchOnWindowFocus: false,
-  });
+  const shortlistQuery = useShortlist(profiles, region, preferences);
 
   const blindSpotsQuery = useQuery({
     queryKey: ['tonight-blind-spot-favourites', profiles],
@@ -90,6 +107,20 @@ export default function PicksTab({
 
   return (
     <>
+      {candidates.length > 0 && <div className="cinema cinema-rail" role="region" aria-label="Top picks">
+        <div className="cinema-heading"><h2>Top picks</h2><a href="#pick-reason">Why this pick? →</a></div>
+        <div className="cinema-shelf">
+          {candidates.slice(0, 7).map((candidate, i) => <Link
+            key={candidate.movie.movie_id ?? i} className="cinema-slide" prefetch={false}
+            aria-label={`Explain pick ${i + 1}: ${candidate.movie.title}`}
+            aria-current={candidate === top ? 'true' : undefined}
+            href={pickHref(String(candidate.movie.movie_id ?? candidate.movie.title)) + '#pick-reason'}>
+            <Poster title={candidate.movie.title} src={candidate.movie.poster_url} year={candidate.movie.year} />
+            <strong>{i + 1}. {candidate.movie.title}</strong>
+            <span className="cinema-method">{candidate.watched_by.length ? candidate.watched_by.length === 1 ? '1 has seen it' : `${candidate.watched_by.length} have seen it` : 'No recorded watches'}</span>
+          </Link>)}
+        </div>
+      </div>}
       <Panel
         title="TONIGHT'S SHORTLIST"
         src="watchlist_items × profile_films × ratings"
@@ -278,6 +309,7 @@ export default function PicksTab({
             : 'Click any row above to unpack it.'
         }
       >
+        <div id="pick-reason" tabIndex={-1} className="scroll-mt-64" />
         {panelState({
           isLoading: shortlistQuery.isLoading,
           error: shortlistQuery.error,

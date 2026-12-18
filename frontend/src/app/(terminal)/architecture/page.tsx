@@ -7,7 +7,6 @@ import Panel from '../../../components/terminal/Panel';
 import Rows, { cell } from '../../../components/terminal/bodies/Rows';
 import Notes from '../../../components/terminal/bodies/Notes';
 import StatusBar from '../../../components/terminal/StatusBar';
-import Rail from '../../../components/terminal/Rail';
 import { SECTIONS, getSection } from '../../../components/terminal/sections';
 
 const REPLACED: Record<string, string> = {
@@ -17,6 +16,7 @@ const REPLACED: Record<string, string> = {
   tonight: 'Watch Together',
   films: 'new',
   data: 'My Profiles',
+  anime: 'Private list',
 };
 
 function ArchitectureMap() {
@@ -28,12 +28,11 @@ function ArchitectureMap() {
   const totalTabs = SECTIONS.reduce((sum, entry) => sum + entry.tabs.length, 0);
 
   return (
-    <div className="terminal-root flex min-h-screen items-stretch pb-[52px] md:pb-0">
-      <Rail active="overview" />
+    <div className="terminal-root spy-shell min-h-screen">
       <div className="flex min-w-0 flex-1 flex-col">
         <StatusBar section={section} />
 
-        <header className="px-[14px] pt-[14px]">
+        <header className="spy-page-heading">
           <div className="flex flex-wrap items-baseline gap-[10px]">
             <h1 className="m-0 font-term-sans text-t20 font-bold tracking-head text-term-ink">
               Architecture map
@@ -43,8 +42,7 @@ function ArchitectureMap() {
             </span>
           </div>
           <p className="m-0 mt-[6px] max-w-[54rem] font-term-sans text-t115 text-term-ink3">
-            Six question-named sections replaced eight feature-named destinations. Nothing was
-            dropped — every panel that existed has a named home below.
+            Find each section, its tabs, and the statistics they contain.
           </p>
         </header>
 
@@ -53,7 +51,7 @@ function ArchitectureMap() {
           style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(400px,100%),1fr))' }}
         >
           <Panel
-            title="THE SIX SECTIONS"
+            title="ALL SECTIONS"
             src="components/terminal/sections.ts"
             wide
             stats={[
@@ -61,7 +59,7 @@ function ArchitectureMap() {
               { big: totalTabs, unit: 'TABS' },
               { big: totalPanels, unit: 'PANELS' },
             ]}
-            caveat="A section whose rail icon still points at an old path has not been moved across yet. The link goes somewhere that works rather than somewhere that does not exist."
+            caveat="Standard panels are counted once. Admin-only controls and the opening film views are additional."
           >
             <Rows
               columns="26px minmax(0,0.7fr) minmax(0,1.2fr) minmax(0,1fr) 60px"

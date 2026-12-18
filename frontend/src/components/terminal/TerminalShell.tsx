@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import Rail from './Rail';
-import StatusBar from './StatusBar';
+import Link from 'next/link';
+import StatusBar, { Context } from './StatusBar';
 import TabRow from './TabRow';
 import { getTab, type SectionDef } from './sections';
 
@@ -16,11 +16,12 @@ export interface TerminalShellProps {
    * panel, because it is not an answer to anything.
    */
   controls?: React.ReactNode;
+  feature?: React.ReactNode;
   children: React.ReactNode;
 }
 
 /**
- * The shell: rail, status bar, section header, tab row, panel grid.
+ * The shell: navigation, feature, section header, tab row, panel grid.
  *
  * There is deliberately no entrance animation anywhere in here. Opacity
  * multiplies down a tree, so a shell that fades itself in makes the whole
@@ -28,18 +29,18 @@ export interface TerminalShellProps {
  * freezes that clock at 0%, which reads as a blank page rather than as a
  * missing flourish.
  */
-export default function TerminalShell({ section, tabId, controls, children }: TerminalShellProps) {
+export default function TerminalShell({ section, tabId, controls, feature, children }: TerminalShellProps) {
   const tab = getTab(section, tabId);
 
   return (
-    <div className="terminal-root spy-shell flex min-h-screen items-stretch" data-section={section.id}>
-      <a href="#main-content" className="sr-only z-[100] rounded bg-term-bg px-4 py-3 text-term-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2">Skip to insights</a>
-      <Rail active={section.id} />
+    <div className="terminal-root spy-shell min-h-screen" data-feature={feature ? true : undefined} data-section={section.id}>
+      <a href={feature ? "#feature" : "#main-content"} className="sr-only z-[100] rounded bg-term-bg px-4 py-3 text-term-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2">Skip to insights</a>
+      <StatusBar section={section} />
+      <main>
+        {feature ? <div id="feature" tabIndex={-1}>{feature}</div> : null}
+        <Context section={section} scopeInFeature={!!feature && (section.id === 'overview' || section.id === 'people')} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <StatusBar section={section} />
-
-        {section.id !== 'overview' ? (
+        {section.id !== 'overview' && (!feature || section.id === 'people') ? (
           <header className="spy-page-heading">
             <h1>{section.name}</h1>
             <p>{section.question}</p>
@@ -51,20 +52,21 @@ export default function TerminalShell({ section, tabId, controls, children }: Te
 
         {controls}
 
-        <main
+        <div
           id="main-content"
           tabIndex={-1}
           className="spy-panels"
         >
           {children}
-        </main>
+        </div>
+      </main>
 
-        <div className="px-[14px] pb-[18px]">
+      <footer className="spy-footer">
           <p className="m-0 max-w-[60rem] font-term-sans text-t10 text-term-dim">
             {section.id === 'anime' ? 'Anime insights use your private saved snapshot. Dates describe list entries, not an episode-by-episode viewing history. Source & Data Quality explains the limits.' : 'Insights describe recorded public-profile activity, not proof that people watched together or influenced one another. Source notes and Data explain coverage and freshness.'}
           </p>
-        </div>
-      </div>
+        <Link href="/architecture">Architecture</Link>
+      </footer>
     </div>
   );
 }

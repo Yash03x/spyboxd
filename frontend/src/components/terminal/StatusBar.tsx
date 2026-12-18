@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { SignOutButton, UserButton, useAuth } from '@clerk/nextjs';
 import { LogOut } from 'lucide-react';
@@ -7,20 +8,59 @@ import { BUILD_REVISION, SHORT_BUILD_REVISION } from '../../buildRevision';
 import { useScopedProfiles } from '../../hooks/useScopedProfiles';
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { ThemeToggle } from './theme';
-import { Wordmark } from './Rail';
+import Rail, { Wordmark } from './Rail';
 import ExploreGuide from './ExploreGuide';
 import SavedWorkspace from './SavedWorkspace';
 import type { SectionDef } from './sections';
 
-export default function StatusBar({ section }: { section: SectionDef }) {
-  const { isSignedIn } = useAuth();
-  const { isAdmin, scope, setScope, effectiveScope } = useAdminScope();
+export function ScopeSwitch() {
+  const { isAdmin, scope, setScope } = useAdminScope();
+  if (!isAdmin) return null;
+  return <div className="spy-scope" role="group" aria-label="Data scope">
+    {(['tracked', 'global'] as const).map(value => (
+      <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}>
+        {value === 'tracked' ? 'Monitored' : 'Global admin'}
+      </button>
+    ))}
+  </div>;
+}
+
+export function Context({ section, scopeInFeature }: { section: SectionDef; scopeInFeature: boolean }) {
+  const { effectiveScope } = useAdminScope();
   const profiles = useScopedProfiles();
   const privateList = section.id === 'anime';
 
   return (
-    <div className="spy-toolbar">
+    <div className="spy-context">
+      <span className="spy-location">{section.ordinal} {section.name.toUpperCase()}</span>
+      {privateList ? <span>PRIVATE MAL LIST · YOUR ACCOUNT ONLY</span> : <>
+        {!scopeInFeature && <ScopeSwitch />}
+        {profiles.data ? (
+          <Link href="/data?tab=refreshes" title="Check full imports and recent activity">
+            {profiles.data.length} PROFILES <span>{effectiveScope === 'global' ? '· MANAGED LIBRARY' : '· MONITORED'}</span>
+          </Link>
+        ) : null}
+      </>}
+      <span data-testid="build-revision" className="hidden 2xl:inline" title={`frontend build ${BUILD_REVISION}`}>{SHORT_BUILD_REVISION}</span>
+    </div>
+  );
+}
+
+export default function StatusBar({ section }: { section: SectionDef }) {
+  const { isSignedIn } = useAuth();
+  const bar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const update = () => bar.current?.toggleAttribute('data-scrolled', window.scrollY > 24);
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    return () => window.removeEventListener('scroll', update);
+  }, []);
+  const profiles = useScopedProfiles();
+  const privateList = section.id === 'anime';
+  return (
+    <header ref={bar} className="spy-toolbar">
       <Wordmark />
+      <Rail active={section.id} />
       <ExploreGuide profiles={privateList ? [] : profiles.data ?? []} privateList={privateList} />
       <div className="spy-toolbar-actions">
         <SavedWorkspace />
@@ -36,26 +76,6 @@ export default function StatusBar({ section }: { section: SectionDef }) {
           </>
         ) : <Link className="spy-button" href="/sign-in">Sign in</Link>}
       </div>
-      <div className="spy-context">
-        <span className="spy-location">{section.ordinal} {section.name.toUpperCase()}</span>
-        {privateList ? <span>PRIVATE MAL LIST · YOUR ACCOUNT ONLY</span> : <>
-          {isAdmin ? (
-            <div className="spy-scope" role="group" aria-label="Data scope">
-              {(['tracked', 'global'] as const).map((value) => (
-                <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}>
-                  {value === 'tracked' ? 'Monitored' : 'Global admin'}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          {profiles.data ? (
-            <Link href="/data?tab=refreshes" title="Check full imports and recent activity">
-              {profiles.data.length} PROFILES <span>{effectiveScope === 'global' ? '· MANAGED LIBRARY' : '· MONITORED'}</span>
-            </Link>
-          ) : null}
-        </>}
-        <span data-testid="build-revision" className="hidden 2xl:inline" title={`frontend build ${BUILD_REVISION}`}>{SHORT_BUILD_REVISION}</span>
-      </div>
-    </div>
+    </header>
   );
 }

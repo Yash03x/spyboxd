@@ -65,7 +65,7 @@ export interface WrappedYear {
   newest: Extremes | null;
   longest: Extremes | null;
   shortest: Extremes | null;
-  top_rated: Array<Film & { rating: number }>;
+  top_rated: Array<Film & { rating: number; movie_id?: number; poster_url?: string | null; backdrop_url?: string | null }>;
   taste: Record<Dimension | Credit, Trait> & {
     countries: Trait & { locations: { label: string; code: string | null; films: number }[] };
   };

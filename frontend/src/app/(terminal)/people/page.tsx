@@ -8,6 +8,7 @@ import SelectionBar from '../../../components/terminal/SelectionBar';
 import { getSection, getTab } from '../../../components/terminal/sections';
 import { useTerminalSelection } from '../../../hooks/useTerminalSelection';
 import CircleTab from '../../../views/people/CircleTab';
+import ProfileFeature from '../../../views/people/ProfileFeature';
 import OnePersonTab from '../../../views/people/OnePersonTab';
 import ReachTab from '../../../views/people/ReachTab';
 import TwoPeopleTab from '../../../views/people/TwoPeopleTab';
@@ -33,6 +34,7 @@ function PeopleSection() {
     '';
 
   const subjectHref = (username: string) => selection.paramHref('subject', username);
+  const other = selection.selected.find(name => name !== subject) ?? selection.available.find(name => name !== subject);
   const isPair = tab.id === 'two';
   // Reach belongs here too: four of its six panels are about one person
   // (their reviews, their likes, their card), and it was showing the
@@ -58,7 +60,11 @@ function PeopleSection() {
   );
 
   return (
-    <TerminalShell section={section} tabId={tab.id} controls={controls}>
+    <TerminalShell section={section} tabId={tab.id} controls={controls}
+      feature={tab.id === 'one' ?
+        <ProfileFeature subject={subject} subjectHref={subjectHref} available={selection.available}
+          compareHref={other ? selection.urlFor([subject, other], { tab: 'two', subject }) : null} /> : null}
+    >
       {tab.id === 'one' ? <OnePersonTab subject={subject} /> : null}
       {tab.id === 'two' ? <TwoPeopleTab profiles={selection.selected} /> : null}
       {tab.id === 'circle' ? (

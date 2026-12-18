@@ -1,9 +1,14 @@
-import { IBM_Plex_Sans, JetBrains_Mono } from 'next/font/google';
+import { Bodoni_Moda, IBM_Plex_Sans, JetBrains_Mono } from 'next/font/google';
 
-// The terminal redesign is a two-typeface product: mono for every number,
-// label, tab, chip and table header; sans for prose, film titles and blurbs.
-// Both are loaded through next/font so the CSS variables exist before first
-// paint -- a webfont that arrives late reflows a 106-panel grid visibly.
+// Display serif only for cinematic titles; numeric tables retain their stable metrics.
+export const bodoni = Bodoni_Moda({
+  subsets: ['latin'],
+  weight: '500',
+  style: 'italic',
+  variable: '--font-display',
+  display: 'swap',
+});
+
 export const jetbrainsMono = JetBrains_Mono({
   subsets: ['latin'],
   weight: ['400', '500', '600', '700', '800'],

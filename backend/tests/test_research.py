@@ -171,3 +171,15 @@ def test_holdout_summary_weights_members_equally(research):
     assert result['worst_member_mean'] == 1
     assert result['members_selected'] == 3
     assert result['members_evaluated'] == 2
+
+
+def test_exact_film_id_disambiguates_identical_titles_and_applies_to_both_periods(research):
+    service, add, *_ = research
+    add(1, 1, title='Remake', day='2024-12-30', movie_id=42)
+    add(2, 1, title='Remake', movie_id=42)
+    add(3, 2, title='Remake', movie_id=99)
+    result = run(service, movie_id=42)
+    assert result['groups'][0]['current']['watches'] == 1
+    assert result['groups'][0]['previous']['watches'] == 1
+    assert [row['event_id'] for row in result['evidence']['rows']] == [2]
+    assert run(service, movie_id=100)['evidence']['total'] == 0

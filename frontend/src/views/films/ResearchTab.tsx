@@ -7,6 +7,7 @@ import Panel from '../../components/terminal/Panel';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { panelState } from '../../components/terminal/states';
 import { getResearch, type ResearchOptions, type ResearchRow } from '../../services/researchApi';
+import { useAdminScope } from '../../hooks/useAdminScope';
 import { toCsv } from '../../lib/csv';
 
 const CONTROL = 'min-w-0 max-w-full rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink';
@@ -27,7 +28,7 @@ function ComparisonProfiles({ available, value, onChange }: { available: string[
     return () => window.removeEventListener('popstate', restore);
   }, []);
   return <div className="flex flex-wrap gap-3">{available.map(name => <label key={name} className="flex items-center gap-1 text-t11"><input type="checkbox" aria-label={`Compare @${name}`} checked={selected.includes(name)} onChange={event => {
-    const current = new Set(new URLSearchParams(window.location.search).getAll('compare_profiles'));
+    const current = new Set(new URLSearchParams(window.location.search).getAll('compare_profiles').filter(p => available.includes(p)));
     if (event.target.checked) current.add(name); else current.delete(name);
     const next = [...current];
     setSelected(next);
@@ -37,25 +38,34 @@ function ComparisonProfiles({ available, value, onChange }: { available: string[
 
 export default function ResearchTab({ profiles, available }: { profiles: string[]; available: string[] }) {
   const params = useSearchParams();
+  const { effectiveScope } = useAdminScope();
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   const today = new Date().toISOString().slice(0, 10);
   const requestedPage = Number(params.get('research_page'));
   const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 && requestedPage <= 1_000_000 ? requestedPage : 0;
+  const requestedPeers = params.getAll('compare_profiles');
   const options: ResearchOptions = {
     from: params.get('research_from') ?? `${today.slice(0, 4)}-01-01`,
     to: params.get('research_to') ?? today,
     basis: params.get('research_basis') ?? 'watched',
     dimension: params.get('research_dimension') ?? 'genre',
     trait: params.get('research_trait') ?? '', q: params.get('research_q') ?? '',
+    movie_id: params.get('research_movie') || undefined,
     sort: params.get('research_sort') ?? 'newest',
-    compareProfiles: params.getAll('compare_profiles'), offset: page * 50, limit: 50,
+    compareProfiles: requestedPeers.filter(p => available.includes(p)), offset: page * 50, limit: 50,
   };
   const query = useQuery({
-    queryKey: ['research', profiles, options], queryFn: () => getResearch(profiles, options),
+    queryKey: ['research', effectiveScope, profiles, options], queryFn: () => getResearch(profiles, options),
     enabled: profiles.length > 0, staleTime: 60_000,
   });
   const data = query.data;
+  const first = data?.evidence.rows[0];
+  useEffect(() => {
+    if (data && window.location.hash === '#research-evidence') {
+      document.getElementById('research-evidence')?.focus();
+    }
+  }, [data]);
   function update(values: Record<string, string | string[] | null>) {
     const next = new URLSearchParams(window.location.search);
     next.delete('research_page');
@@ -101,6 +111,14 @@ export default function ResearchTab({ profiles, available }: { profiles: string[
   const pending = panelState({ isLoading: query.isLoading, error: query.error, isEmpty: !data, onRetry: () => query.refetch(), empty: { title: 'Choose a profile or group', body: 'Select at least one imported profile above to start a research view.' } });
   return <>
     <div className="col-span-full font-term-sans">
+      {available.length > 0 && requestedPeers.length !== options.compareProfiles.length &&
+        <p className="mb-3 text-t13" role="status">Only available profiles are included in the comparison group.</p>}
+      {options.movie_id && (
+        <p className="mb-3 text-t13">
+          Exact film: <strong>{first ? `${first.title} (${first.year ?? '—'})` : `#${options.movie_id}`}</strong>{' '}
+          <button type="button" className={BUTTON} onClick={() => update({ research_movie: null })}>Clear film filter</button>
+        </p>
+      )}
       <form key={params.toString()} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
@@ -146,7 +164,7 @@ export default function ResearchTab({ profiles, available }: { profiles: string[
       {pending ?? <div className="space-y-3 p-3">{data?.groups.map((group) => <div key={group.label}><h3 className="font-term-sans text-t115">Group {group.label}</h3>{group.traits.length ? <div className="flex flex-wrap gap-2">{group.traits.map((item) => <button key={item.label} className={BUTTON} aria-label={`Inspect ${item.label} in group ${group.label}`} onClick={() => update({ research_trait: item.label })}>{item.label} · {item.watches} watches · {item.rated} rated · {rating(item.average_rating)}</button>)}</div> : <p className="font-term-sans text-t11 text-term-muted">No matching trait evidence.</p>}</div>)}</div>}
     </Panel>
     <Panel title="THE EXACT WATCHES BEHIND THE NUMBERS" src="one row per active watch event" wide blurb="Filter or sort above, follow a film to its public page, or export every matching row—not just this page." caveat="A shared member's event appears once, labelled A / B. Source kind identifies the import surface. Dates and ratings are recorded observations, not proof people watched together.">
-      <div className="flex flex-wrap items-center gap-3 p-3 font-term-sans text-t11"><button className={BUTTON} disabled={!data || exporting || !data.evidence.total} onClick={exportEvidence}>{exporting ? 'Preparing export…' : `Export all ${data?.evidence.total ?? 0} matching watches (CSV)`}</button><span role="status">{exportMessage}</span></div>
+      <div id="research-evidence" tabIndex={-1} aria-label="Matching diary entries" role="group" className="flex scroll-mt-32 flex-wrap items-center gap-3 p-3 font-term-sans text-t11"><button className={BUTTON} disabled={!data || exporting || !data.evidence.total} onClick={exportEvidence}>{exporting ? 'Preparing export…' : `Export all ${data?.evidence.total ?? 0} matching watches (CSV)`}</button><span role="status">{exportMessage}</span></div>
       {pending ?? (data?.evidence.total ? <>
         <Rows columns="90px 45px minmax(170px,2fr) minmax(120px,1fr) 58px 65px 110px" head={['DATE', 'GROUP', 'FILM', 'PROFILE', 'RATING', 'REWATCH', 'SOURCE']} rows={data.evidence.rows.map((row) => ({ cells: [cell(row.date), cell(row.groups.join('/')), cell(row.film_url?.startsWith('https://letterboxd.com/') ? <a className="text-term-accent" href={row.film_url} target="_blank" rel="noreferrer">{row.title} ({row.year ?? '—'})</a> : `${row.title} (${row.year ?? '—'})`, { wrap: true }), cell(`@${row.username}`, { wrap: true }), cell(rating(row.rating)), cell(row.rewatch ? 'Yes' : 'No'), cell(row.source_kind, { wrap: true })] }))} />
         <div className="flex flex-wrap items-center gap-3 p-3 font-term-sans text-t11"><button className={BUTTON} disabled={!page} onClick={() => update({ research_page: String(page - 1) })}>Previous evidence page</button><span>{Math.min(page * 50 + 1, data.evidence.total)}–{Math.min((page + 1) * 50, data.evidence.total)} of {data.evidence.total} events</span><button className={BUTTON} disabled={(page + 1) * 50 >= data.evidence.total} onClick={() => update({ research_page: String(page + 1) })}>Next evidence page</button></div>

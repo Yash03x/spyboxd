@@ -3,6 +3,8 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 
+import { useDiscovery } from '../../hooks/useDiscovery';
+import { RecentShelf } from '../overview/DiscoveryFeature';
 import Panel from '../../components/terminal/Panel';
 import Bars from '../../components/terminal/bodies/Bars';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
@@ -28,6 +30,7 @@ const NEEDS_A_REPEAT = {
 };
 
 export default function LibraryTab({ profiles }: { profiles: string[] }) {
+  const diary = useDiscovery(profiles, 30);
   const enabled = profiles.length > 0;
   const options = { enabled, staleTime: 5 * 60 * 1000, refetchOnWindowFocus: false };
 
@@ -59,6 +62,7 @@ export default function LibraryTab({ profiles }: { profiles: string[] }) {
 
   return (
     <>
+      {diary.data?.recent.length ? <div className="cinema cinema-rail"><p className="cinema-method">Selected diaries · Last 30 days</p><RecentShelf data={diary.data} /></div> : null}
       <Panel
         title="SUBJECTS THEY RETURN TO"
         src="movie_enrichments.keywords"

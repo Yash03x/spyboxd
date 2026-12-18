@@ -18,11 +18,13 @@ from datetime import date, datetime, timezone
 from statistics import median
 from typing import Any, Dict, List, Optional, Sequence
 
-from sqlalchemy import func
+from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
+from services.film_artwork import backdrop_url, film_poster_url
 from database.models import (
     Movie,
+    MovieEnrichment,
     Profile,
     ProfileDataChange,
     ProfileFavoriteMovie,
@@ -239,19 +241,21 @@ def build_favourites(db: Session, profile: Profile) -> Dict[str, Any]:
     """
 
     current = (
-        db.query(ProfileFavoriteMovie, Movie)
+        db.query(
+            ProfileFavoriteMovie, Movie, MovieEnrichment.poster_path,
+            MovieEnrichment.backdrop_path, ProfileFilm.rating,
+        )
         .join(Movie, Movie.id == ProfileFavoriteMovie.movie_id)
+        .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
+        .outerjoin(ProfileFilm, and_(
+            ProfileFilm.profile_id == ProfileFavoriteMovie.profile_id,
+            ProfileFilm.movie_id == Movie.id,
+            ProfileFilm.removed_at.is_(None),
+        ))
         .filter(ProfileFavoriteMovie.profile_id == profile.id)
         .order_by(ProfileFavoriteMovie.position)
         .all()
     )
-
-    ratings = {
-        film.movie_id: film.rating
-        for film in db.query(ProfileFilm)
-        .filter(ProfileFilm.profile_id == profile.id, ProfileFilm.removed_at.is_(None))
-        .all()
-    }
 
     changes = (
         db.query(ProfileDataChange, Movie)
@@ -269,12 +273,15 @@ def build_favourites(db: Session, profile: Profile) -> Dict[str, Any]:
         "username": profile.username,
         "favourites": [
             {
-                **_movie_payload(movie),
-                "position": favourite.position,
-                "rating": ratings.get(favourite.movie_id),
-                "first_seen": favourite.created_at.isoformat() if favourite.created_at else None,
+                **_movie_payload(row.Movie),
+                "movie_id": row.Movie.id,
+                "poster_url": film_poster_url(row.Movie, row),
+                "backdrop_url": backdrop_url(row.backdrop_path),
+                "position": row.ProfileFavoriteMovie.position,
+                "rating": row.rating,
+                "first_seen": row.ProfileFavoriteMovie.created_at.isoformat() if row.ProfileFavoriteMovie.created_at else None,
             }
-            for favourite, movie in current
+            for row in current
         ],
         "changes": [
             {

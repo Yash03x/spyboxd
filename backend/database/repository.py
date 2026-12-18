@@ -275,6 +275,7 @@ def _build_event_source_watch_event(
     participants = _coalesce_timing_participants(entries)
     ratings = [entry["rating"] for entry in participants if entry.get("rating") is not None]
     return {
+        "movie_id": entries[0].get("movie_id"),
         "title": entries[0]["movie_title"],
         "year": entries[0]["movie_year"],
         "start_date": start_date.isoformat(),

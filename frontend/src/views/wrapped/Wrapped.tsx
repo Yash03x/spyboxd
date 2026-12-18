@@ -12,8 +12,10 @@ import { useCurrentUser } from '../../hooks/useCurrentUser';
 import { useTerminalSelection } from '../../hooks/useTerminalSelection';
 import SelectionBar from '../../components/terminal/SelectionBar';
 import { Changes, Circle, GroupAwards, Microgenres } from './Stories';
-import { getWrapped } from '../../services/wrappedApi';
+import { getWrapped, type WrappedReport } from '../../services/wrappedApi';
 import { TheYear, Rhythm, Taste, Highlights, TwinChapter, AllStats } from './Chapters';
+import Story from './Story';
+import type { ChapterId } from './chapterStory';
 import { ExportMenu } from './ExportMenu';
 import { date } from './summary';
 import styles from './Wrapped.module.css';
@@ -28,7 +30,7 @@ const chaptersFor = (group: boolean) => [
   { id: 'circle', label: 'Circle', View: Circle },
   { id: 'changes', label: 'Changes', View: Changes },
   { id: 'stats', label: 'All stats', View: AllStats },
-];
+] satisfies Array<{ id: ChapterId; label: string; View: React.ComponentType<{ data: WrappedReport }> }>;
 
 // Mount the full report only for print, not behind every chapter. The
 // browser snapshots synchronously when the user invokes its Print shortcut.
@@ -131,6 +133,9 @@ export default function Wrapped() {
     </p> : isLoading || user.isPending || query.isLoading ? <p role="status">Reading both years…</p>
       : group && !valid ? <p className={styles.sheet}>Select 2–50 available profiles for Group Wrapped.</p>
       : !data ? <p className={styles.sheet}>No completed profiles here. <Link href="/data?tab=profiles">Check monitored profiles</Link></p> : <>
+        {!!data.current.watches && <Story key={JSON.stringify([group, scope, subject, year, effectiveScope])}
+          data={data} chapters={chapters} index={index}
+          goTo={chapter => window.history.replaceState(null, '', href({ chapter }))} />}
         <nav className={styles.chapters} aria-label="Wrapped chapters">
           {chapters.map((c, i) => <Link key={c.id} href={href({ chapter: c.id })} scroll={false}
             aria-current={index === i ? 'page' : undefined}>{c.label}</Link>)}

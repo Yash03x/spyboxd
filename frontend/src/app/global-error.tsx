@@ -19,14 +19,14 @@ export default function GlobalError({
           minHeight: '100vh',
           display: 'grid',
           placeItems: 'center',
-          background: '#101014',
-          color: '#e8e6e3',
-          fontFamily: 'ui-monospace, monospace',
+          background: '#140e0b',
+          color: '#fbf1e8',
+          fontFamily: 'system-ui, sans-serif',
         }}
       >
         <div style={{ maxWidth: '480px', padding: '24px' }}>
-          <h1 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Spyboxd could not start</h1>
-          <p style={{ margin: '10px 0 0', fontSize: '12.5px', lineHeight: 1.6, opacity: 0.8 }}>
+          <h1 style={{ margin: 0, fontSize: '34px', fontWeight: 600 }}>Spyboxd could not start</h1>
+          <p style={{ margin: '10px 0 0', fontSize: '16px', lineHeight: 1.6, opacity: 0.8 }}>
             The application shell itself failed to render. Nothing about your data changed.
             {error.digest ? ` Reference: ${error.digest}.` : ''}
           </p>
@@ -36,9 +36,9 @@ export default function GlobalError({
             style={{
               marginTop: '16px',
               padding: '7px 14px',
-              fontSize: '11px',
-              background: 'transparent',
-              color: 'inherit',
+              fontSize: '14px',
+              background: '#ff6a1a',
+              color: '#140e0b',
               border: '1px solid currentColor',
               cursor: 'pointer',
             }}

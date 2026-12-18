@@ -175,3 +175,85 @@ test('missing group members cannot silently widen to the default group', async (
   await expect(report(page).getByText(/36 more/)).toBeVisible();
   expect(calls[0].searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
 });
+
+test('full screen uses one report for all nine chapters, keeps exports private and returns focus', async ({ page }) => {
+  await installApiMocks(page);
+  const calls: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/wrapped?')) calls.push(request.url());
+  });
+  await page.goto(wrapped);
+  const enter = page.getByRole('button', { name: /Open full screen/ });
+  await enter.click();
+  const story = page.getByRole('dialog', { name: '2026 Wrapped story' });
+  await expect(story.getByRole('heading', { name: '2026 Wrapped' })).toBeVisible();
+  await expect(story.getByText('248', { exact: true })).toBeVisible();
+  await expect(story.getByText(/150 rated watches/)).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(story.getByRole('heading', { name: 'Rhythm' })).toBeVisible();
+  await story.getByRole('button', { name: 'Export' }).click();
+  const file = page.waitForEvent('download');
+  await story.getByRole('button', { name: 'Download this chapter (PNG)' }).click();
+  const png = await file;
+  expect(png.suggestedFilename()).toBe('spyboxd-wrapped-2026-rhythm.png');
+  const bytes = await readFile(await png.path());
+  expect(bytes.toString('ascii', 1, 4)).toBe('PNG');
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1080, 1350]);
+  for (const name of ['Taste', 'Microgenres', 'Highlights', 'LB twin', 'Circle', 'Changes', 'All stats']) {
+    await story.getByRole('button', { name: 'Next: ' + name }).click();
+    await expect(story.getByRole('heading', { name, exact: true })).toBeVisible();
+    expect(await story.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await story.getByRole('button', { name: 'Start again' }).click();
+  await page.keyboard.press('End');
+  await expect(story.getByRole('heading', { name: 'All stats' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(enter).toBeFocused();
+  await expect(chapter(page, 'All stats')).toHaveAttribute('aria-current', 'page');
+  expect(calls).toHaveLength(1);
+});
+
+test('group story shows group awards and exits to the selected report', async ({ page }) => {
+  await installApiMocks(page);
+  await page.goto(wrapped + '&wrapped_mode=group');
+  await page.getByRole('button', { name: /Open full screen/ }).click();
+  const story = page.getByRole('dialog', { name: '2026 Wrapped story' });
+  await story.getByRole('button', { name: 'Awards' }).click();
+  await expect(story.getByRole('heading', { name: 'award contenders' })).toBeVisible();
+  await story.getByRole('button', { name: 'Exit' }).click();
+  await expect(story).toBeHidden();
+  await expect(chapter(page, 'Awards')).toHaveAttribute('aria-current', 'page');
+});
+
+test('swiping distinguishes vertical scrolling and exports only anonymous chapter metrics', async ({ page }) => {
+  await installApiMocks(page);
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    const words: string[] = [];
+    Object.assign(window, { shareCardText: words });
+    CanvasRenderingContext2D.prototype.fillText = function (...args) {
+      if (this.canvas.width === 1080 && this.canvas.height === 1350) words.push(args[0]);
+      draw.apply(this, args);
+    };
+  });
+  await page.goto(wrapped + '&chapter=highlights');
+  await page.getByRole('button', { name: /Open full screen/ }).click();
+  const story = page.getByRole('dialog', { name: '2026 Wrapped story' });
+  const stat = story.getByRole('heading', { name: 'Highlights', exact: true });
+  const swipe = async (x: number, y: number) => {
+    await stat.dispatchEvent('touchstart', { touches: [{ identifier: 1, clientX: 230, clientY: 210 }] });
+    await stat.dispatchEvent('touchend', { changedTouches: [{ identifier: 1, clientX: x, clientY: y }] });
+  };
+  await swipe(160, 50);
+  await expect(stat).toBeVisible();
+  await swipe(115, 214);
+  await expect(story.getByText(/@bravo/)).toBeVisible();
+  await story.getByRole('button', { name: 'Export' }).click();
+  const file = page.waitForEvent('download');
+  await story.getByRole('button', { name: 'Download this chapter (PNG)' }).click();
+  expect((await file).suggestedFilename()).toMatch(/-twin\.png$/);
+  const words = await page.evaluate(() => Reflect.get(window, 'shareCardText') as string[]);
+  expect(words).toContain('LB TWIN · PEARSON R');
+  expect(words).toContain('0.91');
+  expect(words.join(' ')).not.toMatch(/@|bravo|alpha|https?:|The Last Tram/i);
+});

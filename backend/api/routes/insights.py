@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
+from services.discovery import build_discovery
 from services.insights import InsightRequestError, InsightsService
 from services.profile_access import accessible_profiles
 from services.research import build_research, evaluate_recommendations
@@ -34,6 +35,21 @@ def get_wrapped(
         raise _translate_request_error(exc) from exc
 
 
+@router.get("/discovery")
+def get_discovery(
+    response: Response,
+    profiles: List[str] = Query(...),
+    days: int = Query(default=30, ge=1, le=90),
+    db: Session = Depends(get_db),
+    user: ClerkUser = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return build_discovery(_service(db, user), profiles, days=days)
+    except InsightRequestError as exc:
+        raise _translate_request_error(exc) from exc
+
+
 @router.get("/research")
 def get_research(
     profiles: List[str] = Query(...),
@@ -44,6 +60,7 @@ def get_research(
     dimension: str = Query(default="genre", pattern="^(genre|director|language|country|decade)$"),
     trait: str = Query(default="", max_length=200),
     q: str = Query(default="", max_length=200),
+    movie_id: Optional[int] = Query(default=None, gt=0),
     sort: str = Query(default="newest", pattern="^(newest|oldest|title|rating)$"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=10000),
@@ -53,7 +70,7 @@ def get_research(
     try:
         return build_research(_service(db, user), profiles, comparison=compare_profiles or [],
                               start=from_date, end=to_date, basis=basis, dimension=dimension,
-                              trait=trait, search=q, sort=sort, offset=offset, limit=limit)
+                              trait=trait, search=q, movie_id=movie_id, sort=sort, offset=offset, limit=limit)
     except InsightRequestError as exc:
         raise _translate_request_error(exc) from exc
 

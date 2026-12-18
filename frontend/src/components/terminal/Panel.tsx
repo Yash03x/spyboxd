@@ -28,7 +28,7 @@ export interface PanelProps {
    * hardcoded sentence.
    */
   caveat?: React.ReactNode;
-  /** Launch affordance for the twelve new signals: amber border and a badge. */
+  /** Launch affordance for the twelve new signals: accent border and a badge. */
   isNew?: boolean;
   /** Take the full width of the panel grid. */
   wide?: boolean;
@@ -57,18 +57,14 @@ export default function Panel({
       data-placement={placement}
       aria-label={title}
       tabIndex={panelId ? -1 : undefined}
-      className={`spy-panel min-w-0 border bg-term-panel ${isNew ? 'border-term-accent' : 'border-term-rule'} ${
+      className={`spy-panel min-w-0 ${isNew ? 'border border-term-accent' : ''} ${
         wide ? 'col-span-full' : ''
       }`}
       style={{ ...(wide ? { gridColumn: '1 / -1' } : {}), scrollMarginTop: '8rem' }}
     >
       <header
         className="spy-panel-header"
-        style={{
-          background: isNew
-            ? 'color-mix(in srgb, var(--accent) 12%, var(--panelhd))'
-            : 'var(--panelhd)',
-        }}
+        style={isNew ? { background: 'color-mix(in srgb, var(--accent) 10%, var(--panel))' } : undefined}
       >
         <h2 aria-label={title} className="m-0 flex min-w-0 items-center gap-2">
           <span className={placement ? 'spy-sentence' : undefined}>{placement ? title : `▸ ${title}`}</span>

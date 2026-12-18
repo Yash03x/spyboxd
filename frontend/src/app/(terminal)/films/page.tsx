@@ -3,6 +3,7 @@
 import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 
+import LibraryCover from '../../../components/cinema/LibraryCover';
 import TerminalShell from '../../../components/terminal/TerminalShell';
 import SelectionBar from '../../../components/terminal/SelectionBar';
 import { getSection, getTab } from '../../../components/terminal/sections';
@@ -20,7 +21,12 @@ function FilmsSection() {
   const tab = getTab(section, searchParams.get('tab'));
   // Films is about a library rather than a comparison, so one profile is a
   // perfectly good selection here.
-  const selection = useTerminalSelection({ minSelection: 1 });
+  const selection = useTerminalSelection({
+    minSelection: 1,
+    // A diary link that no longer has any available members should prompt
+    // for a new selection, never show unrelated people's evidence instead.
+    defaultCount: tab.id === 'research' && searchParams.has('profiles') ? 0 : undefined,
+  });
 
   const controls = (
     <SelectionBar
@@ -33,7 +39,9 @@ function FilmsSection() {
   );
 
   return (
-    <TerminalShell section={section} tabId={tab.id} controls={controls}>
+    <TerminalShell section={section} tabId={tab.id} controls={controls}
+      feature={tab.id === 'library' ? <LibraryCover profiles={selection.selected} /> : null}
+    >
       {tab.id === 'library' ? <LibraryTab profiles={selection.selected} /> : null}
       {tab.id === 'taste' ? <TasteMapTab profiles={selection.selected} /> : null}
       {tab.id === 'microgenres' ? <MicrogenresTab profiles={selection.selected} /> : null}

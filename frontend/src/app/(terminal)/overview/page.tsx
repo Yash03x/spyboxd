@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import TerminalShell from '../../../components/terminal/TerminalShell';
 import { getSection } from '../../../components/terminal/sections';
+import DiscoveryFeature from '../../../views/overview/DiscoveryFeature';
 import OverviewTab from '../../../views/overview/OverviewTab';
 
 const Wrapped = dynamic(() => import('../../../views/wrapped/Wrapped'), {
@@ -15,7 +16,7 @@ function OverviewSection() {
   const section = getSection('overview');
   const tab = useSearchParams().get('tab');
   return (
-    <TerminalShell section={section} tabId={tab}>
+    <TerminalShell section={section} tabId={tab} feature={tab !== 'wrapped' ? <DiscoveryFeature /> : null}>
       {tab === 'wrapped' ? <Wrapped /> : <OverviewTab />}
     </TerminalShell>
   );

@@ -73,7 +73,7 @@ export default function SavedWorkspace() {
   }} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
   }}>
-    <summary className="spy-button" title="Your workspace"><Bookmark size={17} aria-hidden /><span>Your workspace<span className="sr-only"> · {preferences.groups.length} groups · {preferences.statistics.length} pinned stats</span></span></summary>
+    <summary className="spy-icon-button" title="Your workspace"><Bookmark size={22} aria-hidden /><span className="sr-only">Your workspace<span className="sr-only"> · {preferences.groups.length} groups · {preferences.statistics.length} pinned stats</span></span></summary>
     <div className="spy-saved" onClick={(event) => {
       if (event.target instanceof Element && event.target.closest('a')) event.currentTarget.closest('details')!.open = false;
     }}>

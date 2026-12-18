@@ -8,6 +8,7 @@ export function researchFixture(url: URL): ResearchResponse {
   const start = params.get('from') || '2026-07-01';
   const end = params.get('to') || '2026-07-31';
   const search = params.get('q')?.toLowerCase() || '';
+  const movie = params.get('movie_id');
   const trait = params.get('trait') || '';
   const rows = Array.from({ length: 60 }, (_, i) => {
     const username = i < 55 ? 'alpha' : 'bravo';
@@ -15,7 +16,7 @@ export function researchFixture(url: URL): ResearchResponse {
       groups: [...(members.includes(username) ? ['A'] : []), ...(comparison.includes(username) ? ['B'] : [])],
       date: `2026-07-${String((i % 28) + 1).padStart(2, '0')}`, watched_date: '2026-07-01', logged_date: null,
       rating: i % 5 ? 4 : null, rewatch: false, source_kind: 'diary', film_url: 'https://letterboxd.com/film/fixture/' };
-  }).filter((row) => row.groups.length && row.date >= start && row.date <= end && (!search || `${row.title} ${row.username}`.toLowerCase().includes(search)) && (!trait || trait === 'Drama'));
+  }).filter((row) => (!movie || row.movie_id === Number(movie)) && row.groups.length && row.date >= start && row.date <= end && (!search || `${row.title} ${row.username}`.toLowerCase().includes(search)) && (!trait || trait === 'Drama'));
   const summary = (selected: typeof rows, people: string[]): ResearchSummary => ({ watches: selected.length, films: selected.length, rated: selected.filter((r) => r.rating !== null).length, average_rating: selected.length ? 4 : null, rewatches: 0, members: people.length, active_members: new Set(selected.map((r) => r.username)).size, watches_per_member_30_days: selected.length / Math.max(people.length, 1), low_rating_sample: selected.length < 10 });
   if (params.get('sort') === 'title') rows.sort((a, b) => a.title.localeCompare(b.title));
   else rows.sort((a, b) => b.date.localeCompare(a.date) || a.event_id - b.event_id);

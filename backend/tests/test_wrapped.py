@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from database.models import (
     Base, MemberComment, Movie, MovieEnrichment, MovieList, Profile, ProfileFilm, Review, WatchEvent, WatchlistItem,
 )
+from services.film_artwork import attach_event_artwork
+from services.discovery import build_discovery
 from services.insights import InsightRequestError, InsightsService
 from services.wrapped import build_wrapped
 
@@ -287,3 +289,80 @@ def test_still_to_see_is_a_current_scoped_queue_not_past_state(diary):
     assert [f["title"] for f in run(service)["unseen"]] == ["Title 1"]
     group = run(service, group=True, profiles=["alpha", "bravo", "charlie"])
     assert [f["title"] for f in group["unseen"]] == ["Title 3"]
+
+
+def test_discovery_uses_the_same_authorized_grain_as_research_and_wrapped(diary):
+    service, add = diary
+    service.db.add(MovieEnrichment(movie_id=1, poster_path="/poster.jpg", backdrop_path="/wide.jpg"))
+    add(1, 1, 4, day="2026-01-01")
+    add(1, 1, 4, day="2026-01-02")
+    add(1, 1, 5, day="2026-01-08", is_rewatch=True)
+    add(2, 1, 1, day="2026-01-08")
+    add(3, 1, 2, day="2026-01-08", superseded_at=datetime.now(timezone.utc))
+    add(3, 1, 2, day="2026-01-09")
+    add(4, 2, 3, day="2026-01-08")
+    queries = []
+    event.listen(service.db.get_bind(), "before_cursor_execute",
+                 lambda _conn, _cursor, stmt, *_: queries.append(stmt) if stmt.startswith("SELECT") else None)
+    data = build_discovery(service, ["alpha", "bravo", "charlie"], days=7, today=date(2026, 1, 8))
+    assert len(queries) == 3
+    assert data["summary"]["watches"] == 3 and data["summary"]["rewatches"] == 1
+    assert data["summary"]["films"] == 1 and data["summary"]["active_members"] == 2
+    assert data["summary"]["rated"] == 3 and data["summary"]["members"] == 3
+    assert data["featured"]["viewers"] == 2 and data["featured"]["previous_viewers"] == 1
+    assert data["featured"]["backdrop_url"] == "https://image.tmdb.org/t/p/w1280/wide.jpg"
+    assert data["rising"] == data["split"] == data["featured"] == data["shared"][0]
+    assert data["split"]["ratings"] == {"alpha": 5, "bravo": 1}
+    assert [d["watches"] for d in data["days"]] == [1, 0, 0, 0, 0, 0, 2]
+    assert data["days"][-1]["films"] == len(data["days"][-1]["examples"]) == 1
+    assert [r["event_id"] for r in data["recent"]] == [4, 3, 2]
+    assert data["match"] is None
+    assert run(service)["current"]["top_rated"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/poster.jpg"
+
+
+def test_discovery_limits_selection_and_never_uses_an_implicit_group(diary):
+    service, add = diary
+    add(1, 1)
+    with pytest.raises(InsightRequestError) as error:
+        build_discovery(service, ["alpha", "private"])
+    assert error.value.status_code == 403
+    for profiles in ([], [""], [" "], ["alpha", ""]):
+        with pytest.raises(InsightRequestError):
+            build_discovery(service, profiles)
+    with pytest.raises(InsightRequestError):
+        build_discovery(service, ["alpha"], days=91)
+    data = build_discovery(service, ["bravo"], days=90)
+    assert data["summary"]["watches"] == 0 and data["summary"]["average_rating"] is None
+    assert data["featured"] is None and data["recent"] == []
+    assert len(data["days"]) == 90
+
+
+def test_discovery_match_evidence_is_latest_rated_per_film_and_selection(diary):
+    service, add = diary
+    for i in range(1, 7):
+        add(1, i, 0.5 * i)
+        add(2, i, 0.5 * i)
+        add(4, i, 0.5 * i)
+    add(1, 1, None, is_rewatch=True)
+    data = build_discovery(service, ["alpha", "bravo"], days=30, today=date(2026, 1, 2))
+    match = data["match"]
+    assert match["rated"] == len(match["evidence"]) == 6 and match["correlation"] == 1
+    assert match["left"] == "alpha" and match["username"] == "bravo"
+    assert data["split"] is None and len(data["recent"]) == 7
+    assert all(film["viewers"] == 2 for film in data["shared"])
+
+
+def test_event_artwork_only_decorates_supplied_films_in_one_query(diary):
+    service, _ = diary
+    service.db.add(MovieEnrichment(movie_id=1, poster_path="/poster.jpg", backdrop_path="/wide.jpg"))
+    service.db.commit()
+    queries = []
+    event.listen(service.db.get_bind(), "before_cursor_execute",
+                 lambda _conn, _cursor, stmt, *_: queries.append(stmt) if stmt.startswith("SELECT") else None)
+    signals = {"same_day_events": [{"movie_id": 1}], "gap_events": [{"movie_id": 1}, {"title": "No match"}]}
+    attach_event_artwork(service.db, {})
+    attach_event_artwork(service.db, signals)
+    assert len(queries) == 1
+    assert signals["same_day_events"][0] == signals["gap_events"][0]
+    assert signals["gap_events"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/poster.jpg"
+    assert signals["gap_events"][1] == {"title": "No match"}

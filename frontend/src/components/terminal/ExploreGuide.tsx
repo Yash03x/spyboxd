@@ -68,10 +68,9 @@ export default function ExploreGuide({ profiles, privateList }: { profiles: Prof
   }
 
   return <>
-    <button ref={trigger} className="spy-search-trigger" onClick={open} aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k">
-      <Search size={18} aria-hidden />
-      <span className="truncate">Find a stat, profile or group trend</span>
-      <kbd aria-hidden>⌘ K</kbd>
+    <button ref={trigger} className="spy-icon-button" title="Search (⌘ K or Ctrl K)" onClick={open} aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k">
+      <Search size={22} aria-hidden />
+      <span className="sr-only">Find a stat, profile or group trend</span>
     </button>
     <dialog
       className="spy-finder" ref={dialog} aria-label="Search Spyboxd"

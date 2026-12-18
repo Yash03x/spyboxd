@@ -27,7 +27,7 @@ def label(film):
     return film["title"] + (f" ({film['year']})" if film["year"] else "")
 
 
-def _pair(left, right, records):
+def pair_summary(left, right, records):
     days, ratings = records[left]
     other_days, other = records[right]
     common = days.keys() & other_days.keys()
@@ -104,7 +104,7 @@ def social(members, subject, films):
     records = {name: record(members[name]) for name in sorted(members, key=str.casefold)}
     peers = [name for name in records if name != subject]
     pairs = ((subject, name) for name in peers) if subject else combinations(peers, 2)
-    board = [_pair(a, b, records) for a, b in pairs]
+    board = [pair_summary(a, b, records) for a, b in pairs]
     board.sort(key=lambda p: (p["score"] is None, -(p["score"] or 0), -p["rated"]))
     positive = [p for p in board if (p["score"] or 0) > 0]
     negative = [p for p in board if (p["score"] or 0) < 0]
