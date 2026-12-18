@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { installApiMocks } from './fixtures/api';
 
@@ -103,6 +103,16 @@ test('saved groups load without discarding filters, persist and can be removed',
   await expect(page.getByText('Your workspace · 0 groups · 0 pinned stats', { exact: true })).toBeVisible();
 });
 
+async function holdDiary(page: Page) {
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/discovery?*', async route => {
+    await response;
+    await route.fallback();
+  });
+  return release;
+}
+
 test('pins and custom overview survive reload, hidden panels stay out of the outline', async ({ page }) => {
   await page.goto('/overview?profiles=alpha&profiles=bravo&days=7');
   await page.getByRole('button', { name: 'Pin MARATHON DAYS', exact: true }).click();
@@ -118,11 +128,41 @@ test('pins and custom overview survive reload, hidden panels stay out of the out
   await page.getByRole('button', { name: 'Restore all overview panels' }).click();
   await expect(page.locator('.terminal-root section')).toHaveCount(8);
   await page.goto('/overview?profiles=alpha&profiles=bravo&days=30');
+  await expect(page.locator('.cinema-plot button')).toHaveCount(30);
+  // Let the pin jump first, then grow the diary above the bookmarked panel.
+  const release = await holdDiary(page);
   await page.locator('summary').filter({ has: page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }) }).click();
-  await page.getByRole('link', { name: 'MARATHON DAYS', exact: true }).first().click();
-  await expect(page).toHaveURL(/profiles=alpha.*#insight-marathon-days-/);
-  expect(new URL(page.url()).searchParams.get('days')).toBe('7');
-  await expect(page.getByRole('heading', { name: /MARATHON DAYS/ })).toBeInViewport();
+  const target = page.getByRole('heading', { name: /MARATHON DAYS/ });
+  try {
+    await page.getByRole('link', { name: 'MARATHON DAYS', exact: true }).first().click();
+    await expect(page).toHaveURL(/profiles=alpha.*#insight-marathon-days-/);
+    expect(new URL(page.url()).searchParams.get('days')).toBe('7');
+    await expect(page.getByText('Loading the diary…')).toBeVisible();
+    await expect(target).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(page.locator('.cinema-plot button')).toHaveCount(7);
+  await expect(target).toBeInViewport();
+});
+
+test('a later diary response does not return a reader to a pin they left', async ({ page }) => {
+  const release = await holdDiary(page);
+  const target = page.getByRole('heading', { name: 'MARATHON DAYS', exact: true });
+  const period = page.getByLabel('Diary period');
+  try {
+    await page.goto('/overview?profiles=alpha&days=7#insight-marathon-days-6');
+    await expect(page.getByText('Loading the diary…')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'MARATHON DAYS' })).toContainText('Dekalog One');
+    await expect(target).toBeInViewport();
+    await page.keyboard.press('Home');
+    await expect(period).toBeInViewport();
+  } finally {
+    release();
+  }
+  await expect(page.locator('.cinema-plot button')).toHaveCount(7);
+  await expect(period).toBeInViewport();
+  await expect(target).not.toBeInViewport();
 });
 
 test('workspace stays open for internal taps and closes on outside interaction or Escape', async ({ page }) => {

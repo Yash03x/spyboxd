@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useEffect, useId, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { List, SlidersHorizontal } from 'lucide-react';
 import Panel, { type PanelProps } from './Panel';
 import { useWorkspacePreferences } from '../../hooks/useWorkspacePreferences';
 
 /** A searchable outline, derived from the panels actually on this page. */
 export default function PanelCollection({ children, ready = true, customizable = false, pinParams, heading }: { heading?: React.ReactNode; children: React.ReactNode; ready?: boolean; customizable?: boolean; pinParams?: Record<string, string | string[]> }) {
+  const search = useSearchParams().toString();
   const { preferences, save } = useWorkspacePreferences();
   const [storageMessage, setStorageMessage] = useState('');
   const prefix = useId().replace(/:/g, '');
@@ -27,8 +29,32 @@ export default function PanelCollection({ children, ready = true, customizable =
     // authenticated data mounts. Wait for the initial queries so loading panels
     // above the target cannot move it out of view after the jump.
     if (!ready || !window.location.hash.startsWith('#insight-')) return;
-    document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ behavior: 'instant', block: 'start' });
-  }, [ready, preferences.hiddenOverview]);
+    const hash = window.location.hash;
+    const target = document.getElementById(hash.slice(1));
+    if (!target) return;
+    const align = () => target.scrollIntoView({ behavior: 'instant', block: 'start' });
+    align();
+
+    // The feature above the panels loads independently (e.g. a pinned diary
+    // period). WebKit can lose the anchor as its shelves appear. Correct only
+    // that layout shift; never pull someone back after they start browsing.
+    const feature = document.getElementById('feature');
+    if (!feature) return;
+    const controller = new AbortController();
+    const observer = new ResizeObserver(() => {
+      if (window.location.hash !== hash || !target.isConnected) stop();
+      else align();
+    });
+    function stop() {
+      observer.disconnect();
+      controller.abort();
+    }
+    observer.observe(feature);
+    for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown', 'hashchange']) {
+      window.addEventListener(event, stop, { capture: true, passive: true, signal: controller.signal });
+    }
+    return stop;
+  }, [ready, preferences.hiddenOverview, search]);
 
   return <>
     <div className="spy-panel-tools col-span-full">
