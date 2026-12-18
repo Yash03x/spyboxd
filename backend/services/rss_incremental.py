@@ -13,7 +13,7 @@ from urllib.parse import quote, urlparse
 import requests
 from bs4 import BeautifulSoup
 from sqlalchemy import and_, func, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from database.models import (
@@ -416,7 +416,9 @@ def acquire_profile_feed_lease(
                 ProfileFeedState.lease_until: instant
                 + timedelta(seconds=max(int(lease_seconds), 30))
             },
-            synchronize_session=False,
+            # Keep cached state in sync: production does not expire on
+            # commit, so clearing an apparently null lease could be a no-op.
+            synchronize_session="fetch",
         )
     )
     db.commit()
@@ -456,15 +458,13 @@ def _read_limited_content(response: Any, max_bytes: int) -> bytes:
 
 
 def _entry_tokens(guid: str) -> set[str]:
-    tokens = {guid}
-    match = re.search(r"(\d+)$", guid)
-    if match:
-        tokens.add(match.group(1))
-    return tokens
+    return {guid, _event_entry_key(guid)}
 
 
 def _event_entry_key(guid: str) -> str:
-    match = re.search(r"(\d+)$", guid)
+    # Only these Letterboxd IDs correspond to numeric full-loader viewing
+    # IDs. Never match an arbitrary trailing digit from a content digest.
+    match = re.fullmatch(r"letterboxd-(?:watch|review)-(\d+)", guid)
     return match.group(1) if match else guid
 
 
@@ -483,35 +483,56 @@ def _has_feed_overlap(db: Session, profile_id: int, items: Sequence[RSSFeedItem]
     )
 
 
-def _find_event(
+def _find_entry(db: Session, profile_id: int, item: RSSFeedItem, event_key: str) -> Optional[WatchEvent]:
+    # The full import may have resolved a translated title or an old RSS
+    # slug to a different canonical film. Respect its viewing ID *before*
+    # resolving the slug or reactivating a retired profile-film alias.
+    return (
+        db.query(WatchEvent)
+        .filter(
+            WatchEvent.profile_id == profile_id,
+            or_(WatchEvent.event_key == event_key, WatchEvent.source_entry_id.in_(_entry_tokens(item.guid))),
+        )
+        .order_by(
+            WatchEvent.superseded_at.is_(None).desc(),
+            (WatchEvent.event_key == event_key).desc(),
+            WatchEvent.id,
+        )
+        .first()
+    )
+
+
+def _known_alias(db: Session, profile_id: int, item: RSSFeedItem) -> Optional[Movie]:
+    """A later rewatch can still use the former slug after a full import."""
+    if item.tmdb_id is None:
+        return None
+    # Require independent agreement: the movie's unique TMDB ID and this
+    # profile's active rating for that exact slug. Neither alone is enough.
+    return (
+        db.query(Movie)
+        .join(ProfileFilm, ProfileFilm.movie_id == Movie.id)
+        .join(Rating, Rating.id == ProfileFilm.legacy_rating_id)
+        .filter(
+            Movie.tmdb_id == item.tmdb_id,
+            ProfileFilm.profile_id == profile_id,
+            ProfileFilm.removed_at.is_(None),
+            Rating.profile_id == profile_id,
+            Rating.movie_id == Movie.id,
+            Rating.film_slug == item.letterboxd_slug,
+            Rating.removed_at.is_(None),
+        )
+        .first()
+    )
+
+
+def _find_unkeyed_event(
     db: Session,
     *,
     profile_id: int,
     movie_id: int,
     item: RSSFeedItem,
-    event_key: str,
     claimed_event_ids: set[int],
 ) -> Optional[WatchEvent]:
-    event = (
-        db.query(WatchEvent)
-        .filter(WatchEvent.profile_id == profile_id, WatchEvent.event_key == event_key)
-        .first()
-    )
-    if event is not None:
-        return event
-
-    tokens = _entry_tokens(item.guid)
-    event = (
-        db.query(WatchEvent)
-        .filter(
-            WatchEvent.profile_id == profile_id,
-            WatchEvent.source_entry_id.in_(tokens),
-        )
-        .first()
-    )
-    if event is not None:
-        return event
-
     # Owner exports do not expose viewing IDs. Reuse a unique baseline event
     # for the same film/date instead of manufacturing a duplicate.
     candidates = (
@@ -519,6 +540,7 @@ def _find_event(
         .filter(
             WatchEvent.profile_id == profile_id,
             WatchEvent.movie_id == movie_id,
+            WatchEvent.source_entry_id.is_(None),
             WatchEvent.watched_date == item.watched_date,
             WatchEvent.superseded_at.is_(None),
         )
@@ -567,24 +589,56 @@ def _find_or_create_profile_film(
     return profile_film, created
 
 
-def _find_rating(db: Session, profile_id: int, movie: Movie) -> Optional[Rating]:
-    rating = (
-        db.query(Rating)
-        .filter(Rating.profile_id == profile_id, Rating.movie_id == movie.id)
-        .first()
-    )
-    if rating is not None:
-        return rating
-    year_clause = Rating.movie_year.is_(None) if movie.release_year is None else Rating.movie_year == movie.release_year
-    return (
-        db.query(Rating)
-        .filter(
+def _link_rating(
+    db: Session, profile_film: ProfileFilm, movie: Movie, sync: ProfileSync,
+) -> tuple[Optional[Rating], bool]:
+    """Mirror an observation only when the legacy title/year key is safe.
+
+    The normalized diary can distinguish films with the same title/year.
+    The optional compatibility table cannot. Like partial imports, RSS must
+    never retire, rename or take over a different film's rating.
+    """
+    profile_id = profile_film.profile_id
+    rating = profile_film.legacy_rating
+    if rating is None:
+        rating = db.query(Rating).filter(
+            Rating.profile_id == profile_id, Rating.movie_id == movie.id,
+        ).first()
+    if rating is None:
+        rating = db.query(Rating).filter(
             Rating.profile_id == profile_id,
             Rating.movie_title == movie.title,
-            year_clause,
+            Rating.movie_year == movie.release_year,
+        ).first()
+    created = rating is None
+    if rating is None:
+        rating = Rating(
+            profile_id=profile_id,
+            movie_title=movie.title,
+            movie_year=movie.release_year,
+            first_seen_profile_sync_id=sync.id,
+            tags=[],
         )
-        .first()
-    )
+        db.add(rating)
+    else:
+        if rating.profile_id != profile_id or rating.movie_id not in (None, movie.id):
+            return None, False
+        if rating.movie_id is None and (
+            (rating.letterboxd_id and movie.letterboxd_id and rating.letterboxd_id != movie.letterboxd_id)
+            or (rating.film_slug and movie.letterboxd_slug and rating.film_slug != movie.letterboxd_slug)
+        ):
+            return None, False
+        if profile_film.legacy_rating_id != rating.id and rating.profile_film is not None:
+            return None, False
+
+    rating.movie_id = movie.id
+    rating.letterboxd_id = rating.letterboxd_id or movie.letterboxd_id
+    rating.film_slug = rating.film_slug or movie.letterboxd_slug
+    rating.poster_url = rating.poster_url or movie.poster_url
+    rating.last_seen_profile_sync_id = sync.id
+    rating.removed_at = None
+    profile_film.legacy_rating = rating
+    return rating, created
 
 
 def _review_source_key(
@@ -618,6 +672,7 @@ def _find_review(
         .filter(
             Review.profile_id == profile_id,
             Review.source_url == item.source_url,
+            Review.movie_id == movie_id,
             Review.removed_at.is_(None),
         )
         .first()
@@ -664,7 +719,8 @@ def _upsert_rss_items(
     sync: ProfileSync,
     items: Sequence[RSSFeedItem],
     initial_seed: bool = False,
-) -> Dict[str, int]:
+) -> tuple[Dict[str, int], List[RSSFeedItem]]:
+    applied: List[RSSFeedItem] = []
     resolver = MovieResolver(db, sync.id)
     claimed_event_ids: set[int] = set()
     impacted_movies: Dict[int, tuple[Movie, ProfileFilm]] = {}
@@ -690,7 +746,36 @@ def _upsert_rss_items(
             letterboxd_url=item.movie_url,
             poster_url=item.poster_url,
         )
-        movie = resolver.resolve(identity)
+        event_key = diary_event_key(
+            username=profile.username,
+            identity=identity,
+            watched_date=item.watched_date,
+            occurrence=1,
+            source_entry_id=_event_entry_key(item.guid),
+        )
+        event = _find_entry(db, profile.id, item, event_key)
+        if event is not None:
+            # Only a subsequent authoritative load may restore an entry
+            # removed by a full import. RSS can lag that snapshot.
+            if event.superseded_at is not None:
+                continue
+            movie = event.movie
+            if event.id in claimed_event_ids:
+                raise RSSFeedError("Multiple RSS items claim the same diary entry")
+        else:
+            movie = _known_alias(db, profile.id, item) or resolver.resolve(identity)
+            event = _find_unkeyed_event(
+                db, profile_id=profile.id, movie_id=movie.id, item=item,
+                claimed_event_ids=claimed_event_ids,
+            )
+        # Direct matches bypass the resolver. Still enrich missing artwork,
+        # without promoting a stale slug or replacing a canonical title.
+        if item.poster_url and "empty-poster" not in item.poster_url and (
+            not movie.poster_url or "empty-poster" in movie.poster_url
+        ):
+            movie.poster_url = item.poster_url
+        movie.last_seen_profile_sync_id = sync.id
+        applied.append(item)
         _set_movie_tmdb_id(db, movie, item.tmdb_id)
         profile_film, profile_film_created = _find_or_create_profile_film(
             db,
@@ -701,28 +786,6 @@ def _upsert_rss_items(
         created_films += int(profile_film_created)
         impacted_movies[movie.id] = (movie, profile_film)
 
-        event_key = diary_event_key(
-            username=profile.username,
-            identity=MovieIdentity(
-                title=movie.title,
-                release_year=movie.release_year,
-                letterboxd_id=movie.letterboxd_id,
-                letterboxd_slug=movie.letterboxd_slug,
-                letterboxd_url=movie.letterboxd_url,
-                poster_url=movie.poster_url,
-            ),
-            watched_date=item.watched_date,
-            occurrence=1,
-            source_entry_id=_event_entry_key(item.guid),
-        )
-        event = _find_event(
-            db,
-            profile_id=profile.id,
-            movie_id=movie.id,
-            item=item,
-            event_key=event_key,
-            claimed_event_ids=claimed_event_ids,
-        )
         event_created = event is None
         if event_created:
             event = WatchEvent(
@@ -754,36 +817,8 @@ def _upsert_rss_items(
         event.source_url = event.source_url or item.source_url
         event.source_row_number = event.source_row_number or item.position
         event.last_seen_profile_sync_id = sync.id
-        event.superseded_at = None
-        event.superseded_by_profile_sync_id = None
         db.flush()
         claimed_event_ids.add(event.id)
-
-        rating = _find_rating(db, profile.id, movie)
-        if rating is None:
-            rating = Rating(
-                profile_id=profile.id,
-                movie_id=movie.id,
-                movie_title=movie.title,
-                movie_year=movie.release_year,
-                letterboxd_id=movie.letterboxd_id,
-                film_slug=movie.letterboxd_slug,
-                poster_url=movie.poster_url,
-                first_seen_profile_sync_id=sync.id,
-                tags=[],
-            )
-            db.add(rating)
-            db.flush()
-            created_ratings += 1
-        rating.movie_id = movie.id
-        rating.movie_title = movie.title
-        rating.movie_year = movie.release_year
-        rating.letterboxd_id = rating.letterboxd_id or movie.letterboxd_id
-        rating.film_slug = rating.film_slug or movie.letterboxd_slug
-        rating.poster_url = rating.poster_url or movie.poster_url
-        rating.last_seen_profile_sync_id = sync.id
-        rating.removed_at = None
-        profile_film.legacy_rating = rating
 
         if item.has_review:
             review = _find_review(
@@ -882,15 +917,17 @@ def _upsert_rss_items(
             )
             .first()
         )
-        rating = _find_rating(db, profile.id, movie)
+        rating, created = _link_rating(db, profile_film, movie, sync)
+        created_ratings += int(created)
         if rating is not None:
             if latest_rated is not None:
                 rating.rating = latest_rated.rating
             rating.watched_date = latest.watched_date
             rating.is_rewatch = latest.is_rewatch
             rating.is_liked = latest.is_liked
-            rating.last_seen_profile_sync_id = sync.id
-            rating.removed_at = None
+        # Production sessions have autoflush disabled. The next movie must
+        # see newly claimed title/year keys, and averages need the new values.
+        db.flush()
 
     profile.total_reviews = (
         db.query(func.count(Review.id))
@@ -898,21 +935,16 @@ def _upsert_rss_items(
         .scalar()
         or 0
     )
-    average = (
-        db.query(func.avg(ProfileFilm.rating))
-        .filter(ProfileFilm.profile_id == profile.id, ProfileFilm.removed_at.is_(None))
-        .scalar()
-    )
-    profile.avg_rating = float(average) if average is not None else 0.0
     db.flush()
     return {
         "items": len(items),
+        "superseded_items_skipped": len(items) - len(applied),
         "movies_touched": len(impacted_movies),
         "profile_films_created": created_films,
         "watch_events_created": created_events,
         "ratings_created": created_ratings,
         "reviews_created": created_reviews,
-    }
+    }, applied
 
 
 def _add_sync_datasets(
@@ -921,6 +953,7 @@ def _add_sync_datasets(
     sync: ProfileSync,
     feed_sha256: str,
     items: Sequence[RSSFeedItem],
+    applied: Sequence[RSSFeedItem],
     stats: Dict[str, int],
 ) -> None:
     counts = {
@@ -932,10 +965,10 @@ def _add_sync_datasets(
     }
     imported = {
         "films": stats["movies_touched"],
-        "ratings": counts["ratings"],
-        "diary": len(items),
-        "reviews": counts["reviews"],
-        "likes": counts["likes"],
+        "ratings": sum(item.rating is not None for item in applied),
+        "diary": len(applied),
+        "reviews": sum(item.has_review for item in applied),
+        "likes": sum(item.is_liked for item in applied),
     }
     for name in ("films", "ratings", "diary", "reviews", "likes"):
         db.add(
@@ -1038,6 +1071,8 @@ def _record_poll_failure(
 
 
 def _mark_success(
+    db: Session,
+    profile: Profile,
     state: ProfileFeedState,
     *,
     now: datetime,
@@ -1046,6 +1081,18 @@ def _mark_success(
     etag: Optional[str] = None,
     last_modified: Optional[str] = None,
 ) -> None:
+    # Recompute the cached summary even on a 304. Older pollers could read
+    # the previous ratings before flushing; a quiet feed should heal too.
+    average = (
+        db.query(func.avg(ProfileFilm.rating))
+        .filter(
+            ProfileFilm.profile_id == profile.id,
+            ProfileFilm.removed_at.is_(None),
+            ProfileFilm.rating.between(0.5, 5.0),
+        )
+        .scalar()
+    )
+    profile.avg_rating = float(average) if average is not None else 0.0
     state.last_polled_at = now
     state.last_success_at = now
     state.next_poll_at = now + timedelta(seconds=max(int(interval_seconds), 60))
@@ -1099,6 +1146,9 @@ def poll_profile_feed(
             "error": state.last_error,
         }
 
+    # A failed flush expires ORM objects, including baseline. Reading its
+    # ID before rollback in the exception handler would crash the worker.
+    baseline_id = baseline.id
     if state.requires_full_sync:
         baseline_completed_at = _comparable_utc(baseline.completed_at)
         reconciliation_detected_at = _comparable_utc(state.last_polled_at)
@@ -1167,6 +1217,8 @@ def poll_profile_feed(
         last_modified = _response_header(response, "Last-Modified", 200)
         if http_status == 304:
             _mark_success(
+                db,
+                profile,
                 state,
                 now=instant,
                 interval_seconds=interval_seconds,
@@ -1211,7 +1263,7 @@ def poll_profile_feed(
             result = _record_poll_failure(
                 db,
                 profile_id=profile_id,
-                observed_baseline_id=baseline.id,
+                observed_baseline_id=baseline_id,
                 now=instant,
                 message="RSS recent window has no overlap with stored GUIDs; full sync required",
                 http_status=http_status,
@@ -1227,6 +1279,8 @@ def poll_profile_feed(
             newest is None or state.latest_item_guid == newest.guid
         ):
             _mark_success(
+                db,
+                profile,
                 state,
                 now=instant,
                 interval_seconds=interval_seconds,
@@ -1260,6 +1314,8 @@ def poll_profile_feed(
         )
         if existing_sync is not None:
             _mark_success(
+                db,
+                profile,
                 state,
                 now=instant,
                 interval_seconds=interval_seconds,
@@ -1283,6 +1339,8 @@ def poll_profile_feed(
 
         if not items:
             _mark_success(
+                db,
+                profile,
                 state,
                 now=instant,
                 interval_seconds=interval_seconds,
@@ -1319,21 +1377,21 @@ def poll_profile_feed(
                 "activity_sha256": activity_sha256,
                 "item_guids_sha256": guid_digest,
                 "item_count": len(items),
-                "baseline_profile_sync_id": baseline.id,
+                "baseline_profile_sync_id": baseline_id,
                 "absence_is_not_a_deletion": True,
             },
             coverage={
                 "mode": "rss_incremental",
                 "source": "letterboxd_rss",
                 "is_partial": True,
-                "baseline_profile_sync_id": baseline.id,
+                "baseline_profile_sync_id": baseline_id,
                 "summary": "Recent RSS activity layered onto an authoritative full snapshot.",
             },
             stats={},
         )
         db.add(sync)
         db.flush()
-        stats = _upsert_rss_items(
+        stats, applied = _upsert_rss_items(
             db,
             profile=profile,
             sync=sync,
@@ -1363,6 +1421,7 @@ def poll_profile_feed(
             sync=sync,
             feed_sha256=activity_sha256,
             items=items,
+            applied=applied,
             stats=stats,
         )
         sync.stats = stats
@@ -1373,6 +1432,8 @@ def poll_profile_feed(
             profile.last_profile_sync_id = sync.id
 
         _mark_success(
+            db,
+            profile,
             state,
             now=instant,
             interval_seconds=interval_seconds,
@@ -1398,9 +1459,9 @@ def poll_profile_feed(
         return _record_poll_failure(
             db,
             profile_id=profile_id,
-            observed_baseline_id=baseline.id,
+            observed_baseline_id=baseline_id,
             now=instant,
-            message=str(exc) or exc.__class__.__name__,
+            message="RSS database write failed" if isinstance(exc, SQLAlchemyError) else str(exc) or exc.__class__.__name__,
             http_status=http_status,
             interval_seconds=interval_seconds,
             max_backoff_seconds=max_backoff_seconds,
