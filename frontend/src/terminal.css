@@ -254,6 +254,13 @@ html:has(.spy-finder[open]) { overflow: hidden; }
 }
 .spy-blurb { border-bottom: 1px solid var(--rule2); }
 .spy-caveat { color: var(--muted); font-size: 12px; }
+.spy-library-note { margin: 0 16px; max-width: 72ch; font-size: 14px; color: var(--ink3); line-height: 1.55; }
+.spy-library-note summary { width: fit-content; color: var(--accent); padding-block: 12px; cursor: pointer; font-weight: 600; }
+.spy-library-note p { margin: 0 0 12px; }
+.spy-library-note table { width: min(100%, 28rem); text-align: right; font-variant-numeric: tabular-nums; margin-bottom: 16px; }
+.spy-library-note caption, .spy-library-note th:first-child { text-align: left; }
+.spy-library-note caption { color: var(--ink); font-weight: 600; }
+.spy-library-note :is(th,td) { padding: 5px 0; border-bottom: 1px solid var(--rule2); }
 .spy-stats { display: flex; align-items: baseline; gap: 10px 18px; flex-wrap: wrap; padding: 12px 16px; }
 .spy-stat { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
 .spy-stat .terminal-num { font-size: 23px; line-height: 1.2; letter-spacing: -.02em; }

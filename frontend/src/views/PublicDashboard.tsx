@@ -9,6 +9,7 @@ import { ArrowRight } from 'lucide-react';
 import { Backdrop } from '../components/cinema/Artwork';
 import { Wordmark } from '../components/terminal/Rail';
 import Panel from '../components/terminal/Panel';
+import { LibraryNote, libraryTotals } from '../components/terminal/LibraryNote';
 import Bars from '../components/terminal/bodies/Bars';
 import Notes from '../components/terminal/bodies/Notes';
 import Rows, { cell } from '../components/terminal/bodies/Rows';
@@ -97,14 +98,19 @@ export default function PublicDashboard() {
   const analytics = dashboardQuery.data;
   const stats = analytics.system_stats;
   const signals = analytics.signal_counts;
+  const feeds = analytics.data_health.feeds;
+  const feedNote = feeds && feeds.active > 0
+    ? ` Recent activity: ${feeds.fresh} of ${feeds.active} feeds checked successfully in the previous ${Math.ceil(feeds.window_seconds / 60)} minutes as of ${new Date(feeds.checked_at).toLocaleString('en-GB', {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    })}.`
+    : '';
   const lastSync = analytics.data_health.last_synced_at
     ? new Date(analytics.data_health.last_synced_at).toLocaleDateString('en-GB', {
         day: '2-digit', month: 'short', year: 'numeric',
       })
     : 'Not yet';
 
-  const distribution = analytics.rating_distribution ?? {};
-  const ratingTotal = Object.values(distribution).reduce((sum, value) => sum + value, 0);
+  const { distribution, rated: ratingTotal, films, average } = libraryTotals(analytics);
   const ratingBars = RATING_ORDER.filter((key) => key in distribution).map((key) => ({
     name: STAR_LABEL[key] ?? key,
     weight: distribution[key],
@@ -147,19 +153,21 @@ export default function PublicDashboard() {
         placement="summary" wide
         stats={[
           { big: stats.total_profiles.toLocaleString(), unit: 'PROFILES', tone: 'var(--accent)' },
-          { big: stats.total_movies_tracked.toLocaleString(), unit: 'UNIQUE FILMS' },
+          { big: films.toLocaleString(), unit: 'UNIQUE FILMS' },
           { big: stats.total_reviews.toLocaleString(), unit: 'REVIEWS' },
-          { big: stats.global_avg_rating.toFixed(2), unit: 'AVERAGE' },
+          { big: average, unit: 'AVERAGE' },
         ]}
         // Completed over ACTIVE, not over total_profiles — the snapshot's
         // total is itself completed-only, so the old caveat compared a number
         // against itself and could only ever read "N of N ready".
-        caveat={`${analytics.data_health.completed_profiles} of ${analytics.data_health.active_profiles} monitored profiles are ready for analysis. Latest completed sync: ${lastSync}.`}
-      />
+        caveat={`${analytics.data_health.completed_profiles} of ${analytics.data_health.active_profiles} monitored profiles are ready for analysis. Latest profile import: ${lastSync}.${feedNote}`}
+      >
+        <LibraryNote data={analytics} />
+      </Panel>
 
       <Panel
         title="HOW EVERYBODY RATES"
-        src="ratings.rating" placement="ratings"
+        src={stats.library ? 'profile_films.rating' : 'ratings.rating'} placement="ratings"
         blurb="The whole distribution, not an average. Anonymous — a bar is a count of ratings, never a person."
       >
         <Bars items={ratingBars} />
@@ -234,7 +242,7 @@ export default function PublicDashboard() {
             {isSignedIn ? 'Choose monitored profiles' : 'Sign in for private tools'}
           </Link>
           <span className="font-term-sans text-t10 text-term-dim">
-            Latest completed profile sync: {lastSync}
+            Latest profile import: {lastSync}
           </span>
         </div>
       </Panel>

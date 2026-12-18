@@ -412,6 +412,11 @@ export const adminProfileRequestApi = {
 };
 
 export interface SystemStats {
+  library?: {
+    films: number;
+    average_rating: number | null;
+    rating_distribution: Record<string, number>;
+  } | null;
   total_profiles: number;
   total_movies_tracked: number;
   total_reviews: number;
@@ -648,6 +653,7 @@ export interface PublicDashboardAnalytics {
     one_day_gap_pair_hits: number;
   };
   data_health: {
+    feeds?: { active: number; fresh: number; window_seconds: number; checked_at: string } | null;
     active_profiles: number;
     completed_profiles: number;
     last_synced_at: string | null;

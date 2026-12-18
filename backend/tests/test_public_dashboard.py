@@ -9,6 +9,11 @@ def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
     sentinel = "private-user-sentinel"
     snapshot = {
         "system_stats": {
+            "library": {
+                "films": 4001, "average_rating": 3.74, "username": sentinel,
+                "rating_distribution": {"4.0": 251, "0": 5, "1.25": 8, sentinel: 1},
+                "title": "Private Film Sentinel",
+            },
             "total_profiles": 13,
             "total_movies_tracked": 4000,
             "total_reviews": 700,
@@ -60,6 +65,12 @@ def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
             "completed_profiles": 13,
             "last_synced_at": "2026-07-30T09:55:00Z",
         },
+        {
+            "checked_at": "2026-07-30T09:56:00Z",
+            "freshness_window_seconds": 2400,
+            "profiles": {"fresh": 12, "active": 14, "username": sentinel},
+            "last_error": sentinel,
+        },
     )
     validated = PublicDashboardResponse.model_validate(payload).model_dump(mode="json")
 
@@ -70,6 +81,12 @@ def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
         "signal_counts",
         "data_health",
         "timestamp",
+    }
+    assert validated["system_stats"]["library"] == {
+        "films": 4001, "average_rating": 3.74, "rating_distribution": {"4.0": 251},
+    }
+    assert validated["data_health"]["feeds"] == {
+        "checked_at": "2026-07-30T09:56:00Z", "window_seconds": 2400, "fresh": 12, "active": 14,
     }
     assert set(validated["signal_counts"]) == {
         "profiles_analyzed",

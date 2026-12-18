@@ -1278,6 +1278,57 @@ def test_insights_service_rejects_untracked_and_defaults_only_to_allowed(databas
     assert raised.value.status_code == 403
 
 
+def test_dashboard_library_keeps_same_title_films_and_diary_only_ratings_in_scope(database):
+    profiles = [_profile(1, "Alpha"), _profile(2, "Beta"), _profile(3, "Outside")]
+    films = [
+        Movie(id=i, title="Echo", normalized_title="echo", release_year=2000, canonical_key=f"test:{i}")
+        for i in range(1, 5)
+    ]
+    database.add_all(profiles + films)
+    database.add_all([
+        Rating(id=1, profile_id=1, movie_id=1, movie_title="Echo", movie_year=2000, rating=4.0),
+        Rating(id=2, profile_id=2, movie_id=2, movie_title="Echo", movie_year=2000, rating=3.0),
+        ProfileFilm(id=1, profile_id=1, movie_id=1, legacy_rating_id=1, rating=4.0, watch_count=3),
+        ProfileFilm(id=2, profile_id=2, movie_id=2, legacy_rating_id=2, rating=3.0),
+        ProfileFilm(id=3, profile_id=1, movie_id=2, rating=5.0),
+        ProfileFilm(id=4, profile_id=1, movie_id=3, rating=None),
+        ProfileFilm(id=5, profile_id=2, movie_id=4, rating=0.5, removed_at=datetime.now(timezone.utc)),
+        ProfileFilm(id=6, profile_id=3, movie_id=4, rating=1.5),
+    ])
+    database.commit()
+
+    repo = AnalyticsRepository(database)
+    result = repo.build_dashboard_analytics_snapshot(usernames=["Alpha", "Beta"])
+    stats = result["system_stats"]
+    assert stats["total_movies_tracked"] == 1
+    assert result["rating_distribution"] == {"4.0": 1, "3.0": 1}
+    assert stats["library"] == {
+        "films": 3,
+        "average_rating": 4.0,
+        "rating_distribution": {"4.0": 1, "3.0": 1, "5.0": 1},
+    }
+    assert repo.get_system_stats(usernames=["Beta"])["library"]["films"] == 1
+    assert repo.get_system_stats(usernames=[])["library"] is None
+
+
+def test_summary_does_not_hide_unmigrated_profiles_or_make_unrated_films_zero(database):
+    database.add_all([
+        _profile(1, "Alpha"), _profile(2, "Beta"),
+        Movie(id=1, title="Echo", normalized_title="echo", canonical_key="test:one"),
+        ProfileFilm(id=1, profile_id=1, movie_id=1, rating=None),
+        Rating(id=1, profile_id=2, movie_title="Old record", rating=4.5),
+    ])
+    database.commit()
+    repo = AnalyticsRepository(database)
+    assert repo.get_system_stats(usernames=["Alpha"])["library"] == {
+        "films": 1, "average_rating": None, "rating_distribution": {},
+    }
+    mixed = repo.get_system_stats(usernames=["Alpha", "Beta"])
+    assert mixed["library"] is None
+    assert mixed["global_avg_rating"] == 4.5
+    assert mixed["total_movies_tracked"] == 1
+
+
 def test_dashboard_snapshot_never_treats_empty_scope_as_global(database):
     alpha = _profile(1, "Alpha")
     beta = _profile(2, "Beta")
