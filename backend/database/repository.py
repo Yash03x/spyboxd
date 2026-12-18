@@ -41,7 +41,7 @@ CORRELATION_PRIOR_FILMS = 8
 
 RATING_MIN = 0.0
 RATING_MAX = 5.0
-DASHBOARD_SNAPSHOT_FORMAT_VERSION = 4
+DASHBOARD_SNAPSHOT_FORMAT_VERSION = 5
 DASHBOARD_ACTIVITY_MONTHS = 12
 
 
@@ -1062,6 +1062,44 @@ class AnalyticsRepository:
             )
         ]
 
+    def _library_summary(self, profile_ids: Optional[List[int]]) -> Optional[Dict[str, Any]]:
+        """Count active film IDs without dropping pre-migration ratings.
+
+        The original title/year counts stay in the response for comparison
+        and for installations that have not yet imported canonical film IDs.
+        """
+        if not profile_ids:
+            return None
+        # Separate lookups let PostgreSQL use both unique keys instead of
+        # comparing each rating with every film in the same profile.
+        by_rating = self.db.query(ProfileFilm.id).filter(
+            ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.legacy_rating_id == Rating.id,
+        ).exists()
+        by_movie = self.db.query(ProfileFilm.id).filter(
+            ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.movie_id == Rating.movie_id,
+        ).exists()
+        if self.db.query(Rating.id).filter(
+            Rating.profile_id.in_(profile_ids), Rating.removed_at.is_(None), ~by_rating, ~by_movie,
+        ).first():
+            return None
+
+        scope = self.db.query(ProfileFilm).filter(
+            ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None),
+        )
+        films = scope.with_entities(func.count(ProfileFilm.movie_id.distinct())).scalar()
+        rows = (
+            scope.with_entities(ProfileFilm.rating, func.count(ProfileFilm.id))
+            .filter(ProfileFilm.rating.between(0.5, 5.0))
+            .group_by(ProfileFilm.rating)
+            .all()
+        )
+        rated = sum(n for _, n in rows)
+        return {
+            "films": films,
+            "average_rating": _safe_round(sum(stars * n for stars, n in rows) / rated) if rated else None,
+            "rating_distribution": {str(stars): n for stars, n in rows},
+        }
+
     def get_system_stats(
         self,
         usernames: Optional[List[str]] = None,
@@ -1098,6 +1136,7 @@ class AnalyticsRepository:
         return {
             "total_profiles": total_profiles,
             "total_movies_tracked": total_unique_movies,
+            "library": self._library_summary(profile_ids),
             "total_reviews": total_reviews,
             "global_avg_rating": _safe_round(global_avg_rating, 2) or 0.0,
             "last_updated": datetime.now(timezone.utc).isoformat()

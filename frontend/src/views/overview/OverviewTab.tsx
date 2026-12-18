@@ -7,6 +7,7 @@ import { PosterSlot } from '../../components/terminal/bodies/Posters';
 import { useQuery } from '@tanstack/react-query';
 
 import Panel from '../../components/terminal/Panel';
+import { LibraryNote, libraryTotals } from '../../components/terminal/LibraryNote';
 import PanelCollection from '../../components/terminal/PanelCollection';
 import Bars from '../../components/terminal/bodies/Bars';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
@@ -187,11 +188,12 @@ export default function OverviewTab() {
 
   const stats = analyticsQuery.data?.system_stats;
   const activity = analyticsQuery.data?.activity_data ?? [];
-  const distribution = analyticsQuery.data?.rating_distribution ?? {};
+  const totals = analyticsQuery.data ? libraryTotals(analyticsQuery.data) : undefined;
+  const distribution = totals?.distribution ?? {};
   const pairs = analyticsQuery.data?.group_signals.aligned_pairs ?? [];
 
   // ---- 01 · the group in five numbers -------------------------------------
-  const groupStats = stats
+  const groupStats = stats && totals
     ? [
         // From the same snapshot as the other four. Reading the separate
         // profiles query here put a confident 0 beside real film and
@@ -199,18 +201,18 @@ export default function OverviewTab() {
         // had failed -- and counted pending profiles the other four
         // numbers exclude, so the row mixed denominators unlabelled.
         { big: stats.total_profiles.toLocaleString(), unit: 'PROFILES', tone: 'var(--accent)' },
-        { big: stats.total_movies_tracked.toLocaleString(), unit: 'FILMS' },
+        { big: totals.films.toLocaleString(), unit: 'FILMS' },
         {
-          big: Object.values(distribution).reduce((sum, value) => sum + value, 0).toLocaleString(),
+          big: totals.rated.toLocaleString(),
           unit: 'RATINGS',
         },
         { big: stats.total_reviews.toLocaleString(), unit: 'REVIEWS' },
-        { big: stats.global_avg_rating ? stats.global_avg_rating.toFixed(2) : '—', unit: 'GROUP AVG' },
+        { big: totals.average, unit: 'GROUP AVG' },
       ]
     : undefined;
 
   // ---- 06 · how the group rates -------------------------------------------
-  const ratingTotal = Object.values(distribution).reduce((sum, value) => sum + value, 0);
+  const ratingTotal = totals?.rated ?? 0;
   const ratingBars = RATING_ORDER.filter((key) => key in distribution).map((key) => ({
     name: STAR_LABEL[key] ?? key,
     weight: distribution[key],
@@ -252,6 +254,7 @@ export default function OverviewTab() {
           errorBody: 'The aggregate endpoint did not answer. Every other panel on this tab is unaffected.',
           skeleton: <PanelSkeleton rows={2} height={21} />,
         })}
+        {analyticsQuery.data && <LibraryNote data={analyticsQuery.data} />}
       </Panel>
 
       {/* Titled "since the last refresh" while asking for the whole change
@@ -424,7 +427,7 @@ export default function OverviewTab() {
       <Panel
         placement="ratings"
         title="HOW THE GROUP RATES"
-        src="ratings.rating"
+        src={stats?.library ? 'profile_films.rating' : 'ratings.rating'}
       >
         {panelState({
           isLoading: analyticsQuery.isLoading,

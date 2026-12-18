@@ -59,6 +59,8 @@ flowchart LR
 
 ## Privacy and access
 
+- Overview and the public homepage show active film IDs and one current rating per profile and film. Rewatches count again only in the diary. Open **How films and ratings are counted** to compare with the original title/year records. If a scope includes unmapped older ratings, the dashboard falls back to those original figures and labels them.
+- The homepage distinguishes the latest profile import from the number of recent successful RSS checks. The feed window is a health measure, not a claim about full history or watchlists.
 - `/` and the public dashboard API expose a strict aggregate allowlist. They do not return usernames, profile pairs, film titles, watch dates, or profile-level activity.
 - Profile snapshots, lists, activity, analytics, requests, and management tools require a Clerk-authenticated session.
 - Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account.

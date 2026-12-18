@@ -144,7 +144,14 @@ class ProfileRename(BaseModel):
         return canonical_profile_username(value)
 
 
+class PublicLibraryStats(BaseModel):
+    films: int = Field(ge=0)
+    average_rating: Optional[float] = Field(default=None, ge=0, le=5)
+    rating_distribution: dict[str, int]
+
+
 class PublicSystemStats(BaseModel):
+    library: Optional[PublicLibraryStats] = None
     total_profiles: int = Field(ge=0)
     total_movies_tracked: int = Field(ge=0)
     total_reviews: int = Field(ge=0)
@@ -169,7 +176,15 @@ class PublicSignalCounts(BaseModel):
     one_day_gap_pair_hits: int = Field(ge=0)
 
 
+class PublicFeedCoverage(BaseModel):
+    fresh: int = Field(ge=0)
+    active: int = Field(ge=0)
+    window_seconds: int = Field(ge=60)
+    checked_at: datetime
+
+
 class PublicDataHealth(BaseModel):
+    feeds: Optional[PublicFeedCoverage] = None
     active_profiles: int = Field(ge=0)
     completed_profiles: int = Field(ge=0)
     last_synced_at: Optional[datetime]
@@ -213,9 +228,24 @@ def _safe_public_rating(value, default: Optional[float] = None) -> Optional[floa
     return numeric
 
 
+def _public_rating_distribution(raw: Optional[dict]) -> dict[str, int]:
+    rating_distribution = {}
+    for rating, count in (raw or {}).items():
+        numeric_rating = _safe_json_float(rating)
+        if (
+            numeric_rating is None
+            or not 0.5 <= numeric_rating <= 5.0
+            or abs(numeric_rating * 2 - round(numeric_rating * 2)) > 1e-9
+        ):
+            continue
+        rating_distribution[f"{numeric_rating:.1f}"] = _safe_nonnegative_int(count)
+    return rating_distribution
+
+
 def _public_dashboard_payload(
     snapshot: dict,
     profile_health: dict,
+    feed_health: Optional[dict] = None,
 ) -> dict:
     """Allowlist an aggregate-only dashboard response.
 
@@ -227,19 +257,27 @@ def _public_dashboard_payload(
     system_stats = snapshot.get("system_stats") or {}
     raw_summary = (snapshot.get("group_signals") or {}).get("summary") or {}
     activity_data = snapshot.get("activity_data") or []
-    rating_distribution = {}
-    for rating, count in (snapshot.get("rating_distribution") or {}).items():
-        numeric_rating = _safe_json_float(rating)
-        if (
-            numeric_rating is None
-            or not 0.5 <= numeric_rating <= 5.0
-            or abs(numeric_rating * 2 - round(numeric_rating * 2)) > 1e-9
-        ):
-            continue
-        rating_distribution[f"{numeric_rating:.1f}"] = _safe_nonnegative_int(count)
+    coverage = None
+    if feed_health and feed_health.get("checked_at"):
+        counts = feed_health.get("profiles") or {}
+        coverage = {
+            "active": _safe_nonnegative_int(counts.get("active")),
+            "fresh": _safe_nonnegative_int(counts.get("fresh")),
+            "window_seconds": max(60, _safe_nonnegative_int(feed_health.get("freshness_window_seconds"))),
+            "checked_at": _safe_public_timestamp(feed_health["checked_at"]),
+        }
+    library = system_stats.get("library")
+    public_library = None
+    if isinstance(library, dict):
+        public_library = {
+            "films": _safe_nonnegative_int(library.get("films")),
+            "average_rating": _safe_public_rating(library.get("average_rating")),
+            "rating_distribution": _public_rating_distribution(library.get("rating_distribution")),
+        }
 
     return {
         "system_stats": {
+            "library": public_library,
             "total_profiles": _safe_nonnegative_int(system_stats.get("total_profiles")),
             "total_movies_tracked": _safe_nonnegative_int(system_stats.get("total_movies_tracked")),
             "total_reviews": _safe_nonnegative_int(system_stats.get("total_reviews")),
@@ -248,7 +286,7 @@ def _public_dashboard_payload(
                 0.0,
             ) or 0.0,
         },
-        "rating_distribution": rating_distribution,
+        "rating_distribution": _public_rating_distribution(snapshot.get("rating_distribution")),
         "activity_data": [
             {
                 "month": point["month"],
@@ -275,6 +313,7 @@ def _public_dashboard_payload(
             )
         },
         "data_health": {
+            "feeds": coverage,
             "active_profiles": _safe_nonnegative_int(profile_health.get("active_profiles")),
             "completed_profiles": _safe_nonnegative_int(profile_health.get("completed_profiles")),
             "last_synced_at": (
@@ -659,9 +698,12 @@ async def get_public_dashboard_analytics(
         top_movies_limit=10,
     )
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    health = analytics_repo.get_public_profile_health()
+    feeds = rss_health_check(db)
     return _public_dashboard_payload(
         snapshot,
-        analytics_repo.get_public_profile_health(),
+        health,
+        feeds if isinstance(feeds, dict) else None,
     )
 
 

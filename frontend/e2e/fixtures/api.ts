@@ -239,6 +239,7 @@ const publicDashboard = {
   system_stats: {
     total_profiles: profiles.length,
     total_movies_tracked: 4_321,
+    library: { films: 4_325, average_rating: 3.96, rating_distribution: { '3.5': 120, '4.0': 244, '4.5': 80 } },
     total_reviews: 680,
     global_avg_rating: 3.7,
   },
@@ -258,6 +259,7 @@ const publicDashboard = {
     one_day_gap_pair_hits: 0,
   },
   data_health: {
+    feeds: { active: 10, fresh: 9, window_seconds: 2400, checked_at: '2026-07-30T12:15:00Z' },
     active_profiles: profiles.length,
     completed_profiles: profiles.length,
     last_synced_at: '2026-07-29T12:00:00Z',
@@ -1270,6 +1272,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
       system_stats: {
         total_profiles: profiles.length,
         total_movies_tracked: 4_321,
+        library: { films: 4_325, average_rating: 3.96, rating_distribution: { '3.5': 120, '4.0': 244, '4.5': 80 } },
         total_reviews: 680,
         global_avg_rating: 3.7,
         last_updated: '2026-07-29T12:00:00Z',

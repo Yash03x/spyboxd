@@ -209,6 +209,33 @@ test('anonymous public header fits a 390px phone and keeps its controls usable',
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', initialTheme ?? 'dark');
 });
 
+test('library totals keep the original title counts and rating distribution inspectable', async ({ page }) => {
+  for (const [url, label, ratingLabel] of [
+    ['/', 'THE WHOLE DATABASE, IN FOUR NUMBERS', 'HOW EVERYBODY RATES'],
+    ['/overview', 'THE GROUP, IN FIVE NUMBERS', 'HOW THE GROUP RATES'],
+  ]) {
+    await page.goto(url);
+    const summary = page.getByRole('region', { name: label });
+    const details = summary.getByText('How films and ratings are counted');
+    if (url === '/') {
+      await expect(summary).toContainText('Latest profile import: 29 Jul 2026.');
+      await expect(summary).toContainText('9 of 10 feeds checked successfully in the previous 40 minutes');
+    }
+    await expect(summary.getByText('4,325', { exact: true })).toBeVisible();
+    await expect(summary.getByText('3.96', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: ratingLabel }).getByText('244', { exact: true })).toBeVisible();
+    const table = summary.getByRole('table', { name: 'Ratings by source' });
+    await expect(table).toBeHidden();
+    await details.press('Enter');
+    await expect(summary.getByText(/4,321 films and 440 ratings/)).toBeVisible();
+    await expect(table.getByRole('row', { name: '4.0 244 240' })).toBeVisible();
+    await expect(table.getByRole('row')).toHaveCount(11);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await details.press('Space');
+    await expect(table).toBeHidden();
+  }
+});
+
 test('watching activity identifies month-to-date events and excludes them from the completed-month average', async ({ page }) => {
   await page.goto('/');
 
