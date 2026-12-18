@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import BigInteger, create_engine
+from sqlalchemy import BigInteger, create_engine, text
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.models import (
+    Base,
     Movie,
     LostEntry,
     MemberComment,
@@ -179,6 +182,33 @@ def database():
         engine.dispose()
 
 
+@pytest.fixture()
+def postgres_rss():
+    """Run the collision against actual constraints and production session settings."""
+    from backend.tests.test_additive_migrations import _validated_test_database_url
+
+    url = os.getenv("SPYBOXD_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set SPYBOXD_TEST_DATABASE_URL to test RSS on PostgreSQL.")
+    schema = f"spyboxd_rss_test_{uuid.uuid4().hex[:16]}"
+    engine = create_engine(
+        _validated_test_database_url(url),
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
+    try:
+        # Keep schema creation and the session's commits inside one outer
+        # transaction. Rollback at connection close leaves no test schema.
+        with engine.connect() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            Base.metadata.create_all(conn)
+            with sessionmaker(
+                bind=conn, autoflush=False, expire_on_commit=False, join_transaction_mode="create_savepoint",
+            )() as db:
+                yield db
+    finally:
+        engine.dispose()
+
+
 def _seed_authoritative_baseline(db):
     completed_at = datetime(2026, 7, 28, 12, tzinfo=timezone.utc)
     profile = Profile(
@@ -188,8 +218,9 @@ def _seed_authoritative_baseline(db):
         scraping_status="completed",
         total_reviews=0,
     )
+    db.add(profile)
+    db.flush()
     baseline = ProfileSync(
-        id=1,
         profile_id=1,
         source_kind="full_html_upload",
         source_fingerprint="full-baseline",
@@ -200,7 +231,7 @@ def _seed_authoritative_baseline(db):
         stats={},
         manifest={},
     )
-    db.add_all([profile, baseline])
+    db.add(baseline)
     db.flush()
     profile.last_profile_sync_id = baseline.id
     db.add_all(
@@ -774,3 +805,259 @@ def test_rate_limit_retry_after_wins_over_shorter_backoff(database, retry_after,
     assert result["status"] == "failed"
     assert result["error"].endswith("HTTP 429")
     assert database.query(ProfileFeedState).one().next_poll_at == expected.replace(tzinfo=None)
+
+
+@pytest.mark.parametrize("session_fixture", ["database", "postgres_rss"])
+def test_refresh_does_not_revive_a_retired_alias_for_an_existing_diary_entry(request, session_fixture):
+    database = request.getfixturevalue(session_fixture)
+    profile = _seed_authoritative_baseline(database)
+    # A full import has since linked the viewing to a film with a stable ID.
+    # RSS still lists the translated title and old slug, just like the legacy
+    # rating. The older, retired profile-film row sorts first at flush time.
+    film = database.get(Movie, 10)
+    film.letterboxd_id = "12345"
+    film.tmdb_id = 42
+    film.canonical_key = "letterboxd:12345"
+    film.title = "Original Title"
+    film.normalized_title = "original title"
+    film.letterboxd_slug = "original-title"
+    rating = database.get(Rating, 10)
+    rating.film_slug = "heat-1995"
+    rating.letterboxd_id = film.letterboxd_id
+    database.flush()
+    database.add(Movie(
+        id=1, canonical_key="letterboxd-slug:heat-1995", letterboxd_slug="heat-1995",
+        title="Heat", normalized_title="heat", release_year=1995,
+    ))
+    database.add(ProfileFilm(
+        id=1, profile_id=profile.id, movie_id=1, rating=4.0, watch_count=1,
+        removed_at=datetime(2026, 7, 28, tzinfo=timezone.utc),
+    ))
+    database.commit()
+
+    seeded = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM))))
+    assert seeded["status"] == "unchanged"
+    assert seeded["changes"] == 0
+    revised = HEAT_ITEM.replace("Rating>4.0", "Rating>3.5")
+    changed = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(revised))))
+    assert changed["status"] == "updated"
+    assert changed["ratings_created"] == changed["profile_films_created"] == changed["watch_events_created"] == 0
+    database.expire_all()
+
+    assert database.get(ProfileFilm, 1).removed_at is not None
+    assert database.get(ProfileFilm, 1).legacy_rating_id is None
+    assert database.get(ProfileFilm, 10).legacy_rating_id == 10
+    assert database.get(ProfileFilm, 10).rating == 3.5
+    assert database.query(WatchEvent).one().movie_id == 10
+    assert database.query(WatchEvent).one().profile_film_id == 10
+    assert database.query(Rating).one().movie_id == 10
+    assert database.query(Rating).one().rating == 3.5
+    assert database.query(Rating).one().movie_title == "Heat"
+    assert database.query(Movie).count() == 2
+
+    # A *new* viewing of the old slug is not a new film either. Here the
+    # stable TMDB ID and the linked rating's slug agree on its identity.
+    follow_up = (
+        HEAT_ITEM.replace("watch-100", "watch-101")
+        .replace("2026-07-10", "2026-07-20")
+        .replace("rewatch>No", "rewatch>Yes")
+        .replace("Rating>4.0", "Rating>4.5")
+    )
+    rewatch = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(follow_up, revised))))
+    assert rewatch["status"] == "updated"
+    assert rewatch["watch_events_created"] == 1
+    assert rewatch["profile_films_created"] == rewatch["ratings_created"] == 0
+    database.expire_all()
+    assert database.get(ProfileFilm, 1).removed_at is not None
+    assert database.get(ProfileFilm, 10).watch_count == 2
+    assert database.get(ProfileFilm, 10).rewatch_count == 1
+    assert database.query(WatchEvent).filter_by(movie_id=10, profile_film_id=10).count() == 2
+    assert database.query(Rating).one().rating == 4.5
+
+
+def test_distinct_same_day_viewing_id_keeps_the_original_watch(database):
+    profile = _seed_authoritative_baseline(database)
+    rewatch = HEAT_ITEM.replace("watch-100", "watch-101").replace("rewatch>No", "rewatch>Yes")
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(rewatch))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == 1
+    assert result["ratings_created"] == 0
+    database.expire_all()
+    assert database.get(WatchEvent, 10).source_entry_id == "100"
+    assert database.query(WatchEvent).count() == 2
+    assert database.query(ProfileFilm).one().watch_count == 2
+    assert database.query(ProfileFilm).one().rewatch_count == 1
+    assert database.query(Rating).one().movie_id == 10
+
+
+def test_same_title_and_year_do_not_transfer_a_rating_across_movies(database):
+    profile = _seed_authoritative_baseline(database)
+    database.autoflush = False  # production settings
+    other = (
+        HEAT_ITEM.replace("watch-100", "watch-101")
+        .replace("heat-1995", "a-different-heat")
+        .replace("Rating>4.0", "Rating>2.5")
+        .replace("movieId>42", "movieId>999")
+    )
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(other, HEAT_ITEM))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == result["profile_films_created"] == 1
+    assert result["ratings_created"] == 0
+    database.expire_all()
+    assert database.query(Rating).one().movie_id == 10
+    assert database.query(Rating).one().rating == 4.0
+    assert database.get(ProfileFilm, 10).legacy_rating_id == 10
+    other_film = database.query(ProfileFilm).filter(ProfileFilm.movie_id != 10).one()
+    assert other_film.rating == 2.5
+    assert other_film.legacy_rating_id is None
+    assert database.query(WatchEvent).filter_by(movie_id=other_film.movie_id).one().rating == 2.5
+    assert profile.avg_rating == 3.25
+
+
+@pytest.mark.parametrize("session_fixture", ["database", "postgres_rss"])
+def test_failed_flush_rolls_back_releases_lease_and_allows_next_poll(request, session_fixture, monkeypatch):
+    from backend.services import rss_incremental
+
+    database = request.getfixturevalue(session_fixture)
+    profile = _seed_authoritative_baseline(database)
+    instant = datetime(2026, 7, 29, 10, tzinfo=timezone.utc)
+    assert acquire_profile_feed_lease(database, profile.id, now=instant)
+
+    def simulate_conflict(db, **kwargs):
+        db.add(ProfileFilm(profile_id=1, movie_id=10))  # deliberately violates the unique key
+        db.flush()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rss_incremental, "_upsert_rss_items", simulate_conflict)
+        result = poll_profile_feed(
+            database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM))), now=instant,
+        )
+
+    assert result["status"] == "failed"
+    state = database.query(ProfileFeedState).one()
+    assert state.last_error == result["error"] == "RSS database write failed"
+    assert state.lease_until is None
+    assert state.consecutive_failures == 1
+    assert database.query(ProfileSync).count() == 1
+    assert database.query(ProfileFilm).one().legacy_rating_id == 10
+
+    retry = state.next_poll_at
+    if retry.tzinfo is None:
+        retry = retry.replace(tzinfo=timezone.utc)
+    assert retry > instant
+    assert acquire_profile_feed_lease(database, profile.id, now=retry)
+    recovered = poll_profile_feed(
+        database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM))), now=retry,
+    )
+    assert recovered["status"] == "unchanged"
+    database.refresh(state)
+    assert state.last_error is state.lease_until is None
+    assert state.consecutive_failures == 0
+
+
+@pytest.mark.parametrize("status", [200, 304])
+def test_unchanged_poll_repairs_only_the_cached_average(database, status):
+    profile = _seed_authoritative_baseline(database)
+    database.autoflush = False
+    body = _feed(HEAT_ITEM)
+    poll_profile_feed(database, profile, session=FakeSession(FakeResponse(body)))
+    sync_count = database.query(ProfileSync).count()
+    profile.avg_rating = 3.75
+    database.commit()
+
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(body, status=status)))
+    assert result["status"] == ("not_modified" if status == 304 else "unchanged")
+    database.refresh(profile)
+    assert profile.avg_rating == 4.0
+    assert database.query(ProfileSync).count() == sync_count
+    assert database.query(ProfileDataChange).count() == 0
+    assert database.query(WatchEvent).one().rating == 4.0
+
+
+def test_digest_suffix_cannot_take_over_a_viewing_id(database):
+    profile = _seed_authoritative_baseline(database)
+    other = ARRIVAL_ITEM.replace("letterboxd-review-200", "letterboxd-content-abc100")
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(other))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == 1
+    assert database.get(WatchEvent, 10).movie_id == 10
+    assert database.get(WatchEvent, 10).source_entry_id == "100"
+    assert database.query(WatchEvent).filter_by(source_entry_id="letterboxd-content-abc100").one().movie_id != 10
+
+
+def test_distinct_new_movies_with_same_title_and_year_share_no_rating(database):
+    profile = _seed_authoritative_baseline(database)
+    database.autoflush = False
+    first = HEAT_ITEM.replace("watch-100", "watch-101").replace("heat-1995", "echo-one").replace("Heat", "Echo")
+    second = first.replace("watch-101", "watch-102").replace("echo-one", "echo-two").replace("movieId>42", "movieId>999")
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(first, second))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == result["profile_films_created"] == 2
+    assert result["ratings_created"] == 1
+    database.expire_all()
+    legacy = database.query(Rating).filter_by(movie_title="Echo").one()
+    assert legacy.profile_film.movie_id == legacy.movie_id
+    assert database.query(ProfileFilm).filter_by(legacy_rating_id=None).one().movie_id != legacy.movie_id
+    assert database.query(ProfileFilm).filter_by(removed_at=None).count() == 3
+
+
+def test_unkeyed_export_matches_once_then_separates_same_day_rewatch(database):
+    profile = _seed_authoritative_baseline(database)
+    original = database.get(WatchEvent, 10)
+    original.source_entry_id = None
+    original.source_kind = "letterboxd_export"
+    original.event_key = "diary:export-without-viewing-id"
+    database.commit()
+
+    second = HEAT_ITEM.replace("watch-100", "watch-101").replace("rewatch>No", "rewatch>Yes")
+    applied = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM, second))))
+    assert applied["status"] == "updated"
+    assert applied["watch_events_created"] == 1
+    database.refresh(original)
+    assert original.source_entry_id == "letterboxd-watch-100"
+    assert original.event_key == "diary:export-without-viewing-id"
+    assert database.query(ProfileFilm).one().watch_count == 2
+
+
+def test_stale_feed_never_revives_superseded_diary_entries(database):
+    profile = _seed_authoritative_baseline(database)
+    removed = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    event = database.get(WatchEvent, 10)
+    event.superseded_at = removed
+    event.superseded_by_profile_sync_id = 1
+    database.get(ProfileFilm, 10).removed_at = removed
+    database.get(Rating, 10).removed_at = removed
+    database.commit()
+
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM, ARRIVAL_ITEM))))
+    database.expire_all()
+    assert result["status"] == "updated"
+    assert event.superseded_at is not None
+    assert event.superseded_by_profile_sync_id == 1
+    assert database.get(ProfileFilm, 10).removed_at is not None
+    assert database.get(Rating, 10).removed_at is not None
+    assert database.query(WatchEvent).filter_by(superseded_at=None).one().source_entry_id == "letterboxd-review-200"
+    assert profile.avg_rating == 4.5
+    assert result["superseded_items_skipped"] == 1
+    diary = database.query(SyncDataset).filter_by(profile_sync_id=result["profile_sync_id"], dataset_name="diary").one()
+    assert diary.source_row_count == 2
+    assert diary.imported_row_count == 1
+
+
+def test_matching_guid_keeps_the_canonical_movie_and_can_fill_missing_art(database):
+    profile = _seed_authoritative_baseline(database)
+    database.add(Review(
+        profile_id=1, movie_id=10, movie_title="Heat",
+        source_review_key="unrelated", source_url="https://letterboxd.com/viewer/film/arrival/",
+        published_date=date(2026, 7, 9), review_text="Earlier review",
+    ))
+    database.commit()
+    with_art = HEAT_ITEM.replace("<p>Watched.</p>", '<img src="https://a.ltrbxd.com/resized/heat.jpg" />')
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(ARRIVAL_ITEM, with_art))))
+    assert result["status"] == "updated"
+    assert result["reviews_created"] == 1
+    database.expire_all()
+    assert database.get(Movie, 10).poster_url == "https://a.ltrbxd.com/resized/heat.jpg"
+    assert database.get(Rating, 10).poster_url == database.get(Movie, 10).poster_url
+    assert database.query(Review).filter_by(movie_id=10).one().review_text == "Earlier review"
+    assert database.query(Review).filter(Review.movie_id != 10).one().movie_title == "Arrival"
