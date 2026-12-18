@@ -48,6 +48,7 @@ export default function TabRow({ section, active }: { section: SectionDef; activ
         const isActive = tab.id === active.id;
         return (
           <Link
+            prefetch={false}
             key={tab.id}
             ref={isActive ? activeRef : undefined}
             href={hrefFor(tab)}

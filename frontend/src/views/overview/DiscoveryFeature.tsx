@@ -7,6 +7,7 @@ import { ArrowRight, ArrowUpRight } from 'lucide-react';
 import { Avatar, Backdrop, Poster, Stars } from '../../components/cinema/Artwork';
 import { count, dayLabel } from '../../components/cinema/format';
 import { ScopeSwitch } from '../../components/terminal/StatusBar';
+import { explicitGroup } from '../../lib/profileParams';
 import { useDiscovery } from '../../hooks/useDiscovery';
 import { useTerminalSelection } from '../../hooks/useTerminalSelection';
 import { useScopedProfiles } from '../../hooks/useScopedProfiles';
@@ -65,7 +66,9 @@ export default function DiscoveryFeature() {
   const data = query.data;
   const feature = data?.featured;
   const year = new Date().getUTCFullYear();
-  const wrapped = selection.urlFor(selected, { tab: 'wrapped', wrapped_year: String(year), wrapped_mode: 'personal', chapter: null });
+  const wrapped = selection.urlFor(requested.length ? explicitGroup(selected) : selected, {
+    tab: 'wrapped', wrapped_year: String(year), wrapped_mode: 'personal', chapter: null,
+  });
   const loading = selection.isLoading || !selection.isInitialized || query.isLoading;
   const unavailable = requested.some(name => !selected.some(p => p.toLowerCase() === name.trim().toLowerCase()));
   function apply(names: string[], nextDays: number) {

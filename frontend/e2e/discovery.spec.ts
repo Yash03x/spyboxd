@@ -50,6 +50,7 @@ test('expanded daily chart shares selection with the inline plot and returns key
   const chooser = page.getByRole('dialog', { name: 'Choose diary profiles' });
   await chooser.getByRole('button', { name: 'Close profiles' }).click();
   await expect(chooser).toBeHidden();
+  await expect(dialog.getByRole('button', { name: 'Choose diary profiles' })).toBeFocused();
   await expect(dialog.getByRole('button', { name: 'Exit watching rhythm' })).toBeVisible();
   const selected = dialog.locator('button[aria-pressed=true]');
   await selected.press('End');
@@ -72,6 +73,7 @@ test('unavailable profiles do not expand the private diary to a fallback group',
   await page.goto('/overview?profiles=not_in_scope');
   await expect(page.getByText('Choose an imported profile')).toBeVisible();
   await expect(page.getByLabel('Diary period')).toBeDisabled();
+  await expect(page.getByRole('region', { name: 'Diary highlights' }).getByRole('link', { name: /Wrapped/ })).toHaveAttribute('href', /profiles=&/);
   await page.goto('/films?tab=research&profiles=not_in_scope&research_movie=2');
   await expect(page.getByText('Choose a profile or group').first()).toBeVisible();
   expect(requests).toEqual([]);
@@ -102,6 +104,17 @@ test('profile cover, shortcuts, comparison and Wrapped follow the selected perso
     await target.click();
     await expect(page.locator(hash!)).toBeInViewport();
   }
+});
+
+test('a profile recap keeps the selected group when switching to Group Wrapped', async ({ page }) => {
+  await page.goto('/people?tab=one&subject=bravo&profiles=bravo&profiles=ALPHA,bravo&profiles=unavailable');
+  const snapshot = page.getByRole('region', { name: 'Profile snapshot' });
+  await snapshot.getByRole('link', { name: /Wrapped/ }).click();
+  await expect(page.getByLabel('Wrapped profile')).toHaveValue('bravo');
+  expect(new URL(page.url()).searchParams.getAll('profiles')).toEqual(['bravo', 'alpha']);
+  await page.getByRole('link', { name: 'Group', exact: true }).click();
+  await expect(page.getByText('Edit group · 2 selected')).toBeVisible();
+  expect(new URL(page.url()).searchParams.getAll('profiles')).toEqual(['bravo', 'alpha']);
 });
 
 test('a failed diary can recover without a reload, even with missing artwork or ratings', async ({ page }) => {

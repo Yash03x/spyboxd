@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ArrowUpRight, ChevronDown } from 'lucide-react';
 
@@ -10,6 +10,7 @@ import { count, dayLabel } from '../../components/cinema/format';
 import { ScopeSwitch } from '../../components/terminal/StatusBar';
 import { useDiscovery } from '../../hooks/useDiscovery';
 import { useScopedProfiles } from '../../hooks/useScopedProfiles';
+import { explicitGroup, requestedProfiles } from '../../lib/profileParams';
 import { peopleApi, profileStatsApi } from '../../services/api';
 import { evidenceUrl } from '../../services/discoveryApi';
 
@@ -41,6 +42,12 @@ export default function ProfileFeature({ subject, available, subjectHref, compar
   const backdrop = films.find(f => f.backdrop_url)?.backdrop_url || recent.find(f => f.backdrop_url)?.backdrop_url
     || films.find(f => f.poster_url)?.poster_url || '/marquee.webp';
   const year = new Date().getUTCFullYear();
+  // A person is the subject of Personal, not a replacement for the group.
+  const requested = useSearchParams().getAll('profiles');
+  const wrapped = new URLSearchParams({ tab: 'wrapped', subject, wrapped_year: String(year) });
+  if (requested.length) {
+    for (const name of explicitGroup(requestedProfiles(requested, available))) wrapped.append('profiles', name);
+  }
   const title = subject ? `@${subject}` : 'People';
 
   return <div className="cinema cinema-profile" role="region" aria-label="Profile snapshot">
@@ -63,8 +70,8 @@ export default function ProfileFeature({ subject, available, subjectHref, compar
               <> · {stats.data.totals.average_rating.toFixed(1)} <span className="text-[#ffc46b]">★</span> average</>}
           </p>}
           <div className="cinema-person-actions">
-            {compareHref && <Link href={compareHref}>Compare <ArrowRight aria-hidden /></Link>}
-            <Link href={`/overview?tab=wrapped&subject=${encodeURIComponent(subject)}&wrapped_year=${year}`}>
+            {compareHref && <Link prefetch={false} href={compareHref}>Compare <ArrowRight aria-hidden /></Link>}
+            <Link prefetch={false} href={`/overview?${wrapped}`}>
               {year} Wrapped <ArrowUpRight aria-hidden />
             </Link>
           </div>

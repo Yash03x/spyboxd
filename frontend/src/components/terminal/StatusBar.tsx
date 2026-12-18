@@ -36,7 +36,7 @@ export function Context({ section, scopeInFeature }: { section: SectionDef; scop
       {privateList ? <span>PRIVATE MAL LIST · YOUR ACCOUNT ONLY</span> : <>
         {!scopeInFeature && <ScopeSwitch />}
         {profiles.data ? (
-          <Link href="/data?tab=refreshes" title="Check full imports and recent activity">
+          <Link prefetch={false} href="/data?tab=refreshes" title="Check full imports and recent activity">
             {profiles.data.length} PROFILES <span>{effectiveScope === 'global' ? '· MANAGED LIBRARY' : '· MONITORED'}</span>
           </Link>
         ) : null}

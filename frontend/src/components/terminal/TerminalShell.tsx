@@ -65,7 +65,7 @@ export default function TerminalShell({ section, tabId, controls, feature, child
           <p className="m-0 max-w-[60rem] font-term-sans text-t10 text-term-dim">
             {section.id === 'anime' ? 'Anime insights use your private saved snapshot. Dates describe list entries, not an episode-by-episode viewing history. Source & Data Quality explains the limits.' : 'Insights describe recorded public-profile activity, not proof that people watched together or influenced one another. Source notes and Data explain coverage and freshness.'}
           </p>
-        <Link href="/architecture">Architecture</Link>
+        <Link prefetch={false} href="/architecture">Architecture</Link>
       </footer>
     </div>
   );

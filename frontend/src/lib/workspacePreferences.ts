@@ -15,6 +15,8 @@ for (const key of ['anime_genre', 'anime_studio', 'anime_theme', 'anime_microgen
 QUERY_KEYS.add('wrapped_year');
 QUERY_KEYS.add('wrapped_mode');
 QUERY_KEYS.add('chapter');
+QUERY_KEYS.add('days');
+QUERY_KEYS.add('research_movie');
 
 export function safeWorkspaceHref(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 6000 || !value.startsWith('/') || value.startsWith('//')) return null;

@@ -6,6 +6,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, Maximize, X } from 'lucide-react
 
 import { Backdrop, Poster } from '../../components/cinema/Artwork';
 import { count, dayLabel } from '../../components/cinema/format';
+import { openDialog } from '../../lib/openDialog';
 import { Wordmark } from '../../components/terminal/Rail';
 import { evidenceUrl, type Discovery } from '../../services/discoveryApi';
 import DiaryFilters from './DiaryFilters';
@@ -87,7 +88,7 @@ export default function Rhythm({ data, available, apply }: RhythmProps) {
         {s.average_rating != null ? <> <i>·</i> {s.average_rating.toFixed(1)} <span>★</span> ({s.rated} rated)</> : ' · None rated'}
       </p>
       <button type="button" className="spy-icon-button" aria-label="Expand watching rhythm" aria-haspopup="dialog"
-        onClick={() => { setExpanded(true); ref.current?.showModal(); }}><Maximize size={21} /></button>
+        onClick={event => { setExpanded(true); openDialog(ref.current, event.currentTarget); }}><Maximize size={21} /></button>
     </div>
     <p className="cinema-method">{period} · Diary watches by watch date · Today may be incomplete
       {s.low_rating_sample && s.rated ? ' · Small rating sample' : ''}</p>

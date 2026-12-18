@@ -16,6 +16,13 @@ test('pins are local route URLs with supported filters, never executable or exte
   assert.equal(safeWorkspaceHref('/films?tab=research&profiles=alpha&compare_profiles=bravo&research_from=2026-01-01&token=secret#insight-films-2'), '/films?tab=research&profiles=alpha&compare_profiles=bravo&research_from=2026-01-01#insight-films-2');
   assert.equal(safeWorkspaceHref('/overlaps?close=7#bad-hash'), '/overlaps?close=7');
 });
+test('pins retain the diary period and exact film without keeping unrelated parameters', () => {
+  const overview = '/overview?profiles=bravo&profiles=alpha&days=7#insight-marathon-days-7';
+  const film = '/films?tab=research&research_movie=812&research_from=2026-01-01';
+  const statistics = [{ title: 'Marathon days', href: overview }, { title: 'Research', href: film }];
+  assert.deepEqual(normalizeWorkspace({ version: 1, statistics }).statistics, statistics);
+  assert.equal(safeWorkspaceHref(film + '&unrelated=123'), film);
+});
 test('only actual overview panels can be hidden and duplicate pins collapse', () => {
   const result = normalizeWorkspace({ version: 1, hiddenOverview: [...OVERVIEW_PANEL_TITLES, 'invented'], statistics: [{ title: 'A', href: '/people?subject=alpha' }, { title: 'A again', href: '/people?subject=alpha' }, { title: 'Bad', href: '//evil.test' }] });
   assert.deepEqual(result.hiddenOverview, OVERVIEW_PANEL_TITLES);

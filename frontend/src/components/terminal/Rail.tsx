@@ -19,7 +19,7 @@ const ICONS = {
 
 export function Wordmark() {
   return (
-    <Link href="/" aria-label="Spyboxd public dashboard" className="spy-wordmark">
+    <Link prefetch={false} href="/" aria-label="Spyboxd public dashboard" className="spy-wordmark">
       <span aria-hidden>S</span>
       <strong>Spyboxd</strong>
     </Link>
@@ -40,6 +40,9 @@ export default function Rail({ active }: { active: SectionId }) {
         const query = section.id === 'anime' || active === 'anime' ? '' : carried;
         return (
           <Link
+            // The rail is always visible. Don't fetch every section (and its
+            // profile parameters) just because one diary opened.
+            prefetch={false}
             key={section.id}
             href={section.legacyPath ?? `/${section.id}${query}`}
             title={`${section.ordinal} · ${section.name}`}

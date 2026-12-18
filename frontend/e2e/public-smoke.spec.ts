@@ -1,5 +1,6 @@
 import { expect, test, type ConsoleMessage, type Locator, type Page, type TestInfo } from '@playwright/test';
 
+import { getSection, getTab } from '../src/components/terminal/sections';
 import { installApiMocks, MISSING_POSTER_URL, profileAnalysis } from './fixtures/api';
 
 const runtimeErrors = new WeakMap<Page, string[]>();
@@ -264,7 +265,9 @@ test('terminal panels are flat: no blur, no shadow, nothing slower than 120ms', 
   await page.goto('/people?tab=one&subject=alpha');
 
   const panels = page.locator('.terminal-root section');
-  expect(await panels.count()).toBeGreaterThan(5);
+  // A load event may precede the scoped profile response. Check every
+  // advertised panel rather than sampling the loading shell.
+  await expect(panels).toHaveCount(getTab(getSection('people'), 'one').panels);
 
   const styles = await panels.evaluateAll((elements) =>
     elements.map((element) => {

@@ -183,6 +183,19 @@ test('missing group members cannot silently widen to the default group', async (
   expect(calls[0].searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
 });
 
+test('an entirely unavailable group stays empty through mode changes and reload', async ({ page }) => {
+  await installApiMocks(page);
+  const calls: string[] = [];
+  page.on('request', r => { if (r.url().includes('/api/wrapped?') && new URL(r.url()).searchParams.has('group')) calls.push(r.url()); });
+  await page.goto('/overview?tab=wrapped&subject=alpha&profiles=unavailable');
+  await chapter(page, 'Rhythm').click();
+  await chapter(page, 'Group').click();
+  await expect(report(page).getByText(/Select 2–50 available/)).toBeVisible();
+  await page.reload();
+  await expect(report(page).getByText('Edit group · 0 selected')).toBeVisible();
+  expect(calls).toEqual([]);
+});
+
 test('full screen uses one report for all nine chapters, keeps exports private and returns focus', async ({ page }) => {
   await installApiMocks(page);
   const calls: string[] = [];
@@ -202,6 +215,7 @@ test('full screen uses one report for all nine chapters, keeps exports private a
   const file = page.waitForEvent('download');
   await story.getByRole('button', { name: 'Download this chapter (PNG)' }).click();
   const png = await file;
+  await expect(story.getByRole('button', { name: 'Export' })).toBeFocused();
   expect(png.suggestedFilename()).toBe('spyboxd-wrapped-2026-rhythm.png');
   const bytes = await readFile(await png.path());
   expect(bytes.toString('ascii', 1, 4)).toBe('PNG');

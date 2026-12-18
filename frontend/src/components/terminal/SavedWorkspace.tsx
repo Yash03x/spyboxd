@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Bookmark, Pin } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useWorkspacePreferences } from '../../hooks/useWorkspacePreferences';
 import { safeWorkspaceHref } from '../../lib/workspacePreferences';
@@ -65,14 +65,31 @@ export function PinStatistic({ title, panelId, pinParams }: { title: string; pan
 export default function SavedWorkspace() {
   const { preferences, save } = useWorkspacePreferences();
   const [message, setMessage] = useState('');
-  return <details className="spy-workspace" onKeyDown={(event) => {
-    if (event.key === 'Escape') {
-      event.currentTarget.open = false;
-      event.currentTarget.querySelector('summary')?.focus();
+  const workspace = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const menu = workspace.current;
+    if (!menu) return;
+    // On touch WebKit an internal tap can blur the summary with no next
+    // focused element. Hiding on blur swallows the link or Remove click.
+    function outside(event: Event) {
+      if (menu?.open && !event.composedPath().includes(menu)) menu.open = false;
     }
-  }} onBlur={(event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-  }}>
+    function escape(event: KeyboardEvent) {
+      if (menu?.open && event.key === 'Escape') {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
+  return <details ref={workspace} className="spy-workspace">
     <summary className="spy-icon-button" title="Your workspace"><Bookmark size={22} aria-hidden /><span className="sr-only">Your workspace<span className="sr-only"> · {preferences.groups.length} groups · {preferences.statistics.length} pinned stats</span></span></summary>
     <div className="spy-saved" onClick={(event) => {
       if (event.target instanceof Element && event.target.closest('a')) event.currentTarget.closest('details')!.open = false;
