@@ -76,7 +76,14 @@ test('exports are real downloads; print includes every chapter', async ({ page }
   expect(json.current.twin.evidence).toHaveLength(5);
   expect(json.previous.through).toBe('2025-12-14');
   expect(json.previous_full.through).toBe('2025-12-31');
+  // A4's content width also hits the phone navigation breakpoint. Its
+  // bottom gutter must not generate a trailing sheet after the final row.
+  await page.setViewportSize({ width: 680, height: 960 });
   await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('.spy-shell')).toHaveCSS('padding-bottom', '0px');
+  await expect(page.locator('#main-content')).toHaveCSS('padding-bottom', '0px');
+  await expect(report(page)).toHaveCSS('margin-bottom', '0px');
+  await expect(report(page).getByRole('row', { name: /Top animation/ })).toBeVisible();
   await expect(page.getByText('Pearson r = 0.91', { exact: false }).last()).toBeVisible();
   await expect(page.getByText('Multi-watch days').last()).toBeVisible();
   await expect(page.getByRole('row', { name: /The Last Tram/ }).first()).toBeVisible();

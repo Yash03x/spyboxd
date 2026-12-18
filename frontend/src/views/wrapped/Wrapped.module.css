@@ -178,20 +178,26 @@
 }
 @media print {
   .mode { display: none; }
-  .print tr, .print li { break-inside: avoid; }
+  .print tr, .print li, .print .ticket > div:not(:has(table, details)) { break-inside: avoid; }
+  .print caption, .print thead { break-after: avoid; }
+  .print .table:not(:has(tbody > tr:nth-child(9))) { break-inside: avoid; }
   .print h2, .print h3, .print summary { break-after: avoid; }
   :global(.spy-shell):has(.wrap) :is(:global(.spy-rail), :global(.spy-toolbar), :global(.spy-tabs), :global(.spy-context), :global(.spy-footer)),
   .wrap .screen, .wrap .controls, .wrap .chapters, .wrap .footer, .wrap .sheet a { display: none; }
   :global(.spy-shell):has(.wrap), :global(.spy-panels):has(.wrap), .wrap, .print, .ticket, .ticket > div { display: block; }
-  :global(.spy-shell):has(.wrap) { background: white; color: black; min-height: 0; }
+  /* Paper has its own margins. Screen gutters and the space reserved for
+     bottom navigation can otherwise push a blank page past the last row. */
+  :global(.spy-shell):has(.wrap) { background: white; color: black; min-height: 0; padding-bottom: 0; }
+  :global(.spy-panels):has(.wrap) { padding: 0; }
   .wrap {
+    margin: 0;
     container-type: normal;
     --ink: var(--ember-bg); --ink2: var(--ember-surface); --ink3: #39271e; --rule: #ddc7b5;
     --bg: white; --panel: white; --muted: #594133; --accent: #a43804; --accent2: #804900; --rule3: #a0826e;
   }
   .print { print-color-adjust: exact; }
   .print > div { margin-block: 16pt; break-inside: avoid; }
-  .print > div:last-child { break-before: page; break-inside: auto; }
+  .print > div:last-child { break-before: page; break-inside: auto; margin-bottom: 0; }
   .print > div > h2 { font-size: 20pt; font-weight: bold; }
   .print .ticket > div + div { border: 0; }
   .print .ticket::after, .print .ticket::before { display: none; }
@@ -208,6 +214,5 @@
   .print .detail:has(table) { break-inside: auto; }
   .print > div:has(table) { break-inside: auto; }
   .print > div:has(table) > h2 { break-after: avoid; }
-  .print tr { break-inside: avoid; }
   .print .bars { height: 75pt; margin-top: 20pt; }
 }
