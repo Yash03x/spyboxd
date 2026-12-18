@@ -14,7 +14,7 @@ import requests
 from bs4 import BeautifulSoup
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from database.models import (
     Movie,
@@ -476,6 +476,8 @@ def _has_feed_overlap(db: Session, profile_id: int, items: Sequence[RSSFeedItem]
         db.query(WatchEvent.id)
         .filter(
             WatchEvent.profile_id == profile_id,
+            # Pre-diary migrations used a local rating PK, not a viewing ID.
+            WatchEvent.source_kind != "legacy_rating_snapshot",
             WatchEvent.source_entry_id.in_(tokens),
         )
         .first()
@@ -491,6 +493,7 @@ def _find_entry(db: Session, profile_id: int, item: RSSFeedItem, event_key: str)
         db.query(WatchEvent)
         .filter(
             WatchEvent.profile_id == profile_id,
+            WatchEvent.source_kind != "legacy_rating_snapshot",
             or_(WatchEvent.event_key == event_key, WatchEvent.source_entry_id.in_(_entry_tokens(item.guid))),
         )
         .order_by(
@@ -503,20 +506,38 @@ def _find_entry(db: Session, profile_id: int, item: RSSFeedItem, event_key: str)
 
 
 def _known_alias(db: Session, profile_id: int, item: RSSFeedItem) -> Optional[Movie]:
-    """A later rewatch can still use the former slug after a full import."""
+    """A new viewing can use the former slug even after a full import."""
     if item.tmdb_id is None:
         return None
-    # Require independent agreement: the movie's unique TMDB ID and this
-    # profile's active rating for that exact slug. Neither alone is enough.
+    # Match the unique TMDB ID and an active mapping for this exact slug.
+    # A catalogue mapping learned elsewhere must also match both the stable
+    # Letterboxd ID and release year. Only reuse the Movie, never a viewing,
+    # rating value, or user-specific record. A slug that has since been
+    # assigned to a different known film is not an alias.
+    other = aliased(Movie)
+    conflict = db.query(other.id).filter(
+        other.id != Movie.id,
+        other.letterboxd_slug == item.letterboxd_slug,
+        or_(other.letterboxd_id.isnot(None), other.tmdb_id.isnot(None)),
+    ).exists()
     return (
         db.query(Movie)
         .join(ProfileFilm, ProfileFilm.movie_id == Movie.id)
         .join(Rating, Rating.id == ProfileFilm.legacy_rating_id)
         .filter(
             Movie.tmdb_id == item.tmdb_id,
-            ProfileFilm.profile_id == profile_id,
+            ~conflict,
             ProfileFilm.removed_at.is_(None),
-            Rating.profile_id == profile_id,
+            Rating.profile_id == ProfileFilm.profile_id,
+            or_(
+                ProfileFilm.profile_id == profile_id,
+                and_(
+                    Movie.letterboxd_id.isnot(None),
+                    Movie.letterboxd_id == Rating.letterboxd_id,
+                    Movie.release_year.isnot(None),
+                    Movie.release_year == item.release_year,
+                ),
+            ),
             Rating.movie_id == Movie.id,
             Rating.film_slug == item.letterboxd_slug,
             Rating.removed_at.is_(None),

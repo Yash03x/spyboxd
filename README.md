@@ -238,8 +238,10 @@ it does not establish future satisfaction or test the full watchlist/availabilit
 recommendation pipeline.
 
 Run `PYTHONPATH=backend .venv/bin/python scripts/audit_data_quality.py` for a
-read-only audit of the configured database. It distinguishes broken invariants
-from missing dates, metadata and unavailable import surfaces. A recent RSS read
+read-only audit of the configured database. It checks active watch and rating
+links against film ownership, including stable Letterboxd IDs, and compares
+diary counts and dates to the individual watches. It distinguishes broken
+links from missing dates, metadata and unavailable import surfaces. A recent RSS read
 does not establish full-history freshness. Refresh source data only through the
 supported full-sync/export and opt-in metadata jobs; preserve blocked snapshots.
 

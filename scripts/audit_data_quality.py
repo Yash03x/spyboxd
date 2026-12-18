@@ -23,6 +23,41 @@ CHECKS = {
     "orphan_events": "SELECT COUNT(*) FROM watch_events w LEFT JOIN profiles p ON p.id=w.profile_id LEFT JOIN movies m ON m.id=w.movie_id WHERE p.id IS NULL OR m.id IS NULL",
     "invalid_ratings": "SELECT COUNT(*) FROM profile_films WHERE rating IS NOT NULL AND (rating < 0.5 OR rating > 5 OR rating <> floor(rating * 2) / 2)",
     "impossible_watch_counts": "SELECT COUNT(*) FROM profile_films WHERE watch_count<0 OR rewatch_count<0 OR rewatch_count>watch_count",
+    # A linked rating is optional (two titles can share a legacy key). When
+    # present it must belong to this same film and person. Also verify the
+    # independent Letterboxd ID: a slug transfer can move both links together.
+    "mislinked_ratings": """
+        SELECT COUNT(*) FROM profile_films f JOIN ratings r ON r.id=f.legacy_rating_id
+        WHERE f.removed_at IS NULL AND (r.profile_id<>f.profile_id OR r.removed_at IS NOT NULL
+            OR r.movie_id IS DISTINCT FROM f.movie_id OR r.rating IS DISTINCT FROM f.rating)
+    """,
+    "misowned_source_ids": """
+        SELECT COUNT(*) FROM ratings r JOIN movies owner ON owner.letterboxd_id=r.letterboxd_id
+        WHERE r.removed_at IS NULL AND r.movie_id IS NOT NULL AND r.movie_id<>owner.id
+    """,
+    "mislinked_events": """
+        SELECT COUNT(*) FROM watch_events w LEFT JOIN profile_films f ON f.id=w.profile_film_id
+        WHERE w.superseded_at IS NULL AND (f.id IS NULL OR f.removed_at IS NOT NULL
+            OR f.profile_id<>w.profile_id OR f.movie_id<>w.movie_id)
+    """,
+    # A legacy snapshot can say "rewatched" without supplying the earlier
+    # dates. Only compare counts to events where we have a complete diary.
+    "diary_rollup_drift": """
+        WITH entries AS (
+            SELECT profile_film_id, COUNT(*) watches, COUNT(*) FILTER (WHERE is_rewatch) rewatches,
+                   MIN(watched_date) first_date, MAX(watched_date) last_date
+            FROM watch_events WHERE superseded_at IS NULL GROUP BY profile_film_id
+        )
+        SELECT COUNT(*) FROM profile_films f
+        JOIN profile_syncs s ON s.id=f.last_seen_profile_sync_id AND s.profile_id=f.profile_id
+        JOIN sync_datasets d ON d.profile_sync_id=s.id AND d.dataset_name='diary'
+        LEFT JOIN entries e ON e.profile_film_id=f.id
+        WHERE f.removed_at IS NULL AND s.status IN ('completed','skipped')
+          AND (d.is_authoritative OR s.source_kind='rss_incremental')
+          AND (f.watch_count<>COALESCE(e.watches,0) OR f.rewatch_count<>COALESCE(e.rewatches,0)
+               OR f.first_watched_date IS DISTINCT FROM e.first_date
+               OR f.latest_watched_date IS DISTINCT FROM e.last_date)
+    """,
 }
 
 
