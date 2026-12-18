@@ -45,6 +45,7 @@ def test_data_bearing_reads_require_a_clerk_user():
         "/api/rewatch-echoes",
         "/api/taste-dna",
         "/api/taste-timeline",
+        "/api/discovery",
         "/api/research",
         "/api/wrapped",
         "/api/anime",

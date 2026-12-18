@@ -9,6 +9,7 @@ import { getSection, getTab } from '../../../components/terminal/sections';
 import { useTerminalSelection } from '../../../hooks/useTerminalSelection';
 import LostFoundTab from '../../../views/data/LostFoundTab';
 import MissingTab from '../../../views/data/MissingTab';
+import DataCover from '../../../views/data/DataCover';
 import ProfilesTab from '../../../views/data/ProfilesTab';
 import RefreshesTab from '../../../views/data/RefreshesTab';
 
@@ -34,7 +35,7 @@ function DataSection() {
   );
 
   return (
-    <TerminalShell section={section} tabId={tab.id} controls={controls}>
+    <TerminalShell section={section} tabId={tab.id} controls={controls} feature={tab.id === 'profiles' ? <DataCover /> : null}>
       {tab.id === 'profiles' ? (
         <ProfilesTab profiles={selection.selected} selectionLoading={selection.isLoading} />
       ) : null}

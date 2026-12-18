@@ -30,6 +30,7 @@ from api.routes.watchlist_insights import router as watchlist_insights_router
 from api.routes.rating_comparison import router as rating_comparison_router
 from auth import ClerkUser, get_admin_user, get_current_user, get_upload_user
 from database.connection import engine, get_db, init_db
+from services.film_artwork import attach_event_artwork
 from database.models import Movie, Profile, ProfileFavoriteMovie, ProfileFilm, WatchEvent
 from database.repository import (
     ProfileRepository, RatingRepository, ReviewRepository, AnalyticsRepository
@@ -745,6 +746,8 @@ async def get_spy_signals(
         gap_days=gap_days,
         event_source=event_source,
     )
+    if event_source == "events":
+        attach_event_artwork(db, group_signals)
     return {
         "selected_profiles": selected_profiles,
         "gap_days": gap_days,

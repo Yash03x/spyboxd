@@ -171,7 +171,7 @@ export default function CircleTab({
         title={`FOLLOW GRAPH · @${subject.toUpperCase()} CENTRED · ${totalEdges} EDGES`}
         src="profile_follow_edges"
         wide
-        blurb="The circle around one person. Solid green is mutual, solid amber is one-way, dashed is somebody the group orbits that we have never synced."
+        blurb="The circle around one person. Solid green is mutual, solid orange is one-way, dashed is somebody the group orbits that we have never synced."
         caveat={`Click a tracked node to re-centre. ${undrawn ? `${undrawn} further counterpart${undrawn === 1 ? ' is' : 's are'} not drawn — the ring holds about ten before the labels collide.` : 'Every counterpart is drawn.'}${pageTruncated ? ' Only the first 200 edges were read, so the undrawn count is a floor.' : ''} Letterboxd's follow lists carry no timestamps at all, so the order is recency and nothing more.`}
       >
         {panelState({

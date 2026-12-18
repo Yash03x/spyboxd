@@ -3,7 +3,7 @@
  *
  * Everything is driven from the same CSS variables as the rest of the product,
  * so the sign-in form follows the theme toggle rather than being pinned to one
- * of the two. Flat borders, no radius beyond 3px, no shadow.
+ * of the two. Soft corners and no shadows.
  */
 export const terminalClerkAppearance = {
   variables: {
@@ -15,7 +15,7 @@ export const terminalClerkAppearance = {
     colorInputText: 'var(--ink)',
     colorDanger: 'var(--bad)',
     colorSuccess: 'var(--ok)',
-    borderRadius: '3px',
+    borderRadius: '9px',
     fontFamily: 'var(--font-sans), system-ui, sans-serif',
   },
   elements: {

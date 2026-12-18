@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { ClerkProvider } from '@clerk/nextjs';
 import Providers from './providers';
-import { ibmPlexSans, jetbrainsMono } from './fonts';
+import { bodoni, ibmPlexSans, jetbrainsMono } from './fonts';
 import { BUILD_REVISION } from '../buildRevision';
 import { THEME_INIT_SCRIPT } from '../components/terminal/theme';
 import '../index.css';
@@ -24,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <html
         lang="en"
-        className={`${jetbrainsMono.variable} ${ibmPlexSans.variable}`}
+        className={`${jetbrainsMono.variable} ${ibmPlexSans.variable} ${bodoni.variable}`}
         suppressHydrationWarning
       >
         <head>

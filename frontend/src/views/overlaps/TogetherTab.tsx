@@ -1,5 +1,11 @@
 'use client';
 
+import Link from 'next/link';
+import { Poster } from '../../components/cinema/Artwork';
+import { dayLabel } from '../../components/cinema/format';
+import { evidenceUrl } from '../../services/discoveryApi';
+import SectionIntro from '../../components/cinema/SectionIntro';
+import { getSection } from '../../components/terminal/sections';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 
@@ -43,14 +49,37 @@ function allEvents(
     ...(signals.gap_events ?? []),
   ];
   // The three feeds overlap: a same-day event also appears in the wider
-  // windows. Dedupe on title plus the window it spans.
+  // windows. Keep remakes and distinct end dates separate.
   const seen = new Set<string>();
   return merged.filter((event) => {
-    const key = `${event.title}|${event.start_date}|${event.profiles.join(',')}`;
+    const key = `${event.movie_id ?? [event.title, event.year]}|${event.start_date}|${event.end_date}|${event.profiles.join(',')}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+}
+
+function useOverlapFeed(profiles: string[], gapDays: number) {
+  const signalsQuery = useQuery({
+    queryKey: ['spy-signals', profiles, gapDays],
+    queryFn: () => spySignalsApi.getSignals(profiles, gapDays),
+    enabled: profiles.length >= 2,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+  const signals = signalsQuery.data?.group_signals;
+  const events = allEvents(signals)
+    .filter(event => (eventGap(event) ?? Infinity) <= gapDays)
+    .sort((a, b) => b.start_date.localeCompare(a.start_date));
+  return { signalsQuery, signals, events };
+}
+
+export function OverlapCover({ profiles, gapDays }: { profiles: string[]; gapDays: number }) {
+  const { events } = useOverlapFeed(profiles, gapDays);
+  const event = events[0];
+  return <SectionIntro section={getSection('overlaps')} src={event?.backdrop_url || event?.poster_url}>
+    {event && <>Recent overlap: <strong>{event.title}</strong> · {event.profiles.length} profiles · {dayLabel(event.start_date, true)}</>}
+  </SectionIntro>;
 }
 
 export default function TogetherTab({
@@ -60,19 +89,8 @@ export default function TogetherTab({
   profiles: string[];
   gapDays: number;
 }) {
-  const signalsQuery = useQuery({
-    queryKey: ['spy-signals', profiles, gapDays],
-    queryFn: () => spySignalsApi.getSignals(profiles, gapDays),
-    enabled: profiles.length >= 2,
-    staleTime: 60 * 1000,
-    refetchOnWindowFocus: false,
-  });
-
-  const signals = signalsQuery.data?.group_signals;
+  const { signalsQuery, signals, events } = useOverlapFeed(profiles, gapDays);
   const summary = signals?.summary;
-  const events = allEvents(signals).sort(
-    (a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
-  );
   const pairs: GroupSignalPair[] = signals?.aligned_pairs ?? [];
 
   // Only pairs whose gap rests on the evidence floor. This list once came
@@ -140,6 +158,19 @@ export default function TogetherTab({
 
   return (
     <>
+      {events.some(event => event.movie_id) && <div className="cinema cinema-rail" role="region" aria-label="Recent overlaps">
+        <div className="cinema-heading"><h2>Recent overlaps</h2></div>
+        <div className="cinema-shelf">
+          {events.slice(0, 7).map((event, i) => <Link className="cinema-slide" key={i} prefetch={false}
+            aria-label={`Inspect ${event.title}, ${event.start_date} to ${event.end_date}`}
+            href={evidenceUrl({ profiles: event.profiles, from: event.start_date, to: event.end_date }, event.movie_id ?? undefined)}>
+            <Poster title={event.title} year={event.year} src={event.poster_url} />
+            <strong>{event.title}</strong>
+            <span className="cinema-method">{dayLabel(event.start_date)} · {closenessLabel(eventGap(event)).label}</span>
+          </Link>)}
+        </div>
+        <p className="cinema-method">Select a film to check the diary. Profiles without a full diary may only have a dated rating.</p>
+      </div>}
       <Panel
         title="WHAT OVERLAPPED"
         src="watch_events × watch_events"
@@ -167,6 +198,7 @@ export default function TogetherTab({
               const gap = eventGap(event);
               const tier = closenessLabel(gap);
               return {
+                posterUrl: event.poster_url,
                 title: event.year ? `${event.title} (${event.year})` : event.title,
                 sub: event.profiles.map((name) => `@${name}`).join(' + '),
                 right: tier.label,

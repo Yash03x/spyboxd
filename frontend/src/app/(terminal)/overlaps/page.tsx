@@ -9,7 +9,7 @@ import { getSection, getTab } from '../../../components/terminal/sections';
 import { useTerminalSelection } from '../../../hooks/useTerminalSelection';
 import EchoesTab from '../../../views/overlaps/EchoesTab';
 import HowSureTab from '../../../views/overlaps/HowSureTab';
-import TogetherTab from '../../../views/overlaps/TogetherTab';
+import TogetherTab, { OverlapCover } from '../../../views/overlaps/TogetherTab';
 import WhenTab from '../../../views/overlaps/WhenTab';
 
 const DEFAULT_GAP_DAYS = 1;
@@ -50,7 +50,9 @@ function OverlapsSection() {
   );
 
   return (
-    <TerminalShell section={section} tabId={tab.id} controls={controls}>
+    <TerminalShell section={section} tabId={tab.id} controls={controls}
+      feature={tab.id === 'together' ? <OverlapCover profiles={selection.selected} gapDays={gapDays} /> : null}
+    >
       {tab.id === 'together' ? (
         <TogetherTab profiles={selection.selected} gapDays={gapDays} />
       ) : null}

@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import SectionIntro from '../../components/cinema/SectionIntro';
 import TerminalShell from '../../components/terminal/TerminalShell';
 import Panel from '../../components/terminal/Panel';
 import PanelCollection from '../../components/terminal/PanelCollection';
@@ -192,7 +193,7 @@ export default function AnimeWorkspace() {
     } catch (error) { setUploadError(error instanceof Error ? error.message : 'Import failed. Your previous snapshot is unchanged.'); }
     finally { setUploading(false); if (input.current) input.current.value = ''; }
   }
-  const controls = <div className="mx-[14px] mt-3 border border-term-rule bg-term-panel p-3 font-term-sans">
+  const controls = <div className="mx-[var(--gutter)] mt-4 rounded-lg bg-term-panel p-4 font-term-sans">
     <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="m-0 text-t115 font-semibold text-term-ink">{data ? `${data.snapshot.username} · ${format(data.summary.total)} titles` : 'Your private MyAnimeList workspace'}</p><p className="m-0 mt-1 text-t105 text-term-muted">{data ? `${data.snapshot.source === 'MAL API' ? 'MAL API snapshot saved' : 'XML imported'} ${when(data.snapshot.imported_at)}${snapshotId ? ' · viewing a saved snapshot' : ''}` : 'Upload a MAL anime export. No MAL password or API key needed.'}</p></div>
       <input ref={input} type="file" accept=".xml,.xml.gz,application/gzip,text/xml,application/xml" className="sr-only" tabIndex={-1} aria-label="MAL export file" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file); }} disabled={uploading} />
       <button type="button" className={BUTTON} disabled={uploading || !isSignedIn} onClick={() => input.current?.click()}>{uploading ? 'Importing…' : 'Import MAL export'}</button>
@@ -204,7 +205,10 @@ export default function AnimeWorkspace() {
     {message ? <p role="status" className="mb-0 mt-2 text-t11 text-term-accent">{message}</p> : null}
     {uploadError ? <p role="alert" className="mb-0 mt-2 text-t11 text-term-accent">{uploadError}</p> : null}
   </div>;
-  return <TerminalShell section={section} tabId={tab.id} controls={controls}>
+  return <TerminalShell section={section} tabId={tab.id} controls={controls}
+    feature={tab.id === 'overview' ? <SectionIntro section={section} src="/anime.webp">
+      {data ? `${format(data.summary.completed)} completed · ${format(data.summary.episodes_watched)} episodes recorded · ${format(data.summary.rated)} scored` : 'Your private MyAnimeList collection'}
+    </SectionIntro> : null}>
     {tab.id === 'overview' ? <Overview data={data} pending={pending} href={href} /> : null}
     {tab.id === 'timeline' ? <Timeline data={data} pending={pending} href={href} /> : null}
     {tab.id === 'taste' ? <AnimeTaste data={data} pending={pending} href={href} /> : null}

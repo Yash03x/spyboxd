@@ -4,12 +4,11 @@ import Link from 'next/link';
 import React from 'react';
 import { SaveGroup } from './SavedWorkspace';
 
-const CHIP_BASE = 'inline-flex min-h-8 items-center rounded-lg border px-2.5 py-1 text-xs no-underline hover:no-underline hover:underline-offset-4 focus-visible:outline-offset-2';
+const CHIP_BASE = 'spy-choice inline-flex min-h-10 items-center rounded-md px-2.5 py-1 text-sm no-underline hover:no-underline hover:underline-offset-4 focus-visible:outline-offset-2';
 
 function chipStyle(active: boolean): React.CSSProperties {
   return {
-    borderColor: active ? 'var(--accent)' : 'var(--rule)',
-    background: active ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'transparent',
+    background: active ? 'color-mix(in srgb, var(--accent) 11%, transparent)' : 'transparent',
     color: active ? 'var(--accent)' : 'var(--muted)',
   };
 }
@@ -51,7 +50,7 @@ export default function SelectionBar({
   const visibleProfiles = profiles.filter((username) => username.toLowerCase().includes(query));
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-term-rule bg-term-bg2 px-[var(--gutter)] py-3">
+    <div className="spy-selection flex flex-wrap items-center gap-x-3 gap-y-2 px-[var(--gutter)] py-3">
       <span className="text-xs tracking-tab text-term-muted">{label} · {selected.length} selected</span>
       {profiles.length > 8 ? (
         <input
@@ -82,6 +81,7 @@ export default function SelectionBar({
           return (
             <Link
               key={username}
+              prefetch={false}
               href={hrefFor(username)}
               scroll={false}
               aria-current={active ? 'true' : undefined}

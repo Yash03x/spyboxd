@@ -1100,6 +1100,17 @@ class InsightCalculationTests(unittest.TestCase):
             self.assertNotIn("credits", sqlalchemy_inspect(analytical_row.enrichment).unloaded)
             self.assertIn("raw_payload", sqlalchemy_inspect(analytical_row.enrichment).unloaded)
             self.assertIn("overview", sqlalchemy_inspect(analytical_row.enrichment).unloaded)
+
+            for dimension in ("genre", "language", "country", "decade", "director"):
+                db.expunge_all()
+                service = InsightsService(db)
+                research = service._state_rows([db.get(ServiceProfile, 1)], research_dimension=dimension)[0]
+                traits = service._trait_values(research, dimension)
+                if dimension == "genre":
+                    self.assertEqual(traits, ["Drama"])
+                unloaded = sqlalchemy_inspect(research.enrichment).unloaded
+                self.assertIn("raw_payload", unloaded)
+                self.assertEqual("credits" in unloaded, dimension != "director")
         finally:
             db.close()
             engine.dispose()

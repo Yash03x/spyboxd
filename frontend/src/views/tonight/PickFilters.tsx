@@ -38,7 +38,7 @@ export default function PickFilters({ value, onChange, resetHref, pending }: {
     { key: 'availability', label: 'Watch options', selected: value.availability ?? '', options: [['', 'Any availability'], ['flatrate', 'Subscription streaming'], ['rent', 'Rent'], ['buy', 'Buy']] },
   ];
   return (
-    <div aria-label="Recommendation filters" className="flex flex-wrap items-end gap-3 border-b border-term-rule bg-term-bg2 px-[14px] py-3">
+    <div aria-label="Recommendation filters" className="flex flex-wrap items-end gap-3 border-b border-term-rule2 px-[var(--gutter)] py-3">
       {fields.map((field) => (
         <label key={field.key} className="flex min-w-0 flex-col gap-1 font-term-sans text-t11 text-term-ink3">
           {field.label}
@@ -47,7 +47,7 @@ export default function PickFilters({ value, onChange, resetHref, pending }: {
             value={field.selected}
             disabled={pending}
             onChange={(event) => onChange(field.key, event.target.value)}
-            className="max-w-full rounded-[3px] border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-t115 text-term-ink"
+            className="max-w-full rounded-md border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-t115 text-term-ink"
           >
             {field.options.map(([option, label]) => <option key={option} value={option}>{label}</option>)}
           </select>

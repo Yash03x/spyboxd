@@ -11,7 +11,7 @@ import { useTerminalSelection } from '../../../hooks/useTerminalSelection';
 import { insightsApi } from '../../../services/api';
 import AvailabilityTab from '../../../views/tonight/AvailabilityTab';
 import ListsTab from '../../../views/tonight/ListsTab';
-import PicksTab from '../../../views/tonight/PicksTab';
+import PicksTab, { TonightCover } from '../../../views/tonight/PicksTab';
 import PickFilters, { readPickPreferences } from '../../../views/tonight/PickFilters';
 
 const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
@@ -128,7 +128,9 @@ function TonightSection() {
   );
 
   return (
-    <TerminalShell section={section} tabId={tab.id} controls={controls}>
+    <TerminalShell section={section} tabId={tab.id} controls={controls}
+      feature={tab.id === 'picks' ? <TonightCover profiles={selection.selected} region={region} preferences={preferences} /> : null}
+    >
       {tab.id === 'picks' ? (
         <PicksTab
           profiles={selection.selected}

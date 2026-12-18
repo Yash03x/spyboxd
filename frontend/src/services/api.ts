@@ -494,6 +494,9 @@ export interface CoWatchFollowGraphSummary {
 }
 
 export interface GroupSignalEvent {
+  movie_id?: number | null;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
   title: string;
   year: number | null;
   start_date: string;
@@ -973,6 +976,7 @@ export interface WatchProviderRegionsResponse {
 
 export interface WatchTogetherCandidate {
   movie: MovieSummary & {
+    backdrop_url?: string | null;
     runtime_minutes: number | null;
     genres: string[];
     certification: string | null;
@@ -2054,7 +2058,7 @@ export interface RewatchShiftsResponse {
 
 export interface FavouritesResponse {
   username: string;
-  favourites: Array<PeopleFilmRef & { position: number; rating: number | null; first_seen: string | null }>;
+  favourites: Array<PeopleFilmRef & { movie_id: number; backdrop_url: string | null; position: number; rating: number | null; first_seen: string | null }>;
   changes: Array<{
     change_type: string;
     title: string;

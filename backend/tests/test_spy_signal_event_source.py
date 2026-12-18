@@ -196,6 +196,7 @@ class EventSourceTimingTests(unittest.TestCase):
 
         self.assertEqual(len(timing["same_day_events"]), 1)
         self.assertGreaterEqual(len(timing["one_day_gap_events"]), 1)
+        self.assertEqual(timing["same_day_events"][0]["movie_id"], 100)
         self.assertEqual(metrics["same_day_count"], 1)
         self.assertEqual(metrics["one_day_gap_count"], 0)
         self.assertEqual(metrics["tight_window_count"], 1)

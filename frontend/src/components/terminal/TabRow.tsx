@@ -6,7 +6,7 @@ import React, { useEffect, useRef } from 'react';
 import type { SectionDef, TabDef } from './sections';
 
 /**
- * Sticky under the status bar. Tabs are links carrying `?tab=`, not local
+ * Sticky under the masthead. Tabs are links carrying `?tab=`, not local
  * state, so every tab in the product is linkable and survives a reload.
  */
 export default function TabRow({ section, active }: { section: SectionDef; active: TabDef }) {
@@ -40,6 +40,7 @@ export default function TabRow({ section, active }: { section: SectionDef; activ
   return (
     <div
       ref={rowRef}
+      id="section-tabs"
       role="tablist"
       className="spy-tabs sticky z-40 flex items-stretch overflow-x-auto border-b border-term-rule bg-term-bg"
     >
@@ -52,7 +53,7 @@ export default function TabRow({ section, active }: { section: SectionDef; activ
             href={hrefFor(tab)}
             role="tab"
             aria-selected={isActive}
-            scroll={false}
+            scroll={section.id === 'overview' || section.id === 'people'}
             className="relative shrink-0 px-4 py-3 font-term-sans text-xs font-semibold tracking-tab no-underline hover:no-underline"
             style={{ color: isActive ? 'var(--accent)' : 'var(--muted)' }}
           >

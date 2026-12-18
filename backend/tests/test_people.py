@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 from database.models import (
     Movie,
+    MovieEnrichment,
     Profile,
     ProfileDataChange,
     ProfileFavoriteMovie,
@@ -53,6 +54,7 @@ TABLES = (
     Profile.__table__,
     ProfileSync.__table__,
     Movie.__table__,
+    MovieEnrichment.__table__,
     ProfileFilm.__table__,
     ProfileFavoriteMovie.__table__,
     ProfileDataChange.__table__,
@@ -295,13 +297,22 @@ def test_favourites_read_changes_from_the_change_log(database: Session) -> None:
     viewer = _profile(database, "viewer")
     sync = _sync(database, viewer)
     movie = _movie(database, "Dropped Favourite")
+    database.add(MovieEnrichment(movie_id=movie.id, backdrop_path="/test.jpg", poster_path="/cover.jpg"))
     database.add(ProfileFavoriteMovie(profile_id=viewer.id, movie_id=movie.id, position=1))
+    other = _profile(database, "other")
+    database.add(ProfileFilm(profile_id=other.id, movie_id=movie.id, rating=1.5))
     database.commit()
     _change(database, viewer, sync, change_type="favorite_removed", entity_type="favorite", movie=movie)
 
     result = build_favourites(database, viewer)
 
     assert len(result["favourites"]) == 1
+    assert result["favourites"][0]["rating"] is None
+    database.add(ProfileFilm(profile_id=viewer.id, movie_id=movie.id, rating=4.5))
+    database.commit()
+    assert build_favourites(database, viewer)["favourites"][0]["rating"] == 4.5
+    assert result["favourites"][0]["backdrop_url"] == "https://image.tmdb.org/t/p/w1280/test.jpg"
+    assert result["favourites"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/cover.jpg"
     assert len(result["changes"]) == 1
     assert result["changes"][0]["change_type"] == "favorite_removed"
 

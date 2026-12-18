@@ -10,6 +10,7 @@ from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
 from services.content_traits import catalogue_labels, film_themes, microgenres
+from services.film_artwork import backdrop_url, film_poster_url
 from services.insights import InsightRequestError, InsightsService
 from services.wrapped_activity import activity_query, summarize_activity, unseen_query
 from services.wrapped_details import cinema, credit_traits, evolution, habits, releases
@@ -24,6 +25,7 @@ def _films(db, ids):
     rows = (
         db.query(
             Movie.id, Movie.title, Movie.release_year, meta.runtime_minutes, meta.genres,
+            Movie.poster_url, meta.poster_path, meta.backdrop_path,
             meta.production_countries, meta.original_language, meta.keywords, meta.release_date,
             meta.production_companies, meta.collection_name,
             Movie.letterboxd_average_rating, Movie.letterboxd_rating_count,
@@ -38,6 +40,7 @@ def _films(db, ids):
         themes = film_themes(row.keywords)
         films[row.id] = {
             "title": row.title, "year": row.release_year, "minutes": row.runtime_minutes or None,
+            "poster_url": film_poster_url(row, row), "backdrop_url": backdrop_url(row.backdrop_path),
             "release": row.release_date, "audience": row.letterboxd_rating_count,
             "crowd": row.letterboxd_average_rating or None,
             "country_codes": {
@@ -196,7 +199,10 @@ def _year(end, events, members, subject, films, activity):
         "newest": extreme(dated, "year", max),
         "longest": extreme(timed, "minutes", max),
         "shortest": extreme(timed, "minutes", min),
-        "top_rated": [{**_title(films[key]), "rating": round(latest[key], 2)} for key in top_rated],
+        "top_rated": [{
+            **_title(films[key]), "rating": round(latest[key], 2), "movie_id": key,
+            "poster_url": films[key]["poster_url"], "backdrop_url": films[key]["backdrop_url"],
+        } for key in top_rated],
         "taste": _taste(watches, films, latest),
         "activity": summarize_activity(activity, events, end),
         "releases": releases(watches, latest, films, end.year),

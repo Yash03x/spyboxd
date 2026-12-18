@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
   await installApiMocks(page, { isAdmin: true });
 });
 
-test('the rail reaches all six sections', async ({ page }) => {
+test('the navigation reaches all seven sections', async ({ page }) => {
   await page.goto('/overview');
 
   for (const [ordinal, name, path] of [
@@ -24,6 +24,7 @@ test('the rail reaches all six sections', async ({ page }) => {
     ['04', 'Tonight', '/tonight'],
     ['05', 'Films', '/films'],
     ['06', 'Data', '/data'],
+    ['07', 'Anime', '/anime'],
   ] as const) {
     const link = page.getByRole('link', { name: `${ordinal} ${name}` });
     await expect(link).toHaveAttribute('href', path);

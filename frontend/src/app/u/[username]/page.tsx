@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 
+import { Wordmark } from '../../../components/terminal/Rail';
+import { Backdrop } from '../../../components/cinema/Artwork';
 import Panel from '../../../components/terminal/Panel';
 import Notes from '../../../components/terminal/bodies/Notes';
 import { panelState } from '../../../components/terminal/states';
@@ -26,7 +28,10 @@ export default function ProfileSnapshotPage() {
   const profile = profileQuery.data;
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-[40rem] flex-col justify-center px-4 py-12">
+    <main className="terminal-root spy-account">
+      <Backdrop src="/marquee.webp" />
+      <header><Wordmark /></header>
+      <div className="mx-auto flex w-full max-w-[48rem] flex-1 flex-col justify-center px-4 py-12">
       <Panel
         title={profile ? `@${profile.username}` : 'PROFILE SNAPSHOT'}
         src="profiles · public snapshot"
@@ -75,6 +80,7 @@ export default function ProfileSnapshotPage() {
             />
           ) : null)}
       </Panel>
+      </div>
     </main>
   );
 }

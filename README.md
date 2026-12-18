@@ -22,7 +22,7 @@ Spyboxd turns public Letterboxd histories into group analytics, taste comparison
 
 New accounts use their exact Letterboxd username as their Spyboxd handle and primary profile. If that profile is already imported, Spyboxd links it immediately; otherwise it creates a pending request for the next residential full sync.
 
-The signed-in workspace has labelled **Overview, Overlaps, People, Tonight, Films, and Data** navigation. The searchable insight guide carries the selected group between sections, and the long individual and pair pages have a searchable panel index. Profile selection also supports username search for larger libraries.
+The signed-in workspace has labelled **Overview, Overlaps, People, Tonight, Films, Data, and Anime** navigation. The searchable insight guide carries the selected group between sections, and the long individual and pair pages have a searchable panel index. Profile selection also supports username search for larger libraries.
 
 - **Films → Group Trends** compares yearly watch activity, each member's contribution, and up to 50 taste traits ordered by viewing volume or alignment, with watched and rated sample sizes. Undated history, year-to-date periods, pooled ratings, and trait limits are stated alongside the results.
 - **Tonight → Picks** combines runtime, genre, country, offer type, and rewatch preferences in shareable URLs. The default watchlist-based ranking gives every selected person equal influence and shows its score breakdown; unknown ratings are neutral, not positive evidence. It is a ranking heuristic, not a prediction of everyone's taste.
@@ -142,6 +142,22 @@ Refresh all configured profiles from the repository root with `PYTHONPATH=backen
 
 ## Research and your workspace
 
+**Overview** opens with the last 7, 30 or 90 calendar days (through today
+UTC) for up to 50 completed profiles. The authenticated `GET /api/discovery`
+requires explicit profiles. A featured film leads by distinct viewers, then
+watch count and recency, independent of artwork availability. Recent watches
+and the daily chart include repeat diary events. Choose a day or film to open
+Research with exact date, profile and movie-ID filters. Expand the chart to
+inspect bar values and example films with the arrow keys or touch controls.
+
+The opening diary compares the selected profiles only. Rising films use
+the change in distinct viewers from the previous equal-length window.
+The biggest split is the widest range of latest ratings, and taste twins use
+the same adjusted correlation and evidence threshold as Wrapped. The original
+panels below retain their own coverage, links, source notes and pin settings.
+People → One person opens with favourite artwork, genre counts and the last
+90 days of diary entries, followed by the full individual panel collection.
+
 Overview → **Wrapped** opens a personal or group film recap. Choose a completed
 profile and year (default 2026), or select **Group** and edit the group. The
 authenticated `GET /api/wrapped` requires a subject for Personal or an explicit
@@ -184,6 +200,11 @@ comments use recorded source dates and can be partial. Still to see uses the
 current imported queues, excluding films in any selected member's active
 film state or diary. Franchise counts have no presumed completion totals.
 All-time list progress covers imported public lists only.
+
+**Open full screen** presents the same report one chapter at a time. Swipe,
+use the arrow keys or choose a chapter; Escape returns to the detailed view.
+The full-screen export menu also offers a 1080 × 1350 PNG of the current
+chapter with aggregate numbers only. Share cards never embed third-party images.
 
 **Export** creates a 1080 × 1350 summary PNG without handles or film titles,
 or personal files with names: print all chapters to PDF, save a side-by-side

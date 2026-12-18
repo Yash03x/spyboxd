@@ -87,6 +87,7 @@ EXCLUDED: Dict[str, str] = {
     # Authorisation is what the authenticated canary proves, with a real
     # session and a real account. Faking a ClerkUser here would test this
     # script's idea of an identity rather than production's.
+    "film_artwork.attach_event_artwork": "decorates already-authorized signal feeds, not a standalone builder; batched lookup tested with scoped events",
     "profile_access.accessible_profiles": "needs a real Clerk identity; covered by the auth canary",
     "profile_access.tracked_profiles": "needs a real Clerk identity; covered by the auth canary",
     "profile_access.list_profile_catalog": "needs a real Clerk identity; covered by the auth canary",

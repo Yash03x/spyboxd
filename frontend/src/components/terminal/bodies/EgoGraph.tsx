@@ -35,7 +35,7 @@ function initials(username: string): string {
 
 /**
  * The ego follow graph: one centred node, the rest on a ring. Solid green is
- * mutual, solid amber is one-way, dashed grey is somebody the group orbits
+ * mutual, solid orange is one-way, dashed grey is somebody the group orbits
  * that we have never synced.
  *
  * Node rings carry a 4px panel-coloured halo so edges appear to terminate at

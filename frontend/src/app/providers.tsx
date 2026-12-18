@@ -65,7 +65,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
               className="mx-auto h-12 w-12 rounded-xl border border-term-rule"
               priority
             />
-            <p className="mt-4 text-sm text-white/55">Preparing Spyboxd…</p>
+            <p className="mt-4 text-sm text-term-muted">Preparing Spyboxd…</p>
           </div>
         </main>
       )}

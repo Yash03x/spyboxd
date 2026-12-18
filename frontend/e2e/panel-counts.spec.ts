@@ -30,6 +30,11 @@ for (const section of SECTIONS) {
       // Panels stream in as their queries settle, so wait for the count rather
       // than sampling it the instant navigation resolves.
       await expect(panels).toHaveCount(tab.panels);
+      // Long tables may scroll locally. The entire page must never drift
+      // sideways, including after the display fonts have finished loading.
+      await page.evaluate(() => document.fonts.ready);
+      await expect.poll(() => page.evaluate(() =>
+        document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
     });
   }
 }

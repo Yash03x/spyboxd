@@ -2,10 +2,18 @@
 
 import React from 'react';
 
-/** Amber saturation scaled by value, floored at a visible zero cell. */
+// Skip midtones where neither cream nor dark labels meet 4.5:1 contrast.
+const heatSplit = 0.65;
+function heatLabel(value: number, max: number) {
+  return value / max > heatSplit ? 'var(--onaccent)' : 'var(--ink)';
+}
+
 export function heatBackground(value: number, max: number): string {
   if (value <= 0) return 'var(--heat0)';
-  const share = Math.round(16 + (value / Math.max(max, 1)) * 74);
+  const ratio = value / Math.max(max, 1);
+  const share = Math.round(ratio <= heatSplit
+    ? 12 + 48 * ratio / heatSplit
+    : 82 + 18 * (ratio - heatSplit) / (1 - heatSplit));
   return `color-mix(in srgb, var(--accent) ${share}%, var(--heat0))`;
 }
 
@@ -73,7 +81,7 @@ export function CoWatchMatrix({
           key: `${i}-${j}`,
           value: value ? value.toLocaleString() : '—',
           background: heatBackground(value, maxOverlap),
-          color: value / maxOverlap > 0.53 ? 'var(--onaccent)' : 'var(--ink)',
+          color: heatLabel(value, maxOverlap),
           size: '12px',
         });
       } else {
@@ -170,7 +178,7 @@ export function CalendarHeat({
                 style={{
                   height: cellHeight,
                   background: heatBackground(value, max),
-                  color: value > 0 ? (value / max > 0.53 ? 'var(--onaccent)' : 'var(--ink)') : 'transparent',
+                  color: value > 0 ? heatLabel(value, max) : 'transparent',
                 }}
               >
                 {value > 0 ? value : ''}

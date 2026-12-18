@@ -19,7 +19,8 @@
   letter-spacing: -.05em;
 }
 .header h1 { font-size: clamp(32px, 6cqw, 70px); }
-.header h1 span, .number, .list strong, .sheet a, .footer a { color: var(--accent); }
+.header h1 span, .number, .sheet a, .footer a { color: var(--accent); }
+.strip dd, .list strong { color: var(--accent2); }
 .controls label { position: relative; }
 .controls label svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .controls select { appearance: none; padding-right: 38px; width: 100%; max-width: 188px; }
@@ -39,7 +40,7 @@
 .controls button, .next, .sheet button { padding-right: 14px; justify-content: center; gap: 8px; }
 .controls button:hover, .next:hover, .controls select:hover, .sheet button:hover { background: var(--track); border-color: var(--accent); }
 .controls button:disabled { opacity: .6; cursor: default; }
-.wrap :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.wrap :focus-visible { outline: 3px solid var(--accent2); outline-offset: 3px; }
 .mode { margin-top: 16px; }
 .mode nav { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--track); }
 .mode nav a { min-height: 44px; padding: 10px 20px; font-weight: 600; }
@@ -134,10 +135,14 @@
   background: var(--panel); color: var(--ink); width: min(94vw, 445px); margin: auto;
   padding: 20px; border: 1px solid var(--rule); border-radius: 14px; font-size: 15px;
 }
-.dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.dialog::backdrop { background: #140e0bad; }
 .dialog h2 { font-size: 22px; font-weight: 700; }
 .dialog p { margin-block: 18px 10px; color: var(--ink3); }
-.dialog > button { width: 100%; margin-top: 6px; font-size: 15px; }
+.dialog > button {
+  width: 100%; margin-top: 6px; padding: 9px; font-size: 15px; min-height: 44px;
+  color: var(--ink); background: var(--bg); border: 1px solid var(--rule3); border-radius: 6px;
+}
+.dialog > button:hover { border-color: var(--accent); }
 .print { display: none; }
 
 @container (max-width: 820px) {
@@ -175,14 +180,14 @@
   .mode { display: none; }
   .print tr, .print li { break-inside: avoid; }
   .print h2, .print h3, .print summary { break-after: avoid; }
-  :global(.spy-shell):has(.wrap) :is(:global(.spy-rail), :global(.spy-toolbar), :global(.spy-tabs), :global(.spy-panels) + div),
+  :global(.spy-shell):has(.wrap) :is(:global(.spy-rail), :global(.spy-toolbar), :global(.spy-tabs), :global(.spy-context), :global(.spy-footer)),
   .wrap .screen, .wrap .controls, .wrap .chapters, .wrap .footer, .wrap .sheet a { display: none; }
   :global(.spy-shell):has(.wrap), :global(.spy-panels):has(.wrap), .wrap, .print, .ticket, .ticket > div { display: block; }
   :global(.spy-shell):has(.wrap) { background: white; color: black; min-height: 0; }
   .wrap {
     container-type: normal;
-    --ink: #111; --ink2: #222; --ink3: #333; --rule: #bbb;
-    --bg: white; --panel: white; --muted: #444; --accent: #874600; --rule3: #ddd;
+    --ink: var(--ember-bg); --ink2: var(--ember-surface); --ink3: #39271e; --rule: #ddc7b5;
+    --bg: white; --panel: white; --muted: #594133; --accent: #a43804; --accent2: #804900; --rule3: #a0826e;
   }
   .print { print-color-adjust: exact; }
   .print > div { margin-block: 16pt; break-inside: avoid; }

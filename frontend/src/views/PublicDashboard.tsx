@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
+import { ArrowRight } from 'lucide-react';
+import { Backdrop } from '../components/cinema/Artwork';
 import { Wordmark } from '../components/terminal/Rail';
 import Panel from '../components/terminal/Panel';
 import Bars from '../components/terminal/bodies/Bars';
@@ -23,7 +25,7 @@ const STAR_LABEL: Record<string, string> = {
 };
 
 /**
- * The signed-out landing page. Deliberately outside the six sections — no rail,
+ * The signed-out landing page. Deliberately outside the private sections — no rail,
  * no tab row — but the same panels, tokens and voice, because a visitor's first
  * impression of the product should be the product.
  *
@@ -43,11 +45,22 @@ export default function PublicDashboard() {
   const renderShell = (content: ReactNode) => (
     <main className="terminal-root min-h-screen" data-testid="public-dashboard">
       <PublicHeader isSignedIn={isSignedIn} />
+      <div className="cinema spy-welcome">
+        <div className="cinema-hero">
+          <Backdrop src="/marquee.webp" />
+          <div className="cinema-story">
+            <h1 className="cinema-title">Film diaries</h1>
+            <p>Explore what people watch, how they rate it and where their tastes overlap.</p>
+            <Link href={isSignedIn ? '/overview' : '/sign-in?redirect_url=%2Foverview'} className="cinema-cta">
+              {isSignedIn ? 'See recent watches' : 'Sign in to explore'} <ArrowRight aria-hidden />
+            </Link>
+          </div>
+        </div>
+      </div>
       <div className="spy-public-content">
         <div className="spy-page-heading">
-          <h1>Movie activity at a glance, without exposing anyone&apos;s profile.</h1>
-          <p>These are database-wide totals and anonymous distributions. Sign in to choose the profiles
-            you monitor, compare people, and investigate same-day watches.</p>
+          <h2>Movie activity at a glance, without exposing anyone&apos;s profile.</h2>
+          <p>These are anonymous totals across all imported profiles. Names, titles and viewing dates stay private.</p>
         </div>
         <div className="spy-panels">{content}</div>
       </div>
@@ -233,7 +246,7 @@ function PublicHeader({ isSignedIn }: { isSignedIn: boolean | undefined }) {
   return (
     <header className="spy-public-header">
       <Wordmark />
-      <div className="flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto text-term-muted">
+      <div className="spy-public-access flex min-w-0 items-center gap-2">
         {isSignedIn ? (
           <>
             <Link
