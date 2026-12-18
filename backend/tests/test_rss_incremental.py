@@ -1061,3 +1061,152 @@ def test_matching_guid_keeps_the_canonical_movie_and_can_fill_missing_art(databa
     assert database.get(Rating, 10).poster_url == database.get(Movie, 10).poster_url
     assert database.query(Review).filter_by(movie_id=10).one().review_text == "Earlier review"
     assert database.query(Review).filter(Review.movie_id != 10).one().movie_title == "Arrival"
+
+
+def _identity_failures(db):
+    from scripts.audit_data_quality import CHECKS
+
+    db.flush()
+    return {name: db.execute(text(CHECKS[name])).scalar_one() for name in (
+        "mislinked_events", "mislinked_ratings", "misowned_source_ids", "diary_rollup_drift",
+    )}
+
+
+def test_audit_catches_historical_slug_transfer_even_when_all_foreign_keys_agree(postgres_rss):
+    db = postgres_rss
+    profile = _seed_authoritative_baseline(db)
+    original = db.get(Movie, 10)
+    original.letterboxd_id = "735"
+    rating = db.get(Rating, 10)
+    rating.letterboxd_id = original.letterboxd_id
+    event = db.get(WatchEvent, 10)
+    before = _identity_failures(db)
+    assert not any(before.values())
+
+    # Older pollers successfully moved a diary entry and rating together.
+    # All their local keys agree but the full-load owner still counts the watch.
+    original_film = db.get(ProfileFilm, 10)
+    original_film.legacy_rating_id = None
+    db.add(Movie(id=20, canonical_key="letterboxd-slug:variant", letterboxd_slug="variant",
+                 title="Variant", normalized_title="variant", release_year=1995))
+    db.flush()
+    alias = ProfileFilm(
+        id=20, profile_id=profile.id, movie_id=20, legacy_rating_id=10, rating=4.0,
+        watch_count=1, first_watched_date=event.watched_date, latest_watched_date=event.watched_date,
+    )
+    db.add(alias)
+    rating.movie_id = 20
+    db.flush()
+    event.movie_id = event.profile_film_id = 20
+    assert _identity_failures(db) == dict(before, misowned_source_ids=1, diary_rollup_drift=1)
+
+    # Reattaching only one side should not pass either.
+    event.movie_id = rating.movie_id = 10
+    split = _identity_failures(db)
+    assert split["mislinked_events"] == split["mislinked_ratings"] == 1
+    assert split["misowned_source_ids"] == 0
+
+    alias.legacy_rating_id = None
+    alias.removed_at = datetime.now(timezone.utc)
+    db.flush()
+    original_film.legacy_rating_id = event.profile_film_id = 10
+    assert _identity_failures(db) == before
+    assert db.query(WatchEvent).count() == db.query(Rating).count() == 1
+
+
+def test_audit_allows_unrated_films_rewatches_and_missing_legacy_links(postgres_rss):
+    db = postgres_rss
+    profile = _seed_authoritative_baseline(db)
+    db.add(Movie(id=21, canonical_key="letterboxd-slug:second", letterboxd_slug="second",
+                 title="Heat", normalized_title="heat", release_year=1995))
+    db.flush()
+    db.add(ProfileFilm(id=21, profile_id=profile.id, movie_id=21, watch_count=0))
+    db.flush()
+    event = db.get(WatchEvent, 10)
+    db.add(WatchEvent(profile_id=profile.id, movie_id=10, profile_film_id=10,
+                      event_key="another-viewing", watched_date=event.watched_date,
+                      is_rewatch=True, source_kind="rss_incremental"))
+    db.add(WatchEvent(profile_id=profile.id, movie_id=21, profile_film_id=None,
+                      event_key="retired", watched_date=event.watched_date,
+                      superseded_at=datetime.now(timezone.utc), source_kind="full_html_upload"))
+    film = db.get(ProfileFilm, 10)
+    film.watch_count = 2
+    film.rewatch_count = 1
+    assert not any(_identity_failures(db).values())
+    film.rewatch_count = 0
+    assert _identity_failures(db)["diary_rollup_drift"] == 1
+    film.rewatch_count = 1
+    film.latest_watched_date = date(2026, 8, 1)
+    assert _identity_failures(db)["diary_rollup_drift"] == 1
+    db.query(SyncDataset).filter_by(dataset_name="diary").one().is_authoritative = False
+    assert _identity_failures(db)["diary_rollup_drift"] == 0
+
+
+def test_legacy_rating_row_ids_are_not_letterboxd_viewing_ids(database):
+    """The pre-diary migration used the local ratings PK as source_entry_id."""
+    from backend.services.rss_incremental import _has_feed_overlap
+
+    profile = _seed_authoritative_baseline(database)
+    old = database.get(WatchEvent, 10)
+    old.event_key = "legacy-rating:10"
+    old.source_entry_id = "10"
+    old.source_kind = "legacy_rating_snapshot"
+    database.commit()
+
+    other = ARRIVAL_ITEM.replace("letterboxd-review-200", "letterboxd-review-10")
+    items = parse_letterboxd_rss(_feed(other))
+    assert not _has_feed_overlap(database, profile.id, items)
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(other))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == 1
+    database.expire_all()
+    assert database.get(WatchEvent, 10).movie_id == 10
+    assert database.get(WatchEvent, 10).has_review is False
+    assert database.query(Review).one().movie_id != 10
+    assert _has_feed_overlap(database, profile.id, items)
+
+
+@pytest.mark.parametrize("variant", ["confirmed", "missing_identifier", "other_year", "retired", "conflict"])
+def test_first_viewing_of_alternate_slug_needs_independent_catalogue_evidence(database, variant):
+    profile = _seed_authoritative_baseline(database)
+    film = database.get(Movie, 10)
+    film.letterboxd_id = "735"
+    film.tmdb_id = 42
+    film.canonical_key = "letterboxd:735"
+    rating = database.get(Rating, 10)
+    rating.letterboxd_id = None if variant == "missing_identifier" else film.letterboxd_id
+    if variant == "other_year":
+        film.release_year = 1985
+    if variant == "retired":
+        database.get(ProfileFilm, 10).removed_at = datetime.now(timezone.utc)
+    rating.film_slug = "translated"
+    database.add(Movie(
+        id=20, canonical_key="letterboxd-slug:translated", letterboxd_slug="translated",
+        letterboxd_id="900" if variant == "conflict" else None,
+        title="Translated", normalized_title="translated", release_year=1995,
+    ))
+    other = Profile(id=2, username="reader", is_active=True, scraping_status="completed")
+    database.add(other)
+    database.flush()
+    database.add(ProfileSync(
+        id=2, profile_id=2, source_kind="full_html_upload", source_fingerprint="other-import",
+        importer_version="3", status="completed", completed_at=datetime(2026, 7, 28, tzinfo=timezone.utc),
+    ))
+    database.flush()
+    database.add_all([SyncDataset(profile_sync_id=2, dataset_name=name, is_authoritative=True)
+                      for name in ("films", "diary")])
+    database.commit()
+
+    item = (HEAT_ITEM.replace("heat-1995", "translated").replace("Heat", "Translated")
+            .replace("viewer/", "reader/").replace("Rating>4.0", "Rating>2.5"))
+    result = poll_profile_feed(database, other, session=FakeSession(FakeResponse(_feed(item))))
+    assert result["status"] == "updated"
+    assert result["ratings_created"] == result["watch_events_created"] == 1
+    database.expire_all()
+    new_event = database.query(WatchEvent).filter_by(profile_id=other.id).one()
+    new_rating = database.query(Rating).filter_by(profile_id=other.id).one()
+    assert new_event.movie_id == new_rating.movie_id == (10 if variant == "confirmed" else 20)
+    assert new_rating.rating == 2.5
+    assert database.query(Rating).filter_by(profile_id=profile.id).one().rating == 4.0
+    assert database.get(WatchEvent, 10).movie_id == 10
+    assert database.query(Movie).count() == 2
