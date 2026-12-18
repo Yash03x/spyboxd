@@ -5,6 +5,7 @@ import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Maximize, X } from 'lucide-react';
 
 import { Backdrop, Poster } from '../../components/cinema/Artwork';
+import { openDialog } from '../../lib/openDialog';
 import { Wordmark } from '../../components/terminal/Rail';
 import type { WrappedReport } from '../../services/wrappedApi';
 import { evidenceUrl } from '../../services/discoveryApi';
@@ -55,9 +56,9 @@ export default function Story({ data, chapters, index, goTo }: Props) {
     dialog.current?.scrollTo(0, 0);
   }
   return <>
-    <button className={styles.entry} type="button" aria-haspopup="dialog" onClick={() => {
+    <button className={styles.entry} type="button" aria-haspopup="dialog" onClick={event => {
       setOpen(true);
-      dialog.current?.showModal();
+      openDialog(dialog.current, event.currentTarget);
     }}>
       <Backdrop src={picture} />
       <span>{chapter.label}</span>

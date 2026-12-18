@@ -104,7 +104,7 @@ test('saved groups load without discarding filters, persist and can be removed',
 });
 
 test('pins and custom overview survive reload, hidden panels stay out of the outline', async ({ page }) => {
-  await page.goto('/overview?profiles=alpha&profiles=bravo');
+  await page.goto('/overview?profiles=alpha&profiles=bravo&days=7');
   await page.getByRole('button', { name: 'Pin MARATHON DAYS', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Unpin MARATHON DAYS', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.locator('summary').filter({ hasText: /^Customise your overview$/ }).click();
@@ -117,10 +117,35 @@ test('pins and custom overview survive reload, hidden panels stay out of the out
   await page.locator('summary').filter({ hasText: /^Customise your overview$/ }).click();
   await page.getByRole('button', { name: 'Restore all overview panels' }).click();
   await expect(page.locator('.terminal-root section')).toHaveCount(8);
+  await page.goto('/overview?profiles=alpha&profiles=bravo&days=30');
   await page.locator('summary').filter({ has: page.getByText('Your workspace · 0 groups · 1 pinned stats', { exact: true }) }).click();
   await page.getByRole('link', { name: 'MARATHON DAYS', exact: true }).first().click();
   await expect(page).toHaveURL(/profiles=alpha.*#insight-marathon-days-/);
+  expect(new URL(page.url()).searchParams.get('days')).toBe('7');
   await expect(page.getByRole('heading', { name: /MARATHON DAYS/ })).toBeInViewport();
+});
+
+test('workspace stays open for internal taps and closes on outside interaction or Escape', async ({ page }) => {
+  await page.goto('/overview');
+  const menu = page.locator('details').filter({ has: page.getByText('Your workspace · 0 groups · 0 pinned stats', { exact: true }) });
+  const button = menu.locator('summary');
+  const content = menu.getByText('Saved groups', { exact: true });
+  await button.click();
+  await button.focus();
+  // A non-focusable target blurs the summary with no related target.
+  await content.click();
+  await expect(content).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(content).toBeHidden();
+  await expect(button).toBeFocused();
+  await button.click();
+  await expect(content).toBeVisible();
+  await page.getByRole('link', { name: '01 Overview', exact: true }).focus();
+  await expect(content).toBeHidden();
+  await button.click();
+  await expect(content).toBeVisible();
+  await page.getByRole('heading', { name: 'Recently watched' }).click();
+  await expect(content).toBeHidden();
 });
 
 test('malformed or another account’s preferences cannot leak into this workspace', async ({ page }) => {

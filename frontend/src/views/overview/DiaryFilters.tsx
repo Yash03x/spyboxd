@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { ChevronDown, X } from 'lucide-react';
+import { openDialog } from '../../lib/openDialog';
 import { count } from '../../components/cinema/format';
 
 interface Props {
@@ -15,12 +16,12 @@ interface Props {
 export default function DiaryFilters({ profiles, available, days, apply }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<string[]>([]);
-  function open() {
+  function open(trigger: HTMLButtonElement) {
     setDraft(profiles);
-    ref.current?.showModal();
+    openDialog(ref.current, trigger);
   }
   return <div className="cinema-filters">
-    <button type="button" aria-label="Choose diary profiles" aria-haspopup="dialog" onClick={open}>
+    <button type="button" aria-label="Choose diary profiles" aria-haspopup="dialog" onClick={event => open(event.currentTarget)}>
       {profiles.length ? count(profiles.length, 'profile') : 'Profiles'} <ChevronDown aria-hidden />
     </button>
     <dialog className="cinema-dialog" ref={ref} aria-label="Choose diary profiles">

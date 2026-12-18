@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { Download, X } from 'lucide-react';
+import { openDialog } from '../../lib/openDialog';
 import { toCsv } from '../../lib/csv';
 import type { WrappedReport } from '../../services/wrappedApi';
 import type { ShareChapter } from './chapterStory';
@@ -98,7 +99,7 @@ export function ExportMenu({ data, chapter }: { data: WrappedReport; chapter?: S
   }
 
   return <>
-    <button type="button" onClick={() => dialog.current?.showModal()} aria-haspopup="dialog">
+    <button type="button" onClick={event => openDialog(dialog.current, event.currentTarget)} aria-haspopup="dialog">
       <Download size={19} aria-hidden />Export
     </button>
     <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId}>

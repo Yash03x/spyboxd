@@ -7,6 +7,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ChevronDown } from 'lucide-react';
 
+import { explicitGroup, requestedProfiles } from '../../lib/profileParams';
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { useCurrentUser } from '../../hooks/useCurrentUser';
 import { useTerminalSelection } from '../../hooks/useTerminalSelection';
@@ -65,10 +66,8 @@ export default function Wrapped() {
   const named = (value?: string | null) => available.find(p => p.toLowerCase() === value?.toLowerCase());
   const subject = named(params.get('subject')) ?? named(user.data?.letterboxd_username) ?? selected[0] ?? '';
   // Never replace an unavailable explicit group with the default six.
-  const names = params.getAll('profiles').flatMap(p => p.split(','));
-  const members = names.length
-    ? [...new Set(names.map(n => named(n.trim())).filter((p): p is string => !!p))]
-    : selected;
+  const names = params.getAll('profiles');
+  const members = names.length ? requestedProfiles(names, available) : selected;
   const scope = group ? members : available;
   const valid = group ? members.length >= 2 && members.length <= 50 : !!subject;
   const latest = new Date().getUTCFullYear();
@@ -88,8 +87,12 @@ export default function Wrapped() {
     retry: false,
   });
   const data = !valid || query.isError || error || user.isError ? undefined : query.data;
+  // A deliberately empty group (e.g. after changing scope) must stay
+  // empty across chapter and mode changes, not become the default group.
+  const keepGroup = group || params.has('profiles');
+  const groupParams = explicitGroup(members);
   function href(changes: Record<string, string>) {
-    return urlFor(group || params.has('profiles') ? members : [], {
+    return urlFor(keepGroup ? groupParams : [], {
       subject, wrapped_year: String(year), ...changes,
     });
   }
@@ -118,7 +121,7 @@ export default function Wrapped() {
     <div className={styles.mode}>
       <nav aria-label="Wrapped mode">
         <Link aria-current={!group ? 'page' : undefined} href={href({ wrapped_mode: 'personal' })} scroll={false}>Personal</Link>
-        <Link aria-current={group ? 'page' : undefined} href={urlFor(members, { wrapped_mode: 'group', subject, wrapped_year: String(year) })} scroll={false}>Group</Link>
+        <Link aria-current={group ? 'page' : undefined} href={urlFor(groupParams, { wrapped_mode: 'group', subject, wrapped_year: String(year) })} scroll={false}>Group</Link>
       </nav>
       {group && <details className={styles.picker} open={!valid}>
         <summary>Edit group · {members.length} selected</summary>

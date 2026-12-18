@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
+import { requestedProfiles } from '../lib/profileParams';
+
 interface UrlProfileSelectionOptions {
   isReady: boolean;
   minSelection: number;
@@ -32,14 +34,7 @@ export function useUrlProfileSelection(
 
   const urlProfilesKey = searchParams.getAll('profiles').join('\u0001');
   const normalizedProfiles = useMemo(() => {
-    const profileMap = new Map(
-      availableProfiles.map((profile) => [profile.toLocaleLowerCase(), profile]),
-    );
-    const requested = (urlProfilesKey ? urlProfilesKey.split('\u0001') : [])
-      .flatMap((value) => value.split(','))
-      .map((value) => profileMap.get(value.trim().toLocaleLowerCase()))
-      .filter((value): value is string => Boolean(value));
-    const deduped = Array.from(new Set(requested));
+    const deduped = requestedProfiles(urlProfilesKey.split('\u0001'), availableProfiles);
     const bounded = options.maxSelection ? deduped.slice(0, options.maxSelection) : deduped;
 
     if (bounded.length >= options.minSelection) return bounded;
