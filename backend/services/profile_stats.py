@@ -31,6 +31,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm, Review, WatchEvent
+from services.content_traits import review_for_movie
 from services.insights import _as_string_list, _average, _round, _safe_float
 
 
@@ -126,7 +127,7 @@ def _language_values(original_language: Any, spoken_languages: Any) -> List[_Val
     """
 
     code = str(original_language or "").strip()
-    if not code:
+    if not code or code == "xx":
         return []
     label = None
     for item in spoken_languages if isinstance(spoken_languages, list) else []:
@@ -269,6 +270,7 @@ def _film_rows(db: Session, profile_id: int) -> List[_FilmRow]:
             ProfileFilm.watch_count,
             ProfileFilm.rewatch_count,
             Movie.id.label("movie_id"),
+            Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
             Movie.title,
             Movie.poster_url,
             Movie.letterboxd_url,
@@ -345,6 +347,8 @@ def _film_rows(db: Session, profile_id: int) -> List[_FilmRow]:
         if languages is None:
             languages = original.get("spoken_languages")
         collection = row.collection_name or _collection_name(original.get("collection"))
+        review = review_for_movie(row)
+        language, _ = review.language_for(row.original_language)
         films.append(
             _FilmRow(
                 movie_id=int(row.movie_id),
@@ -356,14 +360,10 @@ def _film_rows(db: Session, profile_id: int) -> List[_FilmRow]:
                 rewatch_count=int(row.rewatch_count or 0),
                 release_year=int(release_year) if release_year else None,
                 enriched=enriched,
-                runtime_minutes=(
-                    int(row.runtime_minutes)
-                    if row.runtime_minutes is not None and int(row.runtime_minutes) > 0
-                    else None
-                ),
-                genres=_plain_values(_as_string_list(row.genres)),
+                runtime_minutes=review.runtime_for(row.runtime_minutes)[0],
+                genres=_plain_values(_as_string_list(row.genres) or list(review.genres)),
                 countries=_country_values(row.production_countries),
-                languages=_language_values(row.original_language, languages),
+                languages=_language_values(language, languages),
                 directors=_director_values(credits),
                 director_genders=_director_genders(credits),
                 composers=_crew_values(credits, BELOW_THE_LINE_JOBS["composer"]),
@@ -494,7 +494,8 @@ def _marathon_events(db: Session, profile_id: int) -> List[Tuple[date, str, Opti
     """(date, title, runtime) for every active watch event with a date."""
 
     rows = (
-        db.query(WatchEvent.watched_date, Movie.title, MovieEnrichment.runtime_minutes)
+        db.query(WatchEvent.watched_date, Movie.title, MovieEnrichment.runtime_minutes,
+                 Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id)
         .join(Movie, Movie.id == WatchEvent.movie_id)
         .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
         .filter(
@@ -505,7 +506,7 @@ def _marathon_events(db: Session, profile_id: int) -> List[Tuple[date, str, Opti
         .all()
     )
     # A TMDB runtime of 0 means unrecorded, never a zero-minute film.
-    return [(row[0], row[1] or "", row[2] or None) for row in rows]
+    return [(row[0], row[1] or "", review_for_movie(row).runtime_for(row[2])[0]) for row in rows]
 
 
 # A day whose films add up to more hours than a day has did not happen: a

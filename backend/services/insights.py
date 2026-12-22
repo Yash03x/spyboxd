@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from sqlalchemy import false, func
 from sqlalchemy.orm import Session, load_only
 
-from services.content_traits import film_themes, microgenres
+from services.content_traits import film_themes, microgenres, review_for_movie
 from services.film_artwork import backdrop_url, film_poster_url
 
 from database.models import (
@@ -2468,25 +2468,36 @@ class InsightsService:
         enrichment = row.enrichment
         if dimension == "decade":
             return [f"{(row.movie.release_year // 10) * 10}s"] if row.movie.release_year else []
-        if dimension == "genre" and enrichment:
-            return _as_string_list(enrichment.genres)
-        if dimension == "language" and enrichment and enrichment.original_language:
-            return [enrichment.original_language.upper()]
+        if dimension in ("genre", "theme", "microgenre", "language"):
+            if dimension == "genre" and enrichment and (genres := _as_string_list(enrichment.genres)):
+                return genres
+            # A lightweight research row without an external identity may
+            # still have a genre but can never inherit a reviewed credit.
+            review = review_for_movie(getattr(row, "movie", None))
+            if dimension == "genre":
+                return list(review.genres)
+            if dimension == "language":
+                language, _ = review.language_for(enrichment.original_language if enrichment else None)
+                return [language.upper()] if language and language != "xx" else []
+            themes = film_themes(enrichment.keywords if enrichment else None, review)
+            if dimension == "theme":
+                return themes
+            return microgenres(review.genres_for(enrichment.genres if enrichment else None), themes)
         if dimension == "country" and enrichment:
             return _as_string_list(enrichment.production_countries)
         if dimension == "keyword" and enrichment:
             return _as_string_list(enrichment.keywords)
-        if dimension == "theme" and enrichment:
-            return film_themes(enrichment.keywords)
-        if dimension == "microgenre" and enrichment:
-            return microgenres(enrichment.genres, film_themes(enrichment.keywords))
         # TMDB stores an unfilled runtime as 0, not null — 55 films in the
         # tracked library carry it — and `is not None` read that as a known
         # length, filing them under "Under 90 min". The user was then told they
         # favour short films on the strength of films whose runtime nobody has
         # recorded. Everywhere else in the codebase treats 0 as unknown.
-        if dimension == "runtime" and enrichment and enrichment.runtime_minutes:
-            runtime = enrichment.runtime_minutes
+        if dimension == "runtime":
+            runtime, _ = review_for_movie(getattr(row, "movie", None)).runtime_for(
+                enrichment.runtime_minutes if enrichment else None
+            )
+            if not runtime:
+                return []
             if runtime < 90:
                 return ["Under 90 min"]
             if runtime <= 120:
@@ -3594,13 +3605,11 @@ class InsightsService:
             candidate = watchlist_by_movie[movie_id]
             movie: Movie = candidate["movie"]
             enrichment: Optional[MovieEnrichment] = candidate["enrichment"]
-            # `or None` so an unfilled TMDB runtime of 0 is unknown here exactly
-            # as a null one is. Left as 0 it slipped through every max-runtime
-            # filter — `0 > 90` is false — so asking for something short
-            # returned films of unrecorded length, and the payload then
-            # reported their runtime as zero minutes.
-            runtime = (enrichment.runtime_minutes or None) if enrichment else None
-            genres = _as_string_list(enrichment.genres) if enrichment else []
+            # Use the same reviewed fallbacks for filtering and display. Zero
+            # is an unfilled runtime, not a match for the shortest band.
+            review = review_for_movie(movie)
+            runtime, _ = review.runtime_for(enrichment.runtime_minutes if enrichment else None)
+            genres = review.genres_for(enrichment.genres if enrichment else None)
             providers = providers_by_movie.get(movie_id, [])
             watched_rows = watched_by_movie.get(movie_id, [])
             watched_ids = {row.profile_id for row in watched_rows}
@@ -3856,16 +3865,12 @@ class InsightsService:
             certification = None
             if enrichment and isinstance(enrichment.raw_payload, dict):
                 certification = enrichment.raw_payload.get("certification")
+            review = review_for_movie(movie)
             item["movie"] = {
                 **self._movie_summary(movie, enrichment),
                 "backdrop_url": backdrop_url(enrichment.backdrop_path) if enrichment else None,
-                # Same guard as the candidate loop: TMDB writes an unfilled
-                # runtime as 0, and this second pass rebuilds the movie payload
-                # wholesale, so writing the raw column here put the zeros
-                # straight back and handed them the top of a "Shortest runtime"
-                # sort.
-                "runtime_minutes": (enrichment.runtime_minutes or None) if enrichment else None,
-                "genres": _as_string_list(enrichment.genres) if enrichment else [],
+                "runtime_minutes": review.runtime_for(enrichment.runtime_minutes if enrichment else None)[0],
+                "genres": review.genres_for(enrichment.genres if enrichment else None),
                 "certification": certification,
                 "availability_health": _availability_health(
                     enrichment, returned_stored_providers.get(movie_id, []), region,

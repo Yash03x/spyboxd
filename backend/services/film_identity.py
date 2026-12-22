@@ -1,0 +1,114 @@
+"""Direct links from public film pages. Never send a username or use title popularity."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import requests
+from bs4 import BeautifulSoup
+
+# Unreleased titles can use the numeric permalink even as their canonical URL.
+_SLUG = r"(?:[a-z0-9][a-z0-9-]{0,249}|film:[1-9][0-9]{0,16})"
+
+
+@dataclass(frozen=True)
+class FilmLink:
+    slug: str
+    letterboxd_id: str
+    media_type: str
+    tmdb_id: int | None
+    imdb_id: str | None
+    runtime_minutes: int | None = None
+    # Verified episode coordinates, never the ID of the parent as a film.
+    show_id: int | None = None
+    season: int | None = None
+    episode: int | None = None
+    page_title: str | None = None
+    page_year: int | None = None
+
+
+def film_url(slug: str) -> str:
+    if not re.fullmatch(_SLUG, slug):
+        raise ValueError("Invalid Letterboxd film slug")
+    return f"https://letterboxd.com/film/{slug}/"
+
+
+def read_link(html: str) -> FilmLink:
+    """Only trust identifiers attached to the main title, never any related film."""
+    page = BeautifulSoup(html, "html.parser")
+    body = page.find("body", attrs={"data-type": "film"})
+    canonical = page.find("meta", property="og:url")
+    url = str(canonical.get("content")) if canonical else ""
+    slug = re.fullmatch(rf"https://letterboxd\.com/film/({_SLUG})/", url)
+    ids = {value for script in page.find_all("script") if not script.get("src")
+           for value in re.findall(r"""\bdata\.viewingable\.uid\s*=\s*['"]film:([1-9]\d*)['"]""",
+                                   script.string or "")}
+    if not slug or not body or len(ids) != 1:
+        raise ValueError("Missing or ambiguous film identity")
+    letterboxd_id = ids.pop()
+    if slug[1].startswith("film:") and slug[1] != "film:" + letterboxd_id:
+        raise ValueError("Conflicting numeric film permalink")
+    media_type = str(body.get("data-tmdb-type", ""))
+    raw = str(body.get("data-tmdb-id", ""))
+    tmdb = int(raw) if re.fullmatch(r"[1-9][0-9]{0,15}", raw) else None
+    # A miniseries can have data-tmdb-type="movie" and an empty ID on
+    # the body. The outbound TMDB link still carries its TV namespace.
+    links = {(match[1], int(match[2])) for a in page.find_all("a", attrs={"data-track-action": "TMDB"})
+             if (match := re.fullmatch(r"https?://(?:www\.)?themoviedb\.org/(movie|tv)/([1-9]\d{0,15})/?",
+                                       str(a.get("href"))))}
+    if tmdb:
+        links.add((media_type, tmdb))
+    if len(links) > 1:
+        raise ValueError("Conflicting TMDB links")
+    if links:
+        media_type, tmdb = links.pop()
+    imdb = {match[1] for a in page.find_all("a", attrs={"data-track-action": "IMDb"})
+            if (match := re.fullmatch(r"https?://(?:www\.)?imdb\.com/title/(tt[0-9]{5,12})/.*", str(a.get("href"))))}
+    if len(imdb) > 1:
+        raise ValueError("Conflicting IMDb links")
+    # For limited series Letterboxd reports the whole entry, not an
+    # episode duration. Never multiply a sample runtime by episode count.
+    footer = page.select_one("p.text-footer")
+    duration = re.match(r"^([1-9]\d{0,4})\s+mins?\b", footer.get_text(" ", strip=True)) if footer else None
+    title = page.find("meta", property="og:title")
+    named = re.fullmatch(r"(.{1,300}) \(([0-9]{4})\)", str(title.get("content")) if title else "")
+    return FilmLink(slug[1], letterboxd_id, media_type, tmdb, next(iter(imdb), None),
+                    int(duration[1]) if duration else None,
+                    page_title=named[1] if named else None, page_year=int(named[2]) if named else None)
+
+
+def fetch_link(http: requests.Session, slug: str) -> FilmLink:
+    """Opt-in single lookup. Only allow canonical redirects within Letterboxd."""
+    url = film_url(slug)
+    for _ in range(4):
+        response = http.get(url, timeout=(5, 15), allow_redirects=False,
+                            headers={"User-Agent": "Spyboxd/1.0 (personal catalogue identity check)"})
+        if response.is_redirect:
+            target = re.fullmatch(rf"(?:https://letterboxd\.com)?/film/({_SLUG})/", response.headers["Location"])
+            if not target:
+                raise ValueError("Unexpected film redirect")
+            url = film_url(target[1])
+            continue
+        response.raise_for_status()
+        return read_link(response.text)
+    raise ValueError("Too many film redirects")
+
+
+def verify_link(http: requests.Session, slug: str, expected: str) -> FilmLink:
+    """Slugs change and are reused. The numeric Letterboxd ID is authoritative."""
+    if not re.fullmatch(r"[1-9][0-9]{0,16}", expected):
+        raise ValueError("Invalid Letterboxd film ID")
+    permalink = "film:" + expected
+    try:
+        link = fetch_link(http, slug)
+        if link.letterboxd_id == expected:
+            return link
+    except requests.HTTPError as error:
+        if slug == permalink or error.response is None or error.response.status_code != 404:
+            raise
+    if slug == permalink:
+        raise ValueError("Reassigned Letterboxd permalink")
+    link = fetch_link(http, permalink)
+    if link.letterboxd_id != expected:
+        raise ValueError("Reassigned Letterboxd slug")
+    return link

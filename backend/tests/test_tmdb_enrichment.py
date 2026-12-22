@@ -82,7 +82,7 @@ class FakeQuery:
 
 class FakeSelectionSession:
     def __init__(self, movie_rows, provider_rows=()):
-        self.movie_query = FakeQuery(movie_rows)
+        self.movie_query = FakeQuery(_candidates(movie_rows))
         self.provider_query = FakeQuery(provider_rows)
         self.query_count = 0
         self.rolled_back = False
@@ -99,9 +99,13 @@ class FakeSelectionSession:
         self.commits += 1
 
 
+def _candidates(rows):
+    return [(*r[:6], r[6].get("_spyboxd"), *r[7:], None, None, None, None, None) for r in rows]
+
+
 class FakeIdentityConflictSession:
     def __init__(self, movie_rows, owner_rows):
-        self.query_results = [movie_rows, [], owner_rows]
+        self.query_results = [_candidates(movie_rows), [], owner_rows]
         self.query_count = 0
         self.rolled_back = False
         self.commits = 0
@@ -133,7 +137,7 @@ class FakeIdentityConflictSession:
         self.write_attempts += 1
         return nullcontext()
 
-    def get(self, model, movie_id):
+    def get(self, model, movie_id, **kwargs):
         if model is Movie:
             return self.movies.get(int(movie_id))
         raise AssertionError(f"Unexpected model lookup: {model}")

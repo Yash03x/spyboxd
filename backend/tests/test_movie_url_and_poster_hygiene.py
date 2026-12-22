@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bs4 import BeautifulSoup
+import pytest
 from sqlalchemy import BigInteger, Integer, create_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
@@ -72,6 +73,26 @@ def test_placeholder_poster_is_never_persisted():
     db.close()
 
 
+def test_reassigned_slug_cannot_move_a_new_identity_onto_the_old_history():
+    with _session() as db:
+        resolver = MovieResolver(db, profile_sync_id=1)
+        first = _identity(title="Another Train", release_year=2007, letterboxd_id="182",
+                          letterboxd_slug="another-train", letterboxd_url="/film/another-train/")
+        second = _identity(title="Another Train", release_year=2007, letterboxd_id="183",
+                           letterboxd_slug="another-train", letterboxd_url="/film/another-train/")
+        a = resolver.resolve(first)
+        a.tmdb_id = 901
+        b = resolver.resolve(second)
+        assert a.id != b.id
+        assert (a.letterboxd_id, a.tmdb_id) == ("182", 901)
+        assert (b.letterboxd_id, b.tmdb_id) == ("183", None)
+        assert resolver.resolve(first) == a and resolver.resolve(second) == b
+        for check in (resolver, MovieResolver(db, profile_sync_id=2)):
+            with pytest.raises(ValueError, match="Ambiguous"):
+                check.resolve(_identity(title="Another Train", release_year=2007, letterboxd_id=None,
+                                        letterboxd_slug="another-train", letterboxd_url="/film/another-train/"))
+
+
 def test_existing_placeholder_and_relative_values_are_upgraded():
     db = _session()
     resolver = MovieResolver(db, profile_sync_id=1)
@@ -131,3 +152,12 @@ def test_letterboxd_host_check_is_not_a_substring_match():
     assert is_lbx("https://letterboxd.com.attacker.example/") is False
     assert is_lbx("https://notletterboxd.com/") is False
     assert is_lbx("https://myanimelist.net/profile/x") is False
+
+
+def test_slug_without_id_cannot_be_reused_by_an_unrelated_year_and_title():
+    with _session() as db:
+        resolver = MovieResolver(db, profile_sync_id=1)
+        original = resolver.resolve(_identity())
+        with pytest.raises(ValueError, match="title and year"):
+            resolver.resolve(_identity(title="The Red House", release_year=1994, letterboxd_id=None))
+        assert original.letterboxd_id == "51896" and original.release_year == 2008

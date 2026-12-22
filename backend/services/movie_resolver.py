@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -27,12 +27,12 @@ class MovieResolver:
     def __init__(self, db: Session, profile_sync_id: int):
         self.db = db
         self.profile_sync_id = profile_sync_id
-        self._by_key: Dict[str, Movie] = {}
-        self._by_title_year: Dict[Tuple[str, Optional[int]], Movie] = {}
+        self._by_id: Dict[str, Movie] = {}
 
     def resolve(self, identity: MovieIdentity) -> Movie:
-        cached = self._by_key.get(identity.canonical_key)
-        if cached is not None:
+        # A slug or a title can acquire a second owner within this very load.
+        cached = self._by_id.get(identity.letterboxd_id) if identity.letterboxd_id else None
+        if cached is not None and cached.letterboxd_id == identity.letterboxd_id:
             self._merge_metadata(cached, identity)
             return cached
 
@@ -57,7 +57,8 @@ class MovieResolver:
         else:
             self._merge_metadata(movie, identity)
 
-        self._cache(movie, identity)
+        if movie.letterboxd_id:
+            self._by_id[movie.letterboxd_id] = movie
         return movie
 
     def _find_stable_identity(self, identity: MovieIdentity) -> Optional[Movie]:
@@ -69,33 +70,54 @@ class MovieResolver:
             )
             if movie is not None:
                 return movie
+            # A split canonical key can only be repaired with corroborating
+            # source facts (see _merge_metadata), never by a slug alone.
+            owner = self.db.query(Movie).filter(Movie.canonical_key == identity.canonical_key).first()
+            if owner is not None:
+                if owner.letterboxd_id and not (
+                    identity.letterboxd_slug and owner.letterboxd_slug == identity.letterboxd_slug
+                    and owner.normalized_title == identity.normalized_title and owner.release_year == identity.release_year
+                ):
+                    raise ValueError("Conflicting canonical film identity; review required")
+                return owner
         if identity.letterboxd_slug:
-            movie = (
+            matches = (
                 self.db.query(Movie)
                 .filter(Movie.letterboxd_slug == identity.letterboxd_slug)
-                .first()
-            )
-            if movie is not None:
-                return movie
-        return self.db.query(Movie).filter(Movie.canonical_key == identity.canonical_key).first()
-
-    def _find_compatible_title_year(self, identity: MovieIdentity) -> Optional[Movie]:
-        key = (identity.normalized_title, identity.release_year)
-        if key in self._by_title_year:
-            candidate = self._by_title_year[key]
-        else:
-            candidates = (
-                self.db.query(Movie)
-                .filter(
-                    Movie.normalized_title == identity.normalized_title,
-                    Movie.release_year == identity.release_year,
-                )
                 .limit(2)
                 .all()
             )
-            if len(candidates) != 1:
+            if len(matches) > 1:
+                if not identity.letterboxd_id:
+                    raise ValueError("Ambiguous film slug; a numeric Letterboxd ID is required")
                 return None
-            candidate = candidates[0]
+            if matches:
+                movie = matches[0]
+                if not identity.letterboxd_id or not movie.letterboxd_id:
+                    if (identity.normalized_title != movie.normalized_title
+                            and identity.release_year and movie.release_year
+                            and abs(identity.release_year - movie.release_year) > 1):
+                        raise ValueError("Film slug conflicts with title and year; review required")
+                    return movie
+                # The numeric ID was not found. This slug belongs to a different work.
+                return None
+        if identity.letterboxd_id:
+            return None
+        return self.db.query(Movie).filter(Movie.canonical_key == identity.canonical_key).first()
+
+    def _find_compatible_title_year(self, identity: MovieIdentity) -> Optional[Movie]:
+        candidates = (
+            self.db.query(Movie)
+            .filter(
+                Movie.normalized_title == identity.normalized_title,
+                Movie.release_year == identity.release_year,
+            )
+            .limit(2)
+            .all()
+        )
+        if len(candidates) != 1:
+            return None
+        candidate = candidates[0]
 
         if (
             identity.letterboxd_id
@@ -154,7 +176,6 @@ class MovieResolver:
 
         movie.last_seen_profile_sync_id = self.profile_sync_id
         self.db.flush()
-        self._cache(movie, identity)
 
     def _promote_key(self, movie: Movie, identity: MovieIdentity) -> None:
         if movie.canonical_key != identity.canonical_key and (
@@ -170,8 +191,3 @@ class MovieResolver:
             )
             if conflict is None:
                 movie.canonical_key = identity.canonical_key
-
-    def _cache(self, movie: Movie, identity: MovieIdentity) -> None:
-        self._by_key[identity.canonical_key] = movie
-        self._by_key[movie.canonical_key] = movie
-        self._by_title_year[(movie.normalized_title, movie.release_year)] = movie

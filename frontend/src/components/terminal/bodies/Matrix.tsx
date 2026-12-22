@@ -1,6 +1,8 @@
 'use client';
 
 import React from 'react';
+import type { GroupSignalPair } from '../../../services/api';
+import { MIN_RATED_OVERLAP } from '../pairEvidence';
 
 // Skip midtones where neither cream nor dark labels meet 4.5:1 contrast.
 const heatSplit = 0.65;
@@ -17,116 +19,119 @@ export function heatBackground(value: number, max: number): string {
   return `color-mix(in srgb, var(--accent) ${share}%, var(--heat0))`;
 }
 
-export interface CoWatchMatrixProps {
+interface CoWatchMatrixProps {
   labels: string[];
-  /** Films both have seen. Drawn above the diagonal. */
-  overlaps: number[][];
-  /** Mean star distance on those same films. Drawn below the diagonal. */
-  gaps: (number | null)[][];
-  cellHeight?: string;
-  minWidth?: string;
+  pairs: GroupSignalPair[];
 }
 
-/**
- * One grid, two questions. People ask "how much do we overlap" and "do we
- * agree" about the same pair, so the design puts both in a single square
- * rather than two panels the reader has to hold in their head at once.
- */
-export function CoWatchMatrix({
-  labels,
-  overlaps,
-  gaps,
-  cellHeight = '26px',
-  minWidth = '540px',
-}: CoWatchMatrixProps) {
-  const maxOverlap = Math.max(1, ...overlaps.flat());
-  const maxGap = Math.max(0.01, ...gaps.flat().map((value) => value ?? 0));
-  const columns = `minmax(112px, 1fr) repeat(${labels.length},minmax(84px,1fr))`;
+function comparisonCells({ labels, pairs }: CoWatchMatrixProps) {
+  const size = labels.length;
+  const index = new Map(labels.map((label, i) => [label.toLowerCase(), i]));
+  const byCell = new Map<number, GroupSignalPair>();
+  let maxOverlap = 1;
+  let maxGap = 0.01;
+  for (const pair of pairs) {
+    const [i, j] = pair.profiles.map(name => index.get(name.toLowerCase()));
+    if (i === undefined || j === undefined) continue;
+    byCell.set(i * size + j, pair);
+    byCell.set(j * size + i, pair);
+    maxOverlap = Math.max(maxOverlap, pair.shared_titles);
+    if (pair.rating_overlap_count >= MIN_RATED_OVERLAP) {
+      maxGap = Math.max(maxGap, pair.average_rating_gap ?? 0);
+    }
+  }
 
-  const cells: Array<{ key: string; value: string; background: string; color: string; size: string }> =
-    [{ key: 'corner', value: '', background: 'transparent', color: 'var(--muted)', size: '11px' }];
+  return labels.map((row, i) => labels.map((column, j) => {
+    const id = i * size + j;
+    const pair = byCell.get(id);
+    const shared = pair?.shared_titles ?? 0;
+    const rated = pair?.rating_overlap_count ?? 0;
+    const gap = rated >= MIN_RATED_OVERLAP ? pair?.average_rating_gap : null;
+    const name = i === j ? row : row + ' × ' + column;
+    const films = shared.toLocaleString() + (shared === 1 ? ' shared film' : ' shared films');
+    const distance = gap != null ? gap.toFixed(2) + '★ average gap'
+      : rated < MIN_RATED_OVERLAP ? 'Gap needs ' + MIN_RATED_OVERLAP + ' shared ratings' : 'Gap unavailable';
+    const detail = i === j ? 'Same profile · choose another row or column'
+      : shared ? films + ' · ' + rated.toLocaleString() + ' rated by both · ' + distance : 'No shared films';
+    if (i === j) return { id, name, detail, value: '·', style: { background: 'var(--dim3)' } };
+    if (j > i) return {
+      id, name, detail, value: shared ? shared.toLocaleString() : '—',
+      style: { background: heatBackground(shared, maxOverlap), color: heatLabel(shared, maxOverlap) },
+    };
+    return {
+      id, name, detail, value: gap?.toFixed(2) ?? '—',
+      style: { color: gap == null ? 'var(--dim)' : gap <= 0.5 ? 'var(--ok)' : gap >= maxGap * .85 ? 'var(--bad)' : 'var(--ink3)' },
+    };
+  }));
+}
 
-  labels.forEach((label) => {
-    cells.push({
-      key: `head-${label}`,
-      value: label,
-      background: 'transparent',
-      color: 'var(--muted)',
-      size: '11px',
-    });
-  });
+export function CoWatchMatrix({ labels, pairs }: CoWatchMatrixProps) {
+  const cells = React.useMemo(() => comparisonCells({ labels, pairs }), [labels, pairs]);
+  const size = labels.length;
+  const [cursor, setCursor] = React.useState(size > 1 ? 1 : 0);
+  const [focused, setFocused] = React.useState(false);
+  const [hover, setHover] = React.useState<number | null>(null);
+  const active = hover ?? (focused ? cursor : -1);
+  const row = Math.floor(active / size);
+  const col = active % size;
+  const cell = cells[row]?.[col];
+  const hint = React.useId();
 
-  labels.forEach((rowLabel, i) => {
-    cells.push({
-      key: `row-${rowLabel}`,
-      value: rowLabel,
-      background: 'transparent',
-      color: 'var(--muted)',
-      size: '11px',
-    });
-    labels.forEach((_, j) => {
-      if (i === j) {
-        cells.push({
-          key: `${i}-${j}`,
-          value: '·',
-          background: 'var(--dim3)',
-          color: 'var(--dim2)',
-          size: '10px',
-        });
-        return;
-      }
-      if (j > i) {
-        const value = overlaps[i]?.[j] ?? 0;
-        cells.push({
-          key: `${i}-${j}`,
-          value: value ? value.toLocaleString() : '—',
-          background: heatBackground(value, maxOverlap),
-          color: heatLabel(value, maxOverlap),
-          size: '12px',
-        });
-      } else {
-        const value = gaps[i]?.[j];
-        cells.push({
-          key: `${i}-${j}`,
-          value: value === null || value === undefined ? '—' : value.toFixed(2),
-          background: 'transparent',
-          // A wide star gap is the bad end of this scale, so it is graded
-          // against the widest gap present rather than shown as neutral.
-          color:
-            value === null || value === undefined
-              ? 'var(--dim)'
-              : value <= 0.5
-                ? 'var(--ok)'
-                : value >= maxGap * 0.85
-                  ? 'var(--bad)'
-                  : 'var(--ink3)',
-          size: '12px',
-        });
-      }
-    });
-  });
+  function move(event: React.KeyboardEvent<HTMLTableElement>) {
+    const i = Math.floor(cursor / size);
+    const j = cursor % size;
+    const key = event.key;
+    let next = cursor;
+    switch (key) {
+      case 'ArrowLeft': if (j > 0) next--; break;
+      case 'ArrowRight': if (j + 1 < size) next++; break;
+      case 'ArrowUp': if (i > 0) next -= size; break;
+      case 'ArrowDown': if (i + 1 < size) next += size; break;
+      case 'Home': next = event.ctrlKey ? 0 : i * size; break;
+      case 'End': next = (event.ctrlKey ? size : i + 1) * size - 1; break;
+      case 'Escape': setHover(null); setFocused(false); return;
+      default: return;
+    }
+    event.preventDefault();
+    setHover(null);
+    setFocused(true);
+    event.currentTarget.tBodies[0].rows[Math.floor(next / size)].cells[next % size + 1].focus();
+  }
 
   return (
-    <div className="spy-matrix overflow-x-auto" role="region" aria-label="Profile comparisons" tabIndex={0}>
-      <div style={{ minWidth }} className="px-[10px] py-[9px]">
-        <div className="grid gap-[2px]" style={{ gridTemplateColumns: columns }}>
-          {cells.map((item, index) => (
-            <span
-              key={item.key}
-              className="terminal-num grid place-items-center"
-              data-head={index <= labels.length || undefined}
-              data-row={index % (labels.length + 1) === 0 || undefined}
-              style={{
-                minHeight: cellHeight,
-                background: item.background,
-                color: item.color,
-                fontSize: item.size,
-              }}
-            >
-              {item.value}
-            </span>
-          ))}
-        </div>
+    <div role="region" aria-label="Profile comparisons">
+      <div className="spy-pair-readout">
+        {cell ? <><strong>{cell.name}</strong><span>{cell.detail}</span></>
+          : <>Hover, tap or use the arrow keys to compare two profiles.</>}
+      </div>
+      <p className="sr-only" id={hint}>Shared films above the diagonal, average star gap below. Use arrow keys to compare profiles.</p>
+      <div className="spy-matrix overflow-x-auto" tabIndex={-1}>
+        <table role="grid" aria-label="Shared films and rating gaps" aria-describedby={hint}
+          style={{ minWidth: `calc(var(--names) + ${size * 94}px)` }}
+          onKeyDown={move} onBlur={() => setFocused(false)}
+          onPointerLeave={() => setHover(null)}>
+          <thead onPointerEnter={() => setHover(null)}>
+            <tr>
+              <th scope="col">Profiles</th>
+              {labels.map((label, j) => <th key={label} scope="col" data-active={j === col || undefined}>{label}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {cells.map((line, i) => <tr key={labels[i]}>
+              <th scope="row" data-active={i === row || undefined} onPointerEnter={() => setHover(null)}>{labels[i]}</th>
+              {line.map(({ id, name, detail, value, style }, j) =>
+                <td key={id} role="gridcell" className="terminal-num" tabIndex={cursor === id ? 0 : -1}
+                  style={style} aria-label={name + ': ' + detail}
+                  data-axis={i === row ? 'row' : j === col ? 'column' : undefined}
+                  data-active={id === active || undefined}
+                  onPointerEnter={event => { if (event.pointerType !== 'touch') setHover(id); }}
+                  onFocus={() => { setCursor(id); setFocused(true); setHover(null); }}
+                  onClick={event => { event.currentTarget.focus(); setFocused(true); }}>
+                  {value}
+                </td>)}
+            </tr>)}
+          </tbody>
+        </table>
       </div>
     </div>
   );

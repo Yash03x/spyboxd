@@ -573,6 +573,9 @@ class Movie(Base):
     letterboxd_url = Column(String(500), nullable=True)
     poster_url = Column(String(500), nullable=True)
     tmdb_id = Column(BigInteger, nullable=True)
+    # Separate namespaces: /tv/42 and /movie/42 are unrelated titles.
+    tmdb_tv_id = Column(BigInteger, nullable=True)
+    tmdb_episode_id = Column(BigInteger, nullable=True)
     imdb_id = Column(String(32), nullable=True)
     # Letterboxd's own crowd rating for the film, from its rating-histogram
     # include. Film-level and shared by every profile, so one fetch serves the
@@ -620,6 +623,13 @@ class Movie(Base):
 
     __table_args__ = (
         UniqueConstraint("canonical_key", name="unique_movie_canonical_key"),
+        CheckConstraint("(tmdb_tv_id IS NULL OR (tmdb_tv_id > 0 AND tmdb_id IS NULL)) "
+                        "AND (tmdb_episode_id IS NULL OR (tmdb_episode_id > 0 AND tmdb_id IS NULL AND tmdb_tv_id IS NULL))",
+                        name="ck_movies_tmdb_namespace"),
+        Index("uq_movies_tmdb_episode_id", "tmdb_episode_id", unique=True,
+              postgresql_where=sql_text("tmdb_episode_id IS NOT NULL")),
+        Index("uq_movies_tmdb_tv_id", "tmdb_tv_id", unique=True,
+              postgresql_where=sql_text("tmdb_tv_id IS NOT NULL")),
         Index(
             "uq_movies_letterboxd_id",
             "letterboxd_id",
@@ -1252,6 +1262,8 @@ class MovieEnrichment(Base):
     # is distinct from a film whose credits are genuinely empty.
     credits_summary = Column(_json_type(), nullable=True)
     production_countries = Column(_json_type(), nullable=False, server_default=sql_text("'[]'"))
+    # TMDB's explicit origin_country codes. Multiple codes have no priority.
+    origin_countries = Column(_json_type(), nullable=True)
     # Three values the panels read out of `raw_payload`, promoted to columns of
     # their own. Extracting them by JSON path still made Postgres detoast the
     # whole payload -- 39MB behind one profile's library -- which was 65% of

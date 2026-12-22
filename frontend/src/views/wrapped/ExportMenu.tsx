@@ -4,7 +4,7 @@ import { openDialog } from '../../lib/openDialog';
 import { toCsv } from '../../lib/csv';
 import type { WrappedReport } from '../../services/wrappedApi';
 import type { ShareChapter } from './chapterStory';
-import { count, date, headings, stats } from './summary';
+import { count, credits, date, dimensions, headings, periods, stats, traitName } from './summary';
 import styles from './Wrapped.module.css';
 
 // A reproducible, offline share card. Never capture the surrounding screen,
@@ -37,8 +37,8 @@ async function card({ group, current: y, previous: before }: WrappedReport, chap
   text(chapter?.measure.toUpperCase() ?? (group.length ? 'GROUP WATCHES · ' + group.length + ' PROFILES' : 'DIARY WATCHES'), 104, 265, 36, 840, ink, true);
   text(chapter?.value ?? count(y.watches) + '.', 82, 559, 350, 885, primary);
   text(chapter?.context ?? (before.watches
-    ? count(before.watches) + ' by ' + date(before.through) + ', ' + before.year
-    : 'No entries recorded for the prior period'), 108, 645, 46, 855);
+    ? count(before.watches) + ' in all of ' + before.year
+    : 'No entries recorded last year'), 108, 645, 46, 855);
   ctx.strokeStyle = gold;
   ctx.lineWidth = 3;
   ctx.setLineDash([12, 12]);
@@ -69,6 +69,41 @@ async function card({ group, current: y, previous: before }: WrappedReport, chap
   });
 }
 
+function catalogueCsv(data: WrappedReport) {
+  const keys = [...dimensions, ...credits];
+  const metrics = new Map<string, { label: string; byWatch?: boolean }>();
+  for (const { label, target } of stats(data)) {
+    if (target?.contribution && !metrics.has(target.contribution)) {
+      metrics.set(target.contribution, { label, byWatch: target.byWatch });
+    }
+  }
+  const years = periods(data);
+  const films = years.map(y => new Map(y.evidence.map(f => [f.movie_id, f.rating])));
+  return toCsv(['Profile', 'Diary year', 'Film', 'Release year', 'Letterboxd film ID', 'TMDB',
+    'Watches', 'First watch', 'Last watch', 'Rating', 'Minutes', ...keys.map(traitName), 'Origin source', 'Genre source', 'Language source', 'Runtime source', 'No spoken language', 'Theme evidence',
+    'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years', 'Runtime basis', 'Catalogue status'],
+  years.flatMap((y, index) => y.evidence.map(f => [
+    data.group.length ? data.group.join(' / ') : data.subject, y.year, f.title, f.year, f.letterboxd_id,
+    f.tmdb_url, f.watches, f.first, f.last, f.rating, f.minutes,
+    ...keys.map(k => f.traits[k]?.join(' | ') ?? ''),
+    f.origin_source || (f.traits.origins?.length || f.traits.shared_origins?.length ? f.tmdb_url : ''),
+    f.genre_source || (f.traits.genres?.length ? f.tmdb_url : ''),
+    f.language_source || (f.traits.languages?.length ? f.tmdb_url : ''),
+    f.runtime_source || (f.minutes ? f.tmdb_url : ''),
+    f.no_spoken_language ? 'Yes' : f.traits.languages?.length ? 'No' : '',
+    Object.entries(f.theme_sources).map(([label, s]) => [label, s.kind, s.source, s.url].filter(Boolean).join(': ')).join(' | '),
+    ...[true, false].map(watch => Object.entries(f.contributions ?? {}).flatMap(([key, n]) => {
+      const row = metrics.get(key);
+      return row && !!row.byWatch === watch ? [row.label + (watch ? ': ' + n : '')] : [];
+    }).join(' | ')),
+    films[1 - index].has(f.movie_id) ? 'Yes' : 'No',
+    f.rating != null && films[1 - index].get(f.movie_id) != null ? 'Yes' : 'No',
+    f.runtime_basis ?? '',
+    data.catalogue?.checkpoint?.changes?.[f.movie_id]?.join(' | ') ??
+      (data.catalogue?.checkpoint?.changes ? 'unchanged' : 'not checked'),
+  ])));
+}
+
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -82,16 +117,18 @@ export function ExportMenu({ data, chapter }: { data: WrappedReport; chapter?: S
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [failed, setFailed] = useState(false);
-  async function save(format: 'png' | 'csv' | 'json', story?: ShareChapter) {
+  async function save(format: 'png' | 'csv' | 'films' | 'json', story?: ShareChapter) {
     setFailed(false);
     try {
       const file = format === 'png' ? await card(data, story)
+        : format === 'films' ? new Blob([catalogueCsv(data)], { type: 'text/csv;charset=utf-8' })
         : format === 'csv' ? new Blob([toCsv(
-          ['Profile', ...headings(data)], stats(data).map(row => [data.group.length ? data.group.join(' / ') : data.subject, ...row]),
+          ['Profile', ...headings(data)], stats(data).map(({ label, cells }) =>
+            [data.group.length ? data.group.join(' / ') : data.subject, label, ...cells]),
         )], { type: 'text/csv;charset=utf-8' })
         : new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       if (!dialog.current?.open) return;
-      download(file, 'spyboxd-wrapped-' + data.current.year + (story ? '-' + story.id : '') + '.' + format);
+      download(file, 'spyboxd-wrapped-' + data.current.year + (story ? '-' + story.id : '') + (format === 'films' ? '-films.csv' : '.' + format));
       dialog.current.close();
     } catch {
       setFailed(true);
@@ -107,12 +144,15 @@ export function ExportMenu({ data, chapter }: { data: WrappedReport; chapter?: S
         <h2 id={titleId}>Export {data.current.year} Wrapped</h2>
         <button type="button" aria-label="Close exports" onClick={() => dialog.current?.close()}><X size={20} aria-hidden /></button>
       </header>
+      {['changed', 'unavailable'].includes(data.catalogue?.checkpoint?.status ?? '') &&
+        <p role="alert">This report has unverified catalogue changes. Review the film credits before sharing.</p>}
       <p>Share a portrait recap without profile names or film titles.</p>
       <button type="button" disabled={!data.current.watches} onClick={() => save('png')}>Download share card (PNG)</button>
       {chapter && <button type="button" onClick={() => save('png', chapter)}>Download this chapter (PNG)</button>}
       <p>Private files for {data.group.length ? 'the selected group' : '@' + data.subject}. These can include other profiles’ names, ratings and film titles.</p>
       <button type="button" onClick={() => { dialog.current?.close(); window.print(); }}>Print / save all chapters as PDF</button>
       <button type="button" onClick={() => save('csv')}>Both years’ stats (CSV)</button>
+      <button type="button" onClick={() => save('films')}>Contributing films and tags (CSV)</button>
       <button type="button" onClick={() => save('json')}>Full report with evidence (JSON)</button>
       {failed && <p role="alert">Couldn’t create this file. Try another export format.</p>}
     </dialog>

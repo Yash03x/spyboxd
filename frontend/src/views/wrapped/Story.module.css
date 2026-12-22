@@ -1,19 +1,10 @@
 .entry {
-  position: relative; isolation: isolate; overflow: hidden; width: 100%; margin-top: 20px;
-  min-height: clamp(150px, 17vw, 260px); padding: 22px 2.5%; line-height: 1.1; text-align: left;
-  border-radius: 6px; color: var(--ember-text);
+  display: inline-flex; gap: .55em; align-items: center; justify-content: center;
+  min-height: 44px; padding: 9px 1.05em; border-radius: 7px;
+  background: var(--accent); color: var(--onaccent); font-weight: 700;
 }
-.entry :global(.cinema-backdrop), .frame > :global(.cinema-backdrop) { inset: 0; }
-.entry :global(.cinema-backdrop)::after {
-  background: linear-gradient(90deg, #130906e0, #13090680 35%, transparent 90%);
-}
-.entry > span { display: block; font: italic 500 clamp(40px, 6cqw, 88px)/1.15 var(--font-display), Georgia, serif; }
-.entry strong {
-  display: inline-flex; gap: .55em; align-items: center; margin-top: 14px;
-  font-size: clamp(15px, 2cqw, 21px); color: var(--ember-gold);
-}
-.entry strong svg { width: 1em; }
-.entry:hover strong { text-decoration: underline; }
+.entry:hover { background: var(--accent2); }
+.frame > :global(.cinema-backdrop) { inset: 0; }
 :global(html):has(.projector[open]) { overflow: hidden; }
 .projector {
   color: var(--ember-text); background: var(--ember-bg); width: 100%; max-width: 100%;
@@ -26,7 +17,7 @@
 }
 .frame > :global(.cinema-backdrop)::after {
   background: linear-gradient(0deg, #140e0b 2%, #140e0b69 34%, transparent 67%, #140e0b75),
-    linear-gradient(90deg, #110906ed 0%, #1109069e 30%, transparent 70%);
+    linear-gradient(90deg, #110906ed 0%, #110906c9 33%, #11090645 74%);
 }
 .frame > :global(.cinema-backdrop) img { object-position: 79% center; }
 .top, .top nav, .bottom, .actions, .actions > button, .bottom button {
@@ -43,7 +34,7 @@
 .page { flex: 1; display: flex; touch-action: pan-y pinch-zoom; align-items: center; padding-top: 4vh; }
 .stat { width: 42%; min-width: 0; padding-block: 36px; }
 .stat h2 {
-  width: 128%; font: italic 500 min(8vw, 14vh)/1.09 var(--font-display), Georgia, serif;
+  width: 100%; font: italic 500 min(8vw, 14vh)/1.09 var(--font-display), Georgia, serif;
   letter-spacing: -.06em; margin-bottom: .28em;
 }
 .stat > strong {
@@ -52,18 +43,15 @@
 }
 
 .stat h3 { font-weight: 700; font-size: min(4.5vw, 8vh); letter-spacing: -.046em; line-height: 1.02; }
-.stat > p { font-size: min(2.1vw, 4vh); line-height: 1.25; margin-top: .5em; }
+.stat > p { font-size: min(2.1vw, 4vh); text-wrap: pretty; line-height: 1.25; margin-top: .5em; }
 .sample { margin-top: 6vh; font-size: min(1.7vw, 3.2vh); }
 .sample span { color: var(--ember-gold); }
 .sample small { font-size: .79em; }
 .films, .metrics { width: 58%; align-self: flex-end; text-align: center; padding-bottom: 3vh; }
-.films > div { display: flex; justify-content: center; padding: 1%; }
-.films > div > * { width: min(20%, 19vh); transform: rotate(-2deg); }
-.films > div > :nth-child(even) { transform: rotate(3deg); }
-.films p { font-size: clamp(20px, 2.2vw, 50px); font-weight: 700; letter-spacing: -.03em; margin-top: 8px; }
+.films { --accent2: var(--ember-gold); --ink: var(--ember-text); --panel: var(--ember-surface); --track: #39291f; text-align: left; padding: 2vw; align-self: center; text-shadow: 0 1px 5px #140e0b; }
 .metrics {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px 12px;
-  padding: 4vh 1vw; margin-bottom: 4vh; background: #140e0bdb; border-radius: 6px;
+  padding: 4vh 1vw; margin-bottom: 4vh; background: linear-gradient(90deg, transparent, #140e0bcf 16%, #140e0bcf); border-block: 1px solid #fbf1e86e;
 }
 .metrics > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
 .metrics dd { color: var(--ember-gold); font-size: 2em; font-weight: 700; }
@@ -75,7 +63,7 @@
   .frame { padding-inline: var(--gutter); }
   .frame > :global(.cinema-backdrop) img { object-position: 89% center; }
   .frame > :global(.cinema-backdrop)::after {
-    background: linear-gradient(0deg,#140e0b 5%, #140e0b90 65%, #140e0b20 82%, #140e0b95);
+    background: linear-gradient(0deg,#140e0b 5%, #140e0bbd 54%, #140e0b66 82%, #140e0bb0);
   }
   .top { flex-wrap: wrap; gap: 0; }
   .top nav { flex-basis: 100%; order: 2; justify-content: space-between; }

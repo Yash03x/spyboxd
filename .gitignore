@@ -27,6 +27,7 @@ data/scraped/
 data/exports/
 data/backups/
 /data/local-sync-cache/
+/data/catalogue/
 /sync-profiles.json
 
 # Frontend

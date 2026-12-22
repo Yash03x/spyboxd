@@ -5,6 +5,7 @@ type Extremes = Film & { minutes: number | null };
 export type Trait = {
   known_films: number;
   distinct: number;
+  singletons?: number; recurring?: number; eligible?: number; top_ties?: number; highest_ties?: number;
   highest: Leader[];
   examples?: Record<string, string[]>;
   top: Array<{ label: string; films: number }>;
@@ -28,11 +29,25 @@ type Extreme = { film: string; value: number };
 type Gap = { film: string; rating: number; crowd: number; gap: number };
 type Ranking = { film: string; rating: number }[];
 type Shifts = { new: string[]; gone: string[]; new_count: number; gone_count: number };
-type Dimension = 'genres' | 'directors' | 'countries' | 'languages' | 'decades' | 'themes' | 'microgenres';
+export type CountryKey = 'origins' | 'shared_origins' | 'coproductions' | 'countries';
+type Dimension = 'genres' | 'directors' | CountryKey | 'languages' | 'decades' | 'themes' | 'microgenres';
 type Credit = 'actors' | 'actor_director' | 'cinematographers' | 'composers' | 'writers' | 'studios' | 'franchises'
   | 'producers' | 'editors' | 'designers' | 'costumes' | 'sound' | 'animation';
 
+export type TraitKey = Dimension | Credit;
+export type FilmEvidence = Film & {
+  movie_id: number; letterboxd_id: string | null; tmdb_url: string | null;
+  poster_url: string | null; minutes: number | null;
+  watches: number; rating: number | null; first: string; last: string;
+  contributions: Record<string, number>;
+  traits: Partial<Record<TraitKey, string[]>>;
+  runtime_basis?: string | null; runtime_source?: string | null; language_source?: string | null; no_spoken_language?: boolean;
+  origin_source?: string | null; genre_source?: string | null;
+  theme_sources: Record<string, { kind: 'alias' | 'subtype' | 'reviewed'; source: string; url?: string }>;
+};
+
 export interface WrappedYear {
+  evidence: FilmEvidence[];
   year: number;
   through: string;
   watches: number;
@@ -49,6 +64,8 @@ export interface WrappedYear {
   timed_watches: number;
   median_minutes: number | null;
   release_year_known: number;
+  no_spoken_language: number;
+  unknown_language: number;
   new_releases: number;
   active_days: number;
   multi_watch_days: number;
@@ -66,9 +83,9 @@ export interface WrappedYear {
   longest: Extremes | null;
   shortest: Extremes | null;
   top_rated: Array<Film & { rating: number; movie_id?: number; poster_url?: string | null; backdrop_url?: string | null }>;
-  taste: Record<Dimension | Credit, Trait> & {
-    countries: Trait & { locations: { label: string; code: string | null; films: number }[] };
-  };
+  taste: Record<TraitKey, Trait> & Record<CountryKey, Trait & {
+    locations: { label: string; code: string | null; films: number }[];
+  }>;
   activity: {
     added: number | null; watched: number | null; lists: number | null; comments: number | null;
     published: number | null; review: { film: string; likes: number } | null;
@@ -110,6 +127,11 @@ export interface WrappedYear {
 }
 
 export interface WrappedReport {
+  catalogue?: {
+    rules: string; reviews: 'pinned' | 'provider_only' | 'unverified';
+    checkpoint?: { status: 'not_configured' | 'unavailable' | 'changed' | 'unchanged';
+      checked?: number; changes?: Record<string, string[]> };
+  };
   subject: string;
   unseen: Array<Film & { rating: number; ratings: number | null }>;
   group: string[];
@@ -126,7 +148,7 @@ export interface WrappedReport {
   };
   current: WrappedYear;
   previous: WrappedYear;
-  previous_full: WrappedYear | null;
+  previous_full: null;
 }
 
 export async function getWrapped(subject: string | null, year: number, profiles: string[], signal: AbortSignal) {

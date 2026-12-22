@@ -79,15 +79,34 @@ def test_calendar_cutoffs_and_event_grain(diary):
         {"label": "France", "code": "FR", "films": 1},
         {"label": "Unknown region", "code": None, "films": 1},
     ]
-    assert result["previous"]["watches"] == 1 and result["previous_full"]["watches"] == 2
-    assert result["previous"]["through"] == date(2025, 3, 14)
+    assert result["previous"]["watches"] == 2 and result["previous_full"] is None
+    assert result["previous"]["through"] == date(2025, 12, 31)
     assert result["encore"] == {
-        "returning_films": 1, "rated_both_years": 1,
+        "returning_films": 2, "rated_both_years": 1,
         "change_of_heart": {"title": "Title 1", "year": 2026, "before": 3, "after": 5},
     }
     complete = build_wrapped(service, "alpha", 2025, today=date(2026, 1, 1))
-    assert complete["current"] == result["previous_full"]
+    assert complete["current"] == result["previous"]
     assert complete["previous_full"] is None
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_prior_december_counts_in_comparisons_and_peers(diary, group):
+    service, add = diary
+    for i in range(1, 6):
+        add(1, i, i, "2025-12-31")
+        add(2, i, i, "2025-12-31")
+    add(1, 1, 4)
+    add(1, 2, 1, "2026-01-02")
+    data = build_wrapped(service, None if group else "alpha", 2026, today=date(2026, 1, 1),
+                         profiles=["alpha", "bravo"], group=group)
+    assert data["current"]["watches"] == 1
+    assert data["previous"]["months"] == [0] * 11 + [10 if group else 5]
+    previous = data["previous"]
+    match = previous["social"]["board"][0] if group else previous["twin"]
+    assert match["rated"] == 5
+    assert data["encore"]["rated_both_years"] == 1
+    assert data["evolution"]["rating"] == 1
 
 
 def test_twin_is_positive_sample_adjusted_and_scoped(diary):
@@ -136,7 +155,7 @@ def test_empty_leap_day_scope_and_year(diary):
     service, add = diary
     add(4, 1, 5)
     result = build_wrapped(service, "alpha", 2024, today=date(2024, 2, 29))
-    assert result["previous"]["through"] == date(2023, 2, 28)
+    assert result["previous"]["through"] == date(2023, 12, 31)
     now = result["current"]
     assert now["average_rating"] is now["runtime_minutes"] is now["overlap"] is None
     assert now["watches"] == now["streak"]["days"] == 0
@@ -366,3 +385,189 @@ def test_event_artwork_only_decorates_supplied_films_in_one_query(diary):
     assert signals["same_day_events"][0] == signals["gap_events"][0]
     assert signals["gap_events"][0]["poster_url"] == "https://image.tmdb.org/t/p/w500/poster.jpg"
     assert signals["gap_events"][1] == {"title": "No match"}
+
+
+def test_country_traits_are_not_production_order_or_release_location():
+    from services.countries import country_traits
+
+    produced = [{"iso_3166_1": "FI", "name": "Finland"}, {"iso_3166_1": "US", "name": "USA"}]
+    single, codes = country_traits(["us", "US"], produced)
+    assert single["origins"] == ["United States"] and codes["United States"] == "US"
+    assert single["coproductions"] == ["Finland"] and single["shared_origins"] == []
+    assert country_traits(["US", "FI"], produced) == country_traits(["FI", "US"], produced[::-1])
+    shared = country_traits(["FI", "US"], produced)[0]
+    assert shared["shared_origins"] == ["Finland", "United States"]
+    assert shared["coproductions"] == shared["origins"] == []
+    # A sole country credited for production may be different from origin.
+    separate, _ = country_traits(["GB"], produced)
+    assert separate["origins"] == ["United Kingdom"]
+    assert separate["coproductions"] == [] and separate["countries"] == ["Finland", "United States"]
+    for missing in (None, [], ["ZZ"], ["US", None], ["US", "invalid"], "US"):
+        labels, _ = country_traits(missing, produced)
+        assert not labels["origins"] and not labels["shared_origins"] and not labels["coproductions"]
+        assert labels["countries"] == ["Finland", "United States"]
+
+
+@pytest.mark.parametrize("group", [True, False])
+def test_distinct_scoped_contributors_for_tag_and_country_comparisons(diary, group, monkeypatch):
+    from services import content_traits
+
+    service, add = diary
+    monkeypatch.setitem(content_traits.FILM_REVIEWS, ("movie", 4567, "55"), content_traits.FilmReview(
+        sources=((("ghost",), "Review", "https://example.org"),),
+    ))
+    db = service.db
+    db.get(Movie, 1).tmdb_id = 4567
+    db.get(Movie, 1).letterboxd_id = "55"
+    db.get(Movie, 2).tmdb_tv_id = 4567
+    for i, origin in [(1, ["IN"]), (2, ["IN", "GB"]), (3, ["FI"]), (4, ["GB"])]:
+        db.add(MovieEnrichment(movie_id=i, genres=["Horror"], keywords=["ghost writer"],
+            raw_payload={"details": {"origin_country": origin}},
+            production_countries=[{"iso_3166_1": "AT"}, {"iso_3166_1": "IN"}]))
+    add(1, 1, 1)
+    add(1, 1, 5, "2026-03-10", is_rewatch=True)
+    add(1, 2, 2)
+    add(2, 1, 3)
+    add(2, 3, 5)
+    add(3, 4, 4)
+    add(4, 4, 1)
+    add(1, 2, 1, "2025-12-31")
+    report = build_wrapped(service, None if group else "alpha", 2026, profiles=["alpha", "bravo"],
+                           today=date(2026, 3, 14), group=group)
+    now = report["current"]
+    evidence = {f["movie_id"]: f for f in now["evidence"]}
+    assert set(evidence) == ({1, 2, 3} if group else {1, 2})
+    assert len(evidence) == now["films"]
+    assert sum(f["watches"] for f in evidence.values()) == now["watches"]
+    assert evidence[1]["rating"] == (4 if group else 5)
+    counts = evidence[1]["contributions"]
+    assert counts["rated"] == (3 if group else 2)
+    assert counts["rewatches"] == counts["repeat_plays"] == counts["month:3"] == 1
+    assert counts["star:2"] == counts["star:10"] == 1
+    assert counts["shared"] == counts["same_day"] == counts["divisive"] == 1
+    assert "solo" not in counts
+    assert report["encore"]["rated_both_years"] == report["encore"]["returning_films"] == 1
+    for f in (evidence[2], report["previous"]["evidence"][0]):
+        assert f["contributions"]["solo"] == 1
+    for field in ("rated", "rewatches", "repeat_plays", "liked", "reviewed", "timed_watches", "busiest_count"):
+        assert sum(f["contributions"].get(field, 0) for f in evidence.values()) == now[field]
+    for field in ("solo", "shared", "popular", "same_day", "contenders", "loved", "divisive"):
+        assert sum(f["contributions"].get(field, 0) for f in evidence.values()) == now["social"][field]
+    assert evidence[1]["theme_sources"]["ghost"]["kind"] == "reviewed"
+    assert evidence[1]["traits"]["origins"] == ["India"]
+    assert evidence[1]["traits"]["coproductions"] == ["Austria"]
+    assert evidence[2]["traits"]["origins"] == []
+    assert evidence[2]["traits"]["themes"] == ["ghost writer"]
+    assert evidence[2]["traits"]["shared_origins"] == ["India", "United Kingdom"]
+    assert report["previous"]["evidence"][0]["last"] == date(2025, 12, 31)
+    assert report["evolution"]["traits"]["themes"]["new"] == ["ghost"]
+    for field, counts in now["taste"].items():
+        for row in counts.get("locations", []) + counts["top"]:
+            assert sum(row["label"] in f["traits"].get(field, []) for f in evidence.values()) == row["films"]
+
+
+def test_language_evidence_distinguishes_silence_from_missing(diary, monkeypatch):
+    from services import content_traits as traits
+
+    service, add = diary
+    for i, code in enumerate(("de", "xx"), start=1):
+        m = service.db.get(Movie, i)
+        m.tmdb_id, m.letterboxd_id = i + 10, str(i + 100)
+        link = f"https://example.org/film/{i}"
+        review = traits.FilmReview(language=traits.LanguageReview("en", code, link), runtime=(123, link))
+        monkeypatch.setitem(traits.FILM_REVIEWS, ("movie", m.tmdb_id, m.letterboxd_id), review)
+        service.db.add(MovieEnrichment(movie_id=i, original_language="en"))
+        add(1, i)
+    add(1, 3)
+    y = build_wrapped(service, "alpha", 2026, today=date(2026, 3, 14))["current"]
+    assert y["taste"]["languages"]["top"] == [{"label": "DE", "films": 1}]
+    assert y["no_spoken_language"] == y["unknown_language"] == 1
+    assert y["evidence"][0]["language_source"] == "https://example.org/film/1"
+    assert y["evidence"][0]["runtime_source"] == "https://example.org/film/1"
+    assert y["runtime_minutes"] == 246 and y["timed_watches"] == 2
+    assert y["evidence"][1]["no_spoken_language"] is True
+    assert y["evidence"][2]["contributions"]["unknown_language"] == 1
+
+
+def test_tag_ties_include_labels_beyond_preview_and_one_offs(diary):
+    service, add = diary
+    common = [f"theme {i}" for i in range(25)]
+    for i in range(1, 4):
+        service.db.add(MovieEnrichment(movie_id=i, genres=["Drama"], keywords=[*common, f"label {i}"]))
+        add(1, i, 3.5)
+    tags = run(service)["current"]["taste"]["microgenres"]
+    assert tags["singletons"] == 3 and tags["recurring"] == 25
+    assert tags["top_ties"] == tags["highest_ties"] == tags["eligible"] == 25
+    assert len(tags["highest"]) == 20
+    assert tags["distinct"] == tags["singletons"] + tags["recurring"]
+
+
+def test_runtime_basis_follows_identity_not_just_number(diary):
+    service, add = diary
+    for i in (1, 2, 3):
+        film = service.db.get(Movie, i)
+        film.tmdb_tv_id, film.letterboxd_id = i, str(i)
+        proof = {"film_link": {"letterboxd_id": "1", "media_type": "tv", "tmdb_id": 1, "runtime_minutes": 60},
+                 "season_runtime": {"season_id": 23, "episode_minutes": [30, 30], "total": 60}}
+        if i == 3:
+            proof["season_runtime"]["episode_minutes"] = [20]
+        service.db.add(MovieEnrichment(movie_id=i, runtime_minutes=60, raw_payload={"_spyboxd": proof}))
+        add(1, i)
+    films = run(service)["current"]["evidence"]
+    assert films[0]["runtime_source"] == "https://letterboxd.com/film/film:1/"
+    assert films[1]["runtime_source"] == "https://www.themoviedb.org/tv/2/season/1"
+    assert films[2]["runtime_source"] is None and films[2]["runtime_basis"] == "Stored runtime"
+
+
+def test_invalid_catalogue_stops_wrapped_after_scope_check(diary, monkeypatch):
+    service, _ = diary
+    monkeypatch.setattr("services.wrapped.REVIEW_STATUS", "invalid")
+    with pytest.raises(InsightRequestError) as err:
+        run(service)
+    assert err.value.status_code == 503
+    with pytest.raises(InsightRequestError) as err:
+        run(service, profiles=["bravo"])
+    assert err.value.status_code == 403
+
+
+def test_catalogue_checkpoint_compares_only_subject_titles_and_hides_fingerprints(diary, tmp_path, monkeypatch):
+    from services import catalogue_checkpoint as checks
+    from services.wrapped import _films
+    from scripts.check_wrapped_catalogue import save_new
+    from hashlib import sha256
+    import json
+
+    service, add = diary
+    monkeypatch.setattr(checks, "DIRECTORY", tmp_path.resolve())
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "pinned")
+    add(1, 1, 3.5)
+    add(1, 1, 4.5, "2025-12-31")
+    add(2, 2, 4)
+    assert run(service)["catalogue"]["checkpoint"]["status"] == "not_configured"
+    files = _films(service.db, [1, 2])
+    path = checks.checkpoint_path(tmp_path, 2026, "first")
+    payload = {"version": checks.VERSION, "year": 2026, "rules": checks.THEME_RULES,
+               "films": {str(i): checks.film_record(f) for i, f in files.items()}}
+    save_new(path, payload)
+    pointer = tmp_path / "wrapped-2026.active"
+    save_new(pointer, {"edition": "first", "digest": sha256(path.read_bytes()).hexdigest()})
+    service.db.add(MovieEnrichment(movie_id=2, keywords=["rain"]))
+    service.db.flush()
+    result = run(service)
+    assert result["catalogue"]["checkpoint"] == {"status": "unchanged", "checked": 1, "changes": {}}
+    assert "_identity" not in repr(result) and "digest" not in repr(result)
+    group = run(service, group=True, profiles=["alpha", "bravo"])
+    assert group["catalogue"]["checkpoint"]["changes"] == {"2": ["themes"]}
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "unverified")
+    assert run(service)["catalogue"]["checkpoint"]["status"] == "unavailable"
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "pinned")
+    add(1, 3, 5)
+    assert run(service)["catalogue"]["checkpoint"]["changes"] == {"3": ["new"]}
+    path.unlink()
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    save_new(path, {"films": {}})
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    pointer.unlink()
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    pointer.write_text(json.dumps({"edition": "../unsafe", "digest": "0" * 64}))
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}

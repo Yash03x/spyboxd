@@ -1,16 +1,18 @@
 import Link from 'next/link';
 import type { Pair, Trait, WrappedReport, WrappedYear } from '../../services/wrappedApi';
-import { date, dimensions, pairName, signed, title } from './summary';
+import { Inspect } from './Evidence';
+import { count, date, dimensions, pairName, signed, title, traitName } from './summary';
 import styles from './Wrapped.module.css';
 
 type Props = { data: WrappedReport; print?: boolean };
 
-function TagList({ trait, rated = false }: { trait: Trait; rated?: boolean }) {
+function TagList({ trait, field, rated = false }: { trait: Trait; field: 'themes' | 'microgenres'; rated?: boolean }) {
   const values = rated ? trait.highest : trait.top;
   if (!values.length) return <p className={styles.note}>{rated ? 'No tag has three rated films yet.' : 'No tags recorded.'}</p>;
   return <ol className={styles.list}>{values.map(item =>
     <li key={item.label}>
-      <span>{item.label}<small>{trait.examples?.[item.label]?.join(' · ')}</small></span>
+      <span><Inspect field={field} label={item.label} rated={rated}>{item.label}</Inspect>
+        {!rated && <small>{trait.examples?.[item.label]?.join(' · ')}</small>}</span>
       <strong>{'average' in item ? item.average + ' ★ · ' : ''}{item.films} {item.films === 1 ? 'film' : 'films'}</strong>
     </li>)}</ol>;
 }
@@ -25,27 +27,41 @@ export function Microgenres({ data, print }: Props) {
   return <>
     <div className={styles.ticket}>
       <div>
-        <h2>Most watched microgenre</h2>
+        <h2>{lead?.films === 1 ? 'One-film combinations' : 'Most watched microgenre'}</h2>
         <p className={styles.feature}>{lead?.label ?? 'Not enough metadata'}</p>
-        {lead && <p className={styles.story}>{lead.films} of {tags.known_films} tagged films.{lead.films === tags.top[1]?.films && ' Tied at the top.'}</p>}
-        <p>{tags.distinct} distinct combinations · {tags.known_films} of {y.films} films tagged.</p>
-        <p className={styles.note}>Spyboxd pairs a genre with a filtered catalogue keyword. These are independent tags, not Nanocrowd’s audience-derived Nanogenres.</p>
+        {lead && <p className={styles.story}>{count(lead.films)} of {count(tags.known_films)} tagged {tags.known_films === 1 ? 'film' : 'films'}.{tags.top_ties != null && tags.top_ties > 1 && ' One of ' + count(tags.top_ties) + ' tied.'}</p>}
+        <p>{count(tags.distinct)} distinct {tags.distinct === 1 ? 'combination' : 'combinations'} · {count(tags.known_films)} of {count(y.films)} films tagged.</p>
+        {tags.recurring != null && tags.singletons != null && tags.distinct > 0 && <p>
+          <Inspect field="microgenres" frequency="recurring">{count(tags.recurring)} on multiple films</Inspect>
+          {' · '}<Inspect field="microgenres" frequency="singletons">{count(tags.singletons)} on one film</Inspect>
+        </p>}
+        <p className={styles.note}>Spyboxd pairs each genre with each recorded theme on a film. These combinations can overlap. They are not separate viewing habits or official Nanocrowd genres.</p>
       </div>
       <div>
         <h2>Highest rated microgenre</h2>
         <p className={styles.feature}>{tags.highest[0]?.label ?? 'No qualifying tag'}</p>
-        {tags.highest[0] && <p className={styles.story}>{tags.highest[0].average} ★ across {tags.highest[0].films} rated films.</p>}
-        {shift && <p>{shift.new_count} combinations absent in {before.year}, {shift.gone_count} not seen again. {shift.new.slice(0, 3).join(' / ')}</p>}
+        {tags.highest[0] && <p className={styles.story}>{tags.highest[0].average} ★ across {tags.highest[0].films} rated films.
+          {tags.highest_ties != null && tags.highest_ties > 1 && ' One of ' + count(tags.highest_ties) + ' tied at this score.'}</p>}
+        {tags.eligible != null && <p className={styles.note}>{count(tags.eligible)} {tags.eligible === 1 ? 'combination' : 'combinations'} with at least three rated films. Ties use unrounded scores.</p>}
+        {shift && <p>Recorded only in {y.year}: {shift.new_count} combinations. Only in {before.year}: {shift.gone_count}.</p>}
         {!!y.cinema.rare.length && <p className={styles.note}>Rare in this diary: {y.cinema.rare.map(t => t.label + ' (' + t.films + ')').join(' / ')}</p>}
       </div>
     </div>
     <div className={styles.sheet}>
       <h2>Behind the tags</h2>
+      <div className={styles.tagTools}>
+        <Inspect field="themes" prominent>Search {themes.distinct.toLocaleString('en-US')} themes</Inspect>
+        <Inspect field="microgenres" prominent>Browse all microgenres</Inspect>
+        {!print && y.films > themes.known_films && <Inspect field="themes" missing>
+          {y.films - themes.known_films} films without themes
+        </Inspect>}
+      </div>
+      <small>Theme coverage: {count(themes.known_films)} of {count(y.films)} films in {y.year} · {count(before.taste.themes.known_films)} of {count(before.films)} in {before.year}. Filtered keywords and reviewed additions can still miss a theme.</small>
       <p>Up to 20 per ranking and five example films per tag. Each film counts once. Averages need three rated films and use the last rating per person per film, averaged across viewers.</p>
-      <TagList trait={tags} />
+      <TagList trait={tags} field="microgenres" />
       {([['Highest rated microgenres', tags, true], ['Most watched themes', themes, false], ['Highest rated themes', themes, true]] as const).map(([name, trait, rated]) =>
         <details key={name} className={styles.detail} open={print}>
-          <summary>{name}</summary><TagList trait={trait} rated={rated} />
+          <summary>{name}</summary><TagList trait={trait} field={trait === tags ? 'microgenres' : 'themes'} rated={rated} />
         </details>)}
       <p><Link href={'/films?' + params}>Explore microgenres across the full library</Link></p>
     </div>
@@ -100,7 +116,7 @@ function Leaderboard({ data, print }: Props) {
     <summary>Compatibility leaderboard · {s.board.length} pairs</summary>
     <p>Ranked by Pearson r × n / (n + {data.minimum_shared}), using each person’s last rating per film. A rank needs {data.minimum_shared} shared ratings with variation on both sides. A higher correlation means similar ups and downs, not necessarily equal scores.</p>
     <table className={styles.table}>
-      <caption>Now vs {previous.year} rank · raw correlation · identical / shared ratings</caption>
+      <caption>{data.current.year} vs {previous.year} rank · raw correlation · identical / shared ratings</caption>
       <thead><tr><th>Match</th><th>Now</th><th>Prior</th><th>r</th><th>Exact</th></tr></thead>
       <tbody>{s.board.map((p, i) => <tr key={boardKey(p)}>
         <th scope="row">{pairName(p, !!group.length)}</th>
@@ -153,9 +169,9 @@ export function Circle({ data, print }: Props) {
   </>;
 }
 
-export function Changes({ data }: Props) {
+export function Changes({ data, print }: Props) {
   const { current: y, previous: p, evolution: e } = data;
-  if (!p.watches) return <p className={styles.sheet}>No dated watches to compare through {date(p.through)}, {p.year}.</p>;
+  if (!p.watches) return <p className={styles.sheet}>No dated watches recorded in {p.year}.</p>;
   return <>
     <div className={styles.ticket}>
       <div>
@@ -174,13 +190,22 @@ export function Changes({ data }: Props) {
       </div>
     </div>
     <div className={styles.sheet}>
-      <h2>New and missing from the diary</h2>
-      <p>Jan 1 through {date(y.through)} vs the matching period in {p.year}. Up to ten examples per side, ranked by distinct films. Missing tags can change these comparisons.</p>
+      <h2>What changed in the diary</h2>
+      <p><strong>{y.year} vs {p.year}</strong></p>
+      <small>Up to 10 examples per year, ranked by distinct films. “Only” means recorded in one year. Missing tags don’t prove a theme disappeared.</small>
       {dimensions.map(key => {
         const shift = e.traits[key];
         return <details key={key} className={styles.detail} open>
-          <summary>{key} · {shift ? shift.new_count + ' new / ' + shift.gone_count + ' absent' : 'not recorded in both periods'}</summary>
-          {shift && <><p>New: {shift.new.join(', ') || 'None'}</p><p>Absent: {shift.gone.join(', ') || 'None'}</p></>}
+          <summary>{traitName(key)} · {shift ? shift.new_count + ' only in ' + y.year + ' / ' + shift.gone_count + ' only in ' + p.year : 'not recorded in both years'}</summary>
+          {(key === 'themes' || key === 'microgenres') && <small>
+            Films tagged: {y.taste[key].known_films}/{y.films} in {y.year} · {p.taste[key].known_films}/{p.films} in {p.year}.
+          </small>}
+          {shift && [shift.new, shift.gone].map((labels, side) =>
+            <div key={side} className={styles.shifts}>
+              <strong>Only in {side ? p.year : y.year}</strong>
+              {!labels.length ? 'None recorded' : print ? labels.join(' · ') : labels.map(name => <Inspect key={name} field={key} label={name} past={!!side}>{name}</Inspect>)}
+            </div>)}
+          <Inspect field={key} prominent>Compare all {traitName(key)}</Inspect>
         </details>;
       })}
     </div>
