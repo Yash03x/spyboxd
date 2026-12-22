@@ -276,17 +276,14 @@ def test_follow_graph_unknown_profile_is_404(database, client_for):
     assert response.json()["detail"] == "Profile not found"
 
 
-def test_follow_graph_untracked_profile_is_403_for_non_admin(database, client_for):
+def test_follow_graph_hides_an_untracked_profile_from_non_admin(database, client_for):
     _seed_alpha_graph(database)
     user = _legacy_user(database, tracked_profile_ids=(1,))
 
     response = client_for(user).get("/api/profiles/zoe/follow-graph")
 
-    assert response.status_code == 403
-    assert (
-        response.json()["detail"]
-        == "Track this profile before accessing its analytics."
-    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Profile not found"
 
 
 def test_follow_graph_admin_sees_any_profile(database, client_for):
