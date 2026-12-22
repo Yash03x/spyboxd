@@ -619,6 +619,31 @@ class EnhancedLetterboxdScraper:
         heading = soup.select_one('.profile-header-person h1, h1.title-1, main h1')
         return heading.get_text(' ', strip=True) if heading is not None else ''
     
+    @staticmethod
+    def _profile_member_id(soup: BeautifulSoup, username: str) -> Optional[int]:
+        """Only bind platform-controlled identity controls on the expected profile page."""
+        canonical = soup.select_one('head link[rel="canonical"][href]')
+        expected = f"https://letterboxd.com/{username}/"
+        if not canonical or canonical['href'].casefold() != expected.casefold():
+            return None
+
+        # A biography, review, user link or display name is not an identity
+        # assertion. Accept a first-party person report / full-bio endpoint,
+        # not arbitrary occurrences of the member token in the response.
+        ids = set()
+        for element in soup.select('[data-report-url], [data-full-text-url], a.report-link[href]'):
+            for key in ('data-report-url', 'data-full-text-url', 'href'):
+                value = element.get(key, '')
+                match = re.fullmatch(
+                    r'(?:https://letterboxd\.com)?/(?:ajax/)?(?:report|bio|full-text)/person:([1-9][0-9]{0,17})/?',
+                    value,
+                )
+                if match:
+                    ids.add(int(match[1]))
+        if len(ids) > 1:
+            raise ScrapeValidationError("Conflicting profile member IDs; review before importing")
+        return next(iter(ids), None)
+
     def scrape_profile_info(self) -> ProfileInfo:
         """Scrape basic profile information and statistics."""
         print(f"🔍 Scraping profile info for {self.username}...")
@@ -699,13 +724,7 @@ class EnhancedLetterboxdScraper:
                 elif target == 'followers':
                     self.profile_info.followers_count = value
             
-            # Stable member id: rendered in several page URLs (report link,
-            # bio full-text). Verified present on profiles with and without
-            # bios, badges, and custom avatars.
-            page_text = getattr(response, 'text', None) or response.content.decode('utf-8', 'ignore')
-            person_match = re.search(r'person:(\d+)', page_text)
-            if person_match:
-                self.profile_info.person_id = int(person_match.group(1))
+            self.profile_info.person_id = self._profile_member_id(soup, self.username)
 
             # Patron/Pro/Crew badge next to the display name.
             badge = soup.select_one('h1.person-display-name span.badge')

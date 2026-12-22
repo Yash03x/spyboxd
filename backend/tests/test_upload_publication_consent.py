@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.auth import ClerkUser
 from backend.main import app, get_active_upload_user, get_db
-from backend.main import _record_owner_export_publication_consent, upload_files
+from backend.main import ProfileIdentityConflict, _record_owner_export_publication_consent, upload_files
 from backend.services.profile_loader import load_profile_data, validate_import_bundle
 
 
@@ -269,3 +269,43 @@ def test_public_like_without_private_date_stays_public(tmp_path):
     (tmp_path / "likes/reviews.csv").write_text("Date,Content\n,fixture\n")
     (tmp_path / "films_comprehensive.csv").write_text("Title,Year\nFixture,2025\n")
     assert load_profile_data(str(tmp_path), "viewer").source_kind == "full_html_upload"
+
+
+def test_identity_conflict_stops_before_profile_creation_or_ingestion():
+    bundle = SimpleNamespace(
+        username="attacker",
+        source_kind="full_html_upload",
+        manifest={},
+        profile_info={"Person_ID": 500001},
+    )
+    uploaded = _upload("attacker.zip")
+    db = MagicMock()
+    profile_repo = MagicMock()
+    profile_repo.get_profile_by_username.return_value = None
+
+    with (
+        patch("backend.main.ProfileRepository", return_value=profile_repo),
+        patch("backend.main.load_profile_data", return_value=bundle),
+        patch(
+            "backend.main.validate_profile_identity_binding",
+            side_effect=ProfileIdentityConflict("identity conflict"),
+        ) as validate_identity,
+        patch("backend.main.unified_data_loader") as load_data,
+        pytest.raises(HTTPException) as raised,
+    ):
+        asyncio.run(
+            upload_files(
+                files=[uploaded],
+                publish_owner_data=False,
+                require_full_sync=False,
+                db=db,
+                _user=ClerkUser(user_id="admin", session_id=None, is_admin=True),
+            )
+        )
+
+    assert raised.value.status_code == 400
+    assert "explicitly rename" in str(raised.value.detail)
+    validate_identity.assert_called_once_with(bundle, None, db)
+    profile_repo.create_profile.assert_not_called()
+    profile_repo.rename_profile.assert_not_called()
+    load_data.assert_not_called()

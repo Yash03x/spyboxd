@@ -79,6 +79,7 @@ Spyboxd is deliberately explicit about what its sources can and cannot establish
 - Timing views describe temporal association and follow patterns, not influence or causality.
 - Availability country means the country where streaming, rental, or purchase offers are checked; `Worldwide` means any supported country, not a film's origin or language.
 - Linking a Letterboxd username connects its public profile data; it is not independent proof that the registrant owns that Letterboxd account.
+- If an account changes its username, verify the member identity first. Use the trusted `POST /profiles/{username}/rename` workflow, update the ignored local sync manifest, then repeat the full import under the new name. A ZIP never moves an account automatically. A conflicting member ID stops that profile’s import; a missing ID does not erase the stored one.
 
 ## Run on localhost
 

@@ -44,7 +44,11 @@ from pydantic import BaseModel, Field, field_validator
 from services.data_coverage import (
     extract_data_coverage,
 )
-from services.ingestion import unified_data_loader
+from services.ingestion import (
+    ProfileIdentityConflict,
+    unified_data_loader,
+    validate_profile_identity_binding,
+)
 from services.profile_loader import load_profile_data, validate_import_bundle
 from services.profile_username import canonical_profile_username
 from services.profile_access import (
@@ -432,17 +436,6 @@ def _refresh_dashboard_snapshot_cache(db: Session) -> None:
         )
     except Exception as exc:
         print(f"Warning: failed to refresh dashboard analytics snapshot: {exc}")
-
-
-def _bundle_person_id(analyzer_profile) -> Optional[int]:
-    """The stable Letterboxd member id claimed by a bundle's profile.csv."""
-    info = getattr(analyzer_profile, "profile_info", {}) or {}
-    raw = info.get("Person_ID") or info.get("Person ID")
-    try:
-        value = int(float(raw))
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
 
 
 def _record_owner_export_publication_consent(
@@ -1323,10 +1316,11 @@ async def rename_profile(
     """Carry a profile to a renamed Letterboxd account.
 
     Letterboxd 404s the old URLs without a redirect, so the residential sync
-    workflow needs to rename the canonical profile in place (keeping every
-    imported dataset and tracking mapping) before uploading a fresh bundle
-    under the new username — otherwise the upload would create a duplicate.
-    Shares the ingestion-token trust model with /upload/.
+    workflow must explicitly rename the canonical profile in place (keeping
+    every imported dataset and tracking mapping) before uploading a fresh
+    bundle under the new username. Uploads never select a stored profile from
+    a bundle's claimed person id. Shares the ingestion-token trust model with
+    /upload/.
     """
     new_username = payload.new_username
 
@@ -1430,26 +1424,14 @@ async def upload_files(
                 # The unified loader owns snapshot metadata updates so an
                 # already-completed source replay remains a true no-op.
                 existing_profile = profile_repo.get_profile_by_username(username)
-                if not existing_profile:
-                    # Letterboxd renames leave the stable person id intact: a
-                    # bundle under an unknown username that carries a known
-                    # person id is an existing profile to rename in place, not
-                    # a new account to duplicate.
-                    person_id = _bundle_person_id(analyzer_profile)
-                    if person_id is not None:
-                        renamed_profile = (
-                            db.query(Profile)
-                            .filter(Profile.letterboxd_person_id == person_id)
-                            .one_or_none()
-                        )
-                        if renamed_profile is not None:
-                            old_name = renamed_profile.username
-                            profile_repo.rename_profile(renamed_profile, username)
-                            LOGGER.info(
-                                "Auto-renamed profile %s -> %s via person id %s",
-                                old_name, username, person_id,
-                            )
-                            existing_profile = renamed_profile
+                # Refuse cross-profile identity claims before create_profile
+                # commits a placeholder. The loader repeats this check at its
+                # shared boundary for non-HTTP import callers and races.
+                validate_profile_identity_binding(
+                    analyzer_profile,
+                    existing_profile,
+                    db,
+                )
                 if existing_profile:
                     profile = existing_profile
                 else:
@@ -1479,6 +1461,11 @@ async def upload_files(
                     }
                 )
                 
+            except ProfileIdentityConflict:
+                errors.append(
+                    f"Failed to process {file.filename}: profile identity conflict. "
+                    "Verify the member ID and explicitly rename the profile if necessary."
+                )
             except _OwnerExportPublicationConsentRequired:
                 errors.append(
                     f"Failed to process {file.filename}: {_OWNER_EXPORT_CONSENT_ERROR}"
