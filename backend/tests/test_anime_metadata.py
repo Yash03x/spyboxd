@@ -10,7 +10,7 @@ from database.models import AppUser, AnimeMetadataCache, AnimeMetadataPublicatio
 from services.anime_metadata import (
     AniListClient, MetadataError, add_metadata, build_taste, duration_minutes,
     normalize_anilist, normalize_metadata, normalize_mal_metadata, refresh_title,
-    reconcile_metadata_publications, safe_anilist_tags,
+    safe_anilist_tags,
 )
 
 
@@ -237,9 +237,6 @@ def test_cached_metadata_requires_owner_publication_and_preserves_good_data():
         assert hidden['metadata_coverage']['missing'] == 2
         assert hidden['metadata_coverage']['oldest_fetched_at'] is None
         assert hidden['metadata_coverage']['latest_fetched_at'] is None
-        reconcile_metadata_publications(db, {1: {1}, 2: {1}}, {1})
-        db.commit()
-        assert add_metadata(db, response, owner_id=2, now=now)['metadata_coverage']['enriched'] == 1
         assert add_metadata(db, {'snapshot': None}, owner_id=1) == {'snapshot': None}
         class Failed:
             def get(self, _):

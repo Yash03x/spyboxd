@@ -496,6 +496,25 @@ class AdditiveMigrationPostgresTests(unittest.TestCase):
         cls._snapshot_legacy_application_reads()
         cls._upgrade("20260730_0008")
         cls._seed_pre_identity_app_user()
+        cls._upgrade("20261222_0025")
+        with cls.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO personal_anime_imports
+                    (user_id, source_hash, filename, mal_username, mal_user_id, payload)
+                VALUES
+                    (4001, 'first', 'old.xml', 'fixture', 5,
+                     jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('mal_id', 1)))),
+                    (4001, 'latest', 'latest.xml', 'fixture', 5,
+                     jsonb_build_object('entries', jsonb_build_array(
+                         jsonb_build_object('mal_id', 2), jsonb_build_object('mal_id', 3),
+                         jsonb_build_object('mal_id', 4))))
+            """))
+            connection.execute(text("""
+                INSERT INTO anime_metadata_cache (mal_id, payload, fetched_at, attempted_at)
+                VALUES (1, jsonb_build_object('source', 'fixture'), now(), now()),
+                       (2, jsonb_build_object('source', 'fixture'), now(), now()),
+                       (3, '{}', NULL, now())
+            """))
         cls._upgrade(HEAD_REVISION)
 
     @classmethod
@@ -856,6 +875,13 @@ class AdditiveMigrationPostgresTests(unittest.TestCase):
                     """
                 )
             )
+
+    def test_upgrade_preserves_only_latest_owner_coverage(self) -> None:
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.execute(text(
+                "SELECT user_id, mal_id FROM anime_metadata_publications"
+            )).all(), [(4001, 2)])
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM personal_anime_imports")), 2)
 
     def test_backfill_is_complete_without_changing_legacy_cardinality(self) -> None:
         with self.engine.connect() as connection:

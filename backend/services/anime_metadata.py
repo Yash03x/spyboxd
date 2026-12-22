@@ -13,9 +13,10 @@ from statistics import mean
 import time
 
 import requests
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from database.models import AnimeMetadataCache, AnimeMetadataPublication
+from database.models import AppUser, AnimeMetadataCache, AnimeMetadataPublication, PersonalAnimeImport
 from services.content_traits import microgenres
 
 CACHE_DAYS = 7
@@ -42,23 +43,25 @@ def prune_owner_metadata_publications(db: Session, owner_id: int, current_ids):
             db.delete(row)
 
 
-def reconcile_metadata_publications(db: Session, current_ids_by_owner, publishable_ids):
-    """Prune obsolete owner state and publish only titles selected by this job run."""
-    current = {(owner_id, mal_id) for owner_id, mal_ids in current_ids_by_owner.items() for mal_id in mal_ids}
-    existing = set()
-    for row in db.query(AnimeMetadataPublication).all():
-        key = (row.user_id, row.mal_id)
-        if key in current:
-            existing.add(key)
-        else:
-            db.delete(row)
-    publishable = set(publishable_ids)
-    for owner_id, mal_id in current:
-        key = (owner_id, mal_id)
-        if mal_id in publishable and key not in existing:
-            db.add(AnimeMetadataPublication(user_id=owner_id, mal_id=mal_id))
-            existing.add(key)
-    return existing
+def publish_metadata_batch(db: Session, snapshot_ids: dict[int, int], batch: dict[int, set[int]]):
+    """Grant only scheduled titles, never restoring a removed title after a concurrent import."""
+    if not batch:
+        return
+    # Serialize with save_snapshot, in a stable order and only after network I/O.
+    locked = db.query(AppUser.id).filter(AppUser.id.in_(batch)).order_by(
+        AppUser.id
+    ).with_for_update().all()
+    latest = dict(db.query(
+        PersonalAnimeImport.user_id, func.max(PersonalAnimeImport.id)
+    ).filter(PersonalAnimeImport.user_id.in_([row.id for row in locked])).group_by(
+        PersonalAnimeImport.user_id
+    ).all())
+    # The caller selects the batch from unpublished titles and is serialized
+    # with other backfill jobs by the job advisory lock.
+    for owner_id, current_id in latest.items():
+        if snapshot_ids.get(owner_id) == current_id:
+            db.add_all(AnimeMetadataPublication(user_id=owner_id, mal_id=mal_id)
+                       for mal_id in batch[owner_id])
 
 
 def bounded_number(value, low, high):

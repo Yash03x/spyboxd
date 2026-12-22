@@ -598,8 +598,12 @@ snapshot. Backfill/resume it with:
 ```
 
 The payload cache stays globally deduplicated, but this job publishes visibility
-per owner and title. New titles remain missing until selected by the job, while
+per owner and title. New titles remain missing until verified by a normal
+backfill, even if a different owner already had the same title. Meanwhile,
 a new snapshot immediately revokes visibility for titles no longer on that list.
+The upgrade preserves existing catalogue coverage for each owner's latest
+snapshot only. If the list changes during a backfill, run the job again to
+process unpublished titles from the newer snapshot.
 Only public numeric MAL title IDs are sent to AniList's public catalogue API.
 No username, scores, progress, dates or XML are sent. Batches are limited to 40
 IDs and spaced at least 3.1 seconds apart, below its temporarily reduced rate
@@ -636,8 +640,8 @@ No-change checks advance last-success time without creating duplicate snapshots.
 MAL list sync does not update Letterboxd sources. XML-only priority and raw
 times-watched fields are unknown in API snapshots, not copied as fresh facts.
 
-Apply additive migrations through `20261003_0023` with the normal backup-first Alembic
-workflow before starting the updated API. Targeted checks are
+After a backup, pause API and Anime imports and apply additive migrations through
+`20261222_0026` before restarting the API and Anime worker. Targeted checks are
 `pytest backend/tests/test_anime_export.py`, `npm run test:unit`, and
 `CI=1 npm run test:e2e -- anime.spec.ts` from their respective project directories.
 

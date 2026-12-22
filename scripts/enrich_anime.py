@@ -8,13 +8,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from database.connection import engine, SessionLocal
-from database.models import AnimeMetadataCache, PersonalAnimeImport
+from database.models import AnimeMetadataCache, AnimeMetadataPublication, PersonalAnimeImport
 from services.anime_metadata import (
     CACHE_DAYS, AniListClient, MetadataError, aware, normalize_mal_metadata,
-    reconcile_metadata_publications,
+    publish_metadata_batch,
 )
 from services.mal_client import MALClient, MALError
-from sqlalchemy import text
+from sqlalchemy import func, text
 
 
 def main():
@@ -32,9 +32,10 @@ def main():
             return 1
         try:
             with SessionLocal() as db:
-                latest = {}
-                for snapshot in db.query(PersonalAnimeImport).order_by(PersonalAnimeImport.id):
-                    latest[snapshot.user_id] = snapshot
+                newest = db.query(func.max(PersonalAnimeImport.id)).group_by(PersonalAnimeImport.user_id)
+                latest = {snapshot.user_id: snapshot for snapshot in
+                          db.query(PersonalAnimeImport).filter(PersonalAnimeImport.id.in_(newest))}
+                snapshot_ids = {owner_id: snapshot.id for owner_id, snapshot in latest.items()}
                 owner_ids = {
                     owner_id: {row['mal_id'] for row in snapshot.payload['entries']}
                     for owner_id, snapshot in latest.items()
@@ -43,17 +44,26 @@ def main():
                 cached = {row.mal_id: row for row in db.query(AnimeMetadataCache).all()}
                 now = datetime.now(timezone.utc)
                 scoped = [mal_id for mal_id in ids if not args.missing_only or mal_id not in cached or not cached[mal_id].payload]
-                refresh_due = {mal_id for mal_id in scoped if args.force or mal_id not in cached or (
-                    (not cached[mal_id].fetched_at or aware(cached[mal_id].fetched_at) < now - timedelta(days=CACHE_DAYS))
-                    and (not cached[mal_id].last_error or aware(cached[mal_id].attempted_at) < now - timedelta(hours=6))
-                )}
-                published = reconcile_metadata_publications(db, owner_ids, set())
+                eligible = {key for key in scoped if args.force or key not in cached
+                            or not cached[key].last_error
+                            or aware(cached[key].attempted_at) < now - timedelta(hours=6)}
+                refresh_due = {key for key in eligible if args.force or key not in cached
+                               or not cached[key].fetched_at
+                               or aware(cached[key].fetched_at) < now - timedelta(days=CACHE_DAYS)}
+                published = set(db.query(AnimeMetadataPublication.user_id, AnimeMetadataPublication.mal_id))
                 db.commit()
-                publication_due = {
-                    mal_id for owner_id, values in owner_ids.items() for mal_id in values
-                    if (owner_id, mal_id) not in published
+                pending = {
+                    owner_id: {mal_id for mal_id in values if (owner_id, mal_id) not in published}
+                    for owner_id, values in owner_ids.items()
                 }
-                work = sorted(refresh_due | publication_due)
+                # Never reveal a cache timestamp predating this owner's list.
+                # A regular backfill verifies even cached titles once per new
+                # publication. A missing-only run must not replace good rows.
+                publication_due = set().union(*pending.values()).intersection(eligible)
+                refresh_due.update(publication_due)
+                # First process pending publications in stable order, regardless
+                # of a hit or miss in another owner's cache. Then refresh older rows.
+                work = sorted(publication_due) + sorted(refresh_due - publication_due)
                 due = work[:args.limit]
                 print(json.dumps({
                     'imported_title_ids': len(ids), 'due': len(due),
@@ -69,16 +79,13 @@ def main():
                 batch_size = 1 if args.provider == 'mal' else 40
                 for offset in range(0, len(due), batch_size):
                     batch = due[offset:offset + batch_size]
-                    refresh_batch = [mal_id for mal_id in batch if mal_id in refresh_due]
-                    result = {}
-                    if refresh_batch:
-                        try:
-                            result = ({refresh_batch[0]: normalize_mal_metadata(client.get_anime_metadata(refresh_batch[0]), refresh_batch[0])}
-                                      if args.provider == 'mal' else client.get_many(refresh_batch))
-                        except (MetadataError, MALError) as exc:
-                            print(f'Backfill paused: {exc} Existing metadata is unchanged.', flush=True)
-                            return 1
-                    for mal_id in refresh_batch:
+                    try:
+                        result = ({batch[0]: normalize_mal_metadata(client.get_anime_metadata(batch[0]), batch[0])}
+                                  if args.provider == 'mal' else client.get_many(batch))
+                    except (MetadataError, MALError) as exc:
+                        print(f'Backfill paused: {exc} Existing metadata is unchanged.', flush=True)
+                        return 1
+                    for mal_id in batch:
                         row = cached.get(mal_id)
                         if row is None:
                             row = AnimeMetadataCache(mal_id=mal_id, payload={})
@@ -93,7 +100,11 @@ def main():
                         else:
                             row.last_error = 'AniList has no unique exact MAL ID match; existing metadata retained.'
                             failed += 1
-                    reconcile_metadata_publications(db, owner_ids, batch)
+                    db.flush()  # SessionLocal disables autoflush; cache FKs must exist first.
+                    publish_metadata_batch(db, snapshot_ids, {
+                        owner_id: selected for owner_id, unpublished in pending.items()
+                        if (selected := unpublished.intersection(result))
+                    })
                     db.commit()
                     print(json.dumps({'processed': min(offset + batch_size, len(due)), 'updated': updated, 'unmatched': failed, 'of': len(due)}), flush=True)
                 print(json.dumps({'updated': updated, 'failed': failed, 'remaining': len(work) - len(due)}), flush=True)

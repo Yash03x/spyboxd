@@ -21,6 +21,7 @@ from services.anime_export import (
     AnimeImportError, MAX_UPLOAD_BYTES, MAX_XML_BYTES, import_snapshot, parse_export,
     snapshot_response, summarize,
 )
+from services.anime_metadata import publish_metadata_batch
 
 
 def xml_export(rows=None, **header):
@@ -174,6 +175,53 @@ def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db):
         AnimeMetadataPublication.user_id, AnimeMetadataPublication.mal_id
     ).all()
     assert [(row.user_id, row.mal_id) for row in publications] == [(1, 2), (2, 1)]
+
+
+def test_stale_enrichment_cannot_restore_a_removed_title_or_block_other_owners(db):
+    a, b = db.get(AppUser, 1), db.get(AppUser, 2)
+    first, _ = import_snapshot(db, a, xml_export(), 'a.xml')
+    second, _ = import_snapshot(db, b, xml_export(), 'b.xml')
+    work = {1: first.id, 2: second.id}
+    import_snapshot(db, a, xml_export([]), 'empty.xml')
+    db.add(AnimeMetadataCache(mal_id=1, payload={}, attempted_at=datetime.now(timezone.utc)))
+    db.flush()
+    publish_metadata_batch(db, work, {1: {1}, 2: {1}})
+    db.commit()
+    assert db.get(AnimeMetadataPublication, (1, 1)) is None
+    assert db.get(AnimeMetadataPublication, (2, 1)) is not None
+
+
+def test_backfill_verifies_a_new_owner_before_sharing_cached_facts(db, monkeypatch):
+    from unittest.mock import MagicMock
+    from scripts import enrich_anime
+
+    for owner_id in (1, 2):
+        import_snapshot(db, db.get(AppUser, owner_id), xml_export(), 'list.xml')
+    old = datetime.now(timezone.utc)
+    db.add(AnimeMetadataCache(mal_id=1, payload={'source': 'older'}, attempted_at=old, fetched_at=old))
+    db.flush()
+    db.add(AnimeMetadataPublication(user_id=1, mal_id=1))
+    db.commit()
+    provider = MagicMock()
+    provider.get_many.side_effect = [{}, {1: {'source': 'verified'}}]
+    monkeypatch.setattr(enrich_anime, 'engine', MagicMock())
+    monkeypatch.setattr(enrich_anime, 'SessionLocal', lambda: Session(db.bind, autoflush=False))
+    monkeypatch.setattr(enrich_anime, 'AniListClient', lambda: provider)
+    monkeypatch.setattr(enrich_anime.sys, 'argv', ['enrich_anime.py', '--missing-only', '--force'])
+    assert enrich_anime.main() == 0
+    provider.get_many.assert_not_called()
+    assert db.get(AnimeMetadataPublication, (2, 1)) is None
+    monkeypatch.setattr(enrich_anime.sys, 'argv', ['enrich_anime.py'])
+    assert enrich_anime.main() == 1
+    assert db.get(AnimeMetadataPublication, (2, 1)) is None
+    assert db.get(AnimeMetadataPublication, (1, 1)) is not None
+    assert enrich_anime.main() == 0  # observe cooldown, don't retry the same failure
+    provider.get_many.assert_called_once_with([1])
+    monkeypatch.setattr(enrich_anime.sys, 'argv', ['enrich_anime.py', '--force'])
+    assert enrich_anime.main() == 0
+    db.expire_all()
+    assert db.get(AnimeMetadataPublication, (2, 1)) is not None
+    assert db.get(AnimeMetadataCache, 1).payload == {'source': 'verified'}
 
 
 def test_routes_enforce_auth_owner_scope_even_for_admin_and_disabled_users(db):

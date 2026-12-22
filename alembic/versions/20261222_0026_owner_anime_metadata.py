@@ -35,6 +35,21 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("user_id", "mal_id"),
     )
+    # Preserve the latest list's existing coverage only. Historical imports
+    # and future uploads must not confer access to the shared cache.
+    op.execute("""
+        WITH latest AS (
+            SELECT DISTINCT ON (user_id) user_id, payload
+            FROM personal_anime_imports ORDER BY user_id, id DESC
+        )
+        INSERT INTO anime_metadata_publications (user_id, mal_id)
+        SELECT DISTINCT latest.user_id, cache.mal_id
+        FROM latest
+        CROSS JOIN LATERAL jsonb_array_elements(latest.payload -> 'entries') AS title(entry)
+        JOIN anime_metadata_cache AS cache
+          ON cache.mal_id::text = title.entry ->> 'mal_id'
+        WHERE cache.fetched_at IS NOT NULL AND cache.payload <> '{}'::jsonb
+    """)
 
 
 def downgrade() -> None:
