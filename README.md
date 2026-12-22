@@ -82,6 +82,15 @@ Spyboxd is deliberately explicit about what its sources can and cannot establish
 
 Use Node.js 24, Python 3.12 or 3.13, and a running local PostgreSQL instance. Docker, Redis, Cloudflare, and Hetzner are not required for this setup.
 
+**Optional Docker Compose only:** PostgreSQL stays on the Compose network, with no host port.
+Before first startup, generate a unique URL-safe password (`openssl rand -hex 32`) and
+set `POSTGRES_PASSWORD` in the ignored root `.env`. Native localhost does not need it.
+For an existing volume, changing the environment does **not** rotate the stored role password.
+Back up the database first. In the existing container, run
+`docker compose exec postgres psql -U spyboxd -d spyboxd` and use `\password spyboxd`
+to set the generated password interactively. Match the private environment value and
+recreate the services using the same volume. Never delete the volume to change credentials.
+
 For a new checkout, create a virtual environment and install the locked backend dependencies with `.venv/bin/python -m pip install --require-hashes -r requirements.lock`; install frontend dependencies with `npm ci` from `frontend/`. Copy the example environment files to the ignored `.env` and `frontend/.env.local` only if those files do not already exist. Keep existing credentials and database contents.
 
 The backend's `DATABASE_URL` should point to the local `spyboxd` database. Use matching Clerk development-instance settings in both environment files, with `http://localhost:3000` as the authorized frontend origin. Keep frontend `API_URL` and `NEXT_PUBLIC_API_BASE_URL`, and the residential uploader's `SPYBOXD_API_BASE_URL`, set to `http://localhost:8000`.
