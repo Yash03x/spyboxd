@@ -21,6 +21,11 @@ deploy/env/*
 *.db
 *.sqlite
 *.sqlite3
+*.dump
+*.copy
+*_ed25519
+*_ed25519.pub
+known_hosts
 
 # Data
 data/scraped/

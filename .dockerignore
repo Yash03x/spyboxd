@@ -9,6 +9,13 @@ frontend/.next
 data/scraped
 data/exports
 data/backups
+data/catalogue
+data/local-sync-cache
+**/sync-profiles.json
+**/*.copy
+**/*.dump
+**/*_ed25519
+**/known_hosts
 __pycache__
 *.pyc
 *.pyo
