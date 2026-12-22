@@ -56,10 +56,10 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
       const lead = micro.top[0];
       return {
         id, value: micro.known_films ? count(micro.distinct) : '—', measure: 'microgenres', context: context(past.taste.microgenres.distinct || null),
-        detail: lead ? `${lead.label} appeared in ${lead.films} films. These are overlapping genre and theme tags.`
+        detail: lead ? `${lead.label} appeared in ${lead.films} ${lead.films === 1 ? 'film' : 'films'}. These are overlapping genre and theme tags.`
           : 'No genre and theme combinations found in the available metadata.',
         metrics: [['Films tagged', micro.known_films], ['Themes', taste.themes.distinct || '—'], ['Genres', taste.genres.distinct || '—'],
-          ['Top tag films', lead?.films ?? '—'], ['Films', y.films], ['New tags', report.evolution.traits.microgenres?.new_count ?? '—']],
+          ['Top tag films', lead?.films ?? '—'], ['Films', y.films], [`Only in ${y.year}`, report.evolution.traits.microgenres?.new_count ?? '—']],
       };
     }
     case 'highlights':
@@ -101,7 +101,7 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
           : `${y.year} vs ${past.year}`,
         metrics: [['Films now', y.films], ['Films prior', past.films], ['Rated both', encore.rated_both_years],
           ['New genres', report.evolution.traits.genres?.new_count ?? '—'],
-          ['New themes', report.evolution.traits.themes?.new_count ?? '—'], ['Returning', encore.returning_films]],
+          [`Themes in ${y.year} only`, report.evolution.traits.themes?.new_count ?? '—'], ['Returning', encore.returning_films]],
       };
     case 'stats':
       return {

@@ -55,7 +55,8 @@ function period(year: number, months: number[], twinName: string | null, left: s
       studios: trait('Sky Studio', 3), franchises: trait('Tram', 3), producers: trait('A. Pine', 3),
       editors: trait('L. Green', 4), designers: trait('I. Stone', 4), costumes: trait('R. Frost', 3),
       animation: trait('G. Lake', 4), sound: trait('D. Dunn', 3),
-      themes: trait('island', 6), microgenres: trait('Drama · island', 5),
+      themes: { ...trait('island', 6), distinct: 3 },
+      microgenres: { ...trait('Drama · island', 5), distinct: 2, singletons: 1, recurring: 1, eligible: 1, top_ties: 1, highest_ties: 1 },
     },
     habits: {
       weeks: [week], week, week_streak: 7, milestones: [{ number: 10, date: year + '-01-13', film: film.title }],

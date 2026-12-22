@@ -161,10 +161,16 @@ export default function Wrapped() {
       </details>}
     </div>
     {error || user.isError || query.isError ? <p role="alert" className={styles.sheet}>
-      Couldn’t load Wrapped for this scope. <button onClick={() => window.location.reload()}>Retry</button>
+      {query.isError && (query.error as { response?: { status?: number } })?.response?.status === 503
+        ? 'Wrapped is unavailable. Check the catalogue corrections before exporting.'
+        : 'Couldn’t load Wrapped for this scope.'} <button onClick={() => window.location.reload()}>Retry</button>
     </p> : isLoading || user.isPending || query.isLoading ? <p role="status">Reading both years…</p>
       : group && !valid ? <p className={styles.sheet}>Select 2–50 available profiles for Group Wrapped.</p>
       : !data ? <p className={styles.sheet}>No completed profiles here. <Link href="/data?tab=profiles">Check monitored profiles</Link></p> : <>
+        {data.catalogue && data.catalogue.reviews !== 'pinned' && <p role="status" className={styles.sheet}>
+          {data.catalogue.reviews === 'provider_only' ? 'Provider metadata only. Local corrections are not loaded.'
+            : 'Local catalogue corrections have no verified checksum.'}
+        </p>}
         <div className={styles.program}>
           <ChapterIndex chapters={chapters} index={index} href={href} through={data.current.through} />
           <div className={styles.content}>

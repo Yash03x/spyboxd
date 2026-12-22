@@ -353,6 +353,18 @@ test('inspect exact labels, source links, untagged films and scoped diary links'
   await installApiMocks(page);
   await page.goto(wrapped + '&subject=alpha&chapter=microgenres');
   const view = report(page);
+  await view.getByRole('button', { name: '1 on multiple films' }).click();
+  const chooser = page.getByRole('dialog', { name: 'Films behind the numbers' });
+  await expect(chooser.getByRole('button', { name: /Drama · island/ })).toBeVisible();
+  await expect(chooser.getByRole('button', { name: /Drama · ghost/ })).toHaveCount(0);
+  await chooser.getByRole('button', { name: '2025 · Multiple films' }).click();
+  await chooser.getByRole('button', { name: /Drama · island/ }).click();
+  await expect(chooser.getByRole('button', { name: '2025 · 5 films' })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await view.getByRole('button', { name: '1 on one film' }).click();
+  await expect(chooser.getByRole('button', { name: /Drama · ghost/ })).toBeVisible();
+  await expect(chooser.getByRole('button', { name: /Drama · island/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   const browse = view.getByRole('button', { name: /Search .* themes/ });
   await browse.click();
   const dialog = page.getByRole('dialog', { name: 'Films behind the numbers' });

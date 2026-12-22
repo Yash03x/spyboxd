@@ -130,3 +130,29 @@ def test_invalid_reviews_never_produce_partial_or_uncited_credits(tmp_path):
     assert load_film_reviews(path) == {}
     path.write_text("{")
     assert load_film_reviews(path) == {}
+
+
+def test_catalogue_rules_are_exact_and_pinned(tmp_path):
+    import json
+    from hashlib import sha256
+    from services import content_traits as traits
+
+    path = tmp_path / "reviews.json"
+    assert traits.read_catalogue(path) == ({}, "provider_only")
+    item = {"letterboxd_id": "51", "tmdb_id": 82, "exclude_keywords": ["scene name"], "synopsis": ["island"]}
+    path.write_text(json.dumps([item]))
+    assert traits.read_catalogue(path)[1] == "unverified"
+    path.with_suffix(".sha256").write_text(sha256(path.read_bytes()).hexdigest())
+    reviews, status = traits.read_catalogue(path)
+    assert status == "pinned"
+    review = reviews["movie", 82, "51"]
+    keywords = ["  scene name", "SCENE name sequel", "admiring", "suspenseful", "parallel universe",
+                "warriors", "warrior", "gho\u200bst writer", "drama · conflict", "tv movie"]
+    terms = ["ghost writer", "island", "parallel universe", "scene name sequel", "warrior"]
+    assert film_themes(keywords, review) == film_themes(keywords[::-1], review) == terms
+    assert "scene name" in film_themes(keywords)
+    assert microgenres(["TV Movie", "Drama"], terms) == ["Drama · " + t for t in terms]
+    path.write_text(json.dumps([{**item, "tmdb_id": 83}]))
+    assert traits.read_catalogue(path) == ({}, "invalid")
+    path.unlink()
+    assert traits.read_catalogue(path) == ({}, "invalid")

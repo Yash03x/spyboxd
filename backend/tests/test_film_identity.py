@@ -107,9 +107,32 @@ def test_verified_tv_replacement_clears_old_metadata_and_keeps_stable_key():
         candidate, = _select_candidates(db, region="DE", now=NOW, refresh=True,
                                           limit=None, movie_ids=None, language="en")
         assert candidate.tv_id == 84 and candidate.proof == LINK
-        _prepare_candidate(client, candidate, language="en")
+        refreshed = _prepare_candidate(client, candidate, language="en")
         client.get_movie_details.assert_not_called()
+        with pytest.raises(ValueError, match="keywords"), db.begin_nested():
+            _persist_prepared(db, replace(refreshed, details={**refreshed.details, "keywords": {}}), **kwargs)
+        assert meta.keywords == [{"name": "steps"}]
+        assert meta.raw_payload["details"]["keywords"]["results"] == meta.keywords
+        _persist_prepared(db, refreshed, **kwargs)
     engine.dispose()
+
+
+@pytest.mark.parametrize("change", [
+    {"runtime": 0}, {"runtime": 120}, {"original_language": "en"}, {"genres": []},
+    {"origin_country": ["FR"]}, {"production_countries": []}, {"credits": {"cast": [{}]}},
+    {"keywords": {"keywords": [{"name": "daytime"}]}},
+])
+def test_refresh_does_not_replace_good_metadata_with_partial_or_conflicting_payloads(change):
+    from services.tmdb_enrichment import _guard_catalogue_refresh, build_enrichment_values
+
+    row = dict(runtime=90, original_language="fr", genres=[{"name": "Drama"}],
+               origin_country=["FR", "CA"], production_countries=[{"iso_3166_1": "FR"}],
+               credits={"cast": [{"name": "Example"}]}, keywords={"keywords": [{"name": "night"}]})
+    previous = MovieEnrichment(**build_enrichment_values(row))
+    expanded = {**row, "origin_country": ["CA", "FR"], "keywords": {"keywords": ["Night", "island"]}}
+    _guard_catalogue_refresh(previous, build_enrichment_values(expanded))
+    with pytest.raises(ValueError, match="Catalogue review required"):
+        _guard_catalogue_refresh(previous, build_enrichment_values({**row, **change}))
 
 
 def test_movie_id_disappears_only_exact_episode_accepted():

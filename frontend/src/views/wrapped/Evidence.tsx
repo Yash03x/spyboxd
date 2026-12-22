@@ -85,7 +85,12 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
   const years = periods(data);
   const all = useMemo(() => selected || target.field === 'films' ? [] : choices(data, target.field), [data, selected, target.field]);
   const term = search.trim().toLowerCase();
-  const labels = term ? all.filter(([name]) => name.toLowerCase().includes(term)) : all;
+  const labels = all.filter(([name, counts]) => {
+    const n = counts[target.past ? 1 : 0];
+    if (target.frequency === 'recurring' && n < 2) return false;
+    if (target.frequency === 'singletons' && n !== 1) return false;
+    return !term || name.toLowerCase().includes(term);
+  });
   const samples = selected ? years.map((y, i) => matching(y, years[1 - i], target)) : [[], []];
   const index = target.past ? 1 : 0;
   const year = years[index];
@@ -119,6 +124,15 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
           placeholder={selected ? 'Search contributing films' : 'Find a label'} />
       </label>
     </div>
+    {!selected && target.frequency && <div className={styles.selected}>
+      <div className={styles.years}>
+        {years.map((y, i) => <button key={y.year} type="button" aria-pressed={i === index}
+          onClick={() => reset({ ...target, past: i === 1 })}>
+          {y.year} · {target.frequency === 'recurring' ? 'Multiple films' : 'One film'}
+        </button>)}
+      </div>
+      <button type="button" onClick={() => reset({ field: target.field })}>Show all labels</button>
+    </div>}
     {selected ? <div className={styles.selected}>
       {target.field !== 'films' && <button type="button" onClick={() => reset({ field: target.field })}>‹ All labels</button>}
       {target.contribution && <button type="button" onClick={() => reset({ field: 'films', past: target.past })}>‹ All diary films</button>}
@@ -147,7 +161,7 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
         {!films.length && <p className={styles.help}>{term ? 'No matching titles.' : 'No films recorded for this selection.'}</p>}
       </> : <>
         {labels.slice(0, limit).map(([label, counts]) => <button className={styles.option} key={label} type="button"
-          onClick={() => reset({ field: target.field, label, past: !counts[0] })}>
+          onClick={() => reset({ field: target.field, label, past: target.frequency ? target.past : !counts[0] })}>
           <span>{label}</span><b>{counts[0]}</b><span>{counts[1]}</span>
         </button>)}
         {!labels.length && <p className={styles.help}>No matching labels. Some films have incomplete metadata.</p>}
@@ -183,7 +197,7 @@ function FilmRow({ data, year, film, target }: {
   const sourceLinks = [
     { href: film.origin_source, label: 'Origin source' },
     { href: film.genre_source, label: 'Genre source' },
-    { href: film.runtime_source, label: 'Runtime source' },
+    { href: film.runtime_source, label: film.runtime_basis ?? 'Runtime source' },
     { href: film.language_source, label: 'Language source' },
     { href: film.tmdb_url, label: key && !source ? 'TMDB keyword' : 'TMDB credits' },
   ].filter(({ href }) => href && href !== source?.url);

@@ -5,6 +5,7 @@ dataset. A category never implies a mood, a review sentiment, or a prediction.
 """
 
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import logging
 from pathlib import Path
@@ -24,7 +25,38 @@ THEME_EXCLUSIONS = {
     "semi-prequel", "unofficial remake", "remakes", "horror remake", "inspired by real events",
     "modern day adaptation", "official adaptation", "foreign language adaptation",
     "stage adaptation", "musical adaptation",
+    # Collection/format and studio metadata describe a release, not its plot.
+    "cop universe", "cornetto trilogy", "cult film", "dark universe", "dc animated movie universe (dcamu)",
+    "dc animated universe (dcau)", "dc extended universe (dceu)", "dc universe (dcu)", "disney",
+    "film series", "imax 3d", "independent film", "lokesh cinematic universe (lcu)",
+    "maddock horror comedy universe (mhcu)", "marvel cinematic universe (mcu)",
+    "mikhael extended universe (meu)", "miniseries", "mirai collection", "oscar winner", "pixar",
+    "prasanth varma cinematic universe", "sonic universe", "sujeeth cinematic universe", "trilogy",
+    "tv movie", "wayfarer cinematic universe (wcu)", "weekend cinematic universe (wcu)",
 }
+
+# Exact labels, not substring matching. "Suspenseful" is a tone, whereas
+# "suspense thriller" and "parallel universe" are legitimate subjects.
+TONE_LABELS = {
+    "absurd", "admiring", "adoring", "affectation", "aggressive", "ambiguous", "ambivalent", "amused",
+    "angry", "antagonistic", "anxious", "apathetic", "appreciative", "assertive", "audacious", "awestruck",
+    "baffled", "bewildered", "bitter", "bittersweet", "bleak", "blunt", "bold", "calm", "candid", "casual",
+    "cautionary", "celebratory", "charming", "cheerful", "cliché", "comforting", "compassionate",
+    "complex", "complicated", "critical", "cruel", "cynical", "defiant", "depressed", "depressing",
+    "desolate", "desperate", "disgusted", "distressing", "disturbed", "dramatic", "dreary", "earnest",
+    "embarrassed", "emotional", "emotional and touching", "empathetic", "enigmatic", "enthusiastic",
+    "euphoric", "excited", "exciting", "exhilarated", "exuberant", "familiar", "fast-paced", "feelgood",
+    "foreboding", "frantic", "frightened", "frustrated", "furious", "gentle", "gloomy", "grand", "grim",
+    "gritty", "harsh", "heartfelt", "hilarious", "hopeful", "hopeless", "horrified", "imaginative",
+    "incredulous", "indifferent", "inspirational", "inspiring", "intense", "intimate", "introspective",
+    "joyful", "joyous", "loving", "meditative", "melancholic", "melancholy", "melodramatic", "mischievous",
+    "mocking", "moody", "mysterious", "nervous", "nostalgic", "offensive", "ominous", "optimistic",
+    "pathetic", "playful", "powerful", "provocative", "reflective", "relaxed", "ridiculous", "sad",
+    "sarcastic", "sentimental", "shocking", "silly", "sincere", "somber", "surreal", "suspenseful",
+    "suspicious", "sympathetic", "tense", "thought provoking", "thoughtful", "tragic", "understated",
+    "uplifting", "vibrant", "visceral", "whimsical", "witty", "wry",
+}
+THEME_EXCLUSIONS.update(TONE_LABELS)
 
 # Explicit aliases only. Removing punctuation indiscriminately joins unrelated words.
 ALIASES = {
@@ -47,6 +79,29 @@ ALIASES = {
     "romantic comedy": "romcom", "ghosts": "ghost", "coming-of-age": "coming of age",
     "office romance": "workplace romance", "break-up": "breakup", "child labor": "child labour",
     "teen romance": "teenage romance", "teenage love": "teenage romance",
+    "mutants": "mutant",
+    "warriors": "warrior",
+    "burglars": "burglar",
+    "soldiers": "soldier",
+    "dream": "dreams",
+    "lies": "lie",
+    "sexual desires": "sexual desire",
+    "drug": "drugs",
+    "nightmares": "nightmare",
+    "hallucinations": "hallucination",
+    "nezha": "ne zha",
+    "business partners": "business partner",
+    "college admissions": "college admission",
+    "corrupt officials": "corrupt official",
+    "covert operations": "covert operation",
+    "evil spirits": "evil spirit",
+    "undercover agents": "undercover agent",
+    "childhood friend": "childhood friends",
+    "best friends": "best friend",
+    "giant worms": "giant worm",
+    "gunfights": "gunfight",
+    "stolen cars": "stolen car",
+    "unsolved murders": "unsolved murder",
     "con man": "con artist", "doppelgängers": "doppelgänger",
     "childhood sweethearts": "childhood sweetheart", "study abroad": "studying abroad",
     "family secret": "family secrets", "meet the parents": "meeting the parents",
@@ -115,6 +170,7 @@ class FilmReview:
     origin: OriginReview | None = None
     language: LanguageReview | None = None
     runtime: tuple[int, str] | None = None
+    exclude_keywords: frozenset[str] = frozenset()
 
     def runtime_for(self, provider):
         if provider and provider > 0:
@@ -137,7 +193,8 @@ class FilmReview:
 
 
 def _theme_key(value):
-    key = " ".join(normalize("NFKC", value).casefold().split())
+    text = normalize("NFKC", value).replace("\u200b", "").replace("\ufeff", "").replace("\u00ad", "")
+    key = " ".join(text.casefold().split())
     return "" if key in THEME_EXCLUSIONS or key.startswith("based on ") else key
 
 
@@ -210,32 +267,54 @@ def _read_review(record):
                 or not 1 <= credit["minutes"] <= 10080):
             raise ValueError
         runtime = (credit["minutes"], _source_url(credit.get("url")))
-    if not sources and not genres and not origin and not language and not runtime:
+    excluded = frozenset()
+    if "exclude_keywords" in record:
+        # Exact title-specific provider labels. They never suppress an editorial
+        # addition, a different spelling or the same label on another film.
+        values = record["exclude_keywords"]
+        if (kind == "letterboxd" or not isinstance(values, list) or not 1 <= len(values) <= 64
+                or not all(isinstance(s, str) and 0 < len(s) <= 100 and _theme_key(s) for s in values)):
+            raise ValueError
+        excluded = frozenset(_theme_key(s) for s in values)
+        if any(excluded.intersection(terms) for terms, _, _ in sources):
+            raise ValueError
+    if not sources and not genres and not origin and not language and not runtime and not excluded:
         raise ValueError
-    return (kind, mid, lid), FilmReview(genres, url if genres else None, tuple(sources), episode_url, origin, language, runtime)
+    return (kind, mid, lid), FilmReview(genres, url if genres else None, tuple(sources), episode_url, origin, language, runtime, excluded)
 
 
-def load_film_reviews(path: Path):
+THEME_RULES = "film-themes-v2"
+
+
+def read_catalogue(path: Path):
     """Read public film identifiers and cited credits, never profiles or free-form notes."""
     reviews = {}
     try:
-        entries = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(entries, list):
+        pin = path.with_suffix(".sha256")
+        if not path.exists() and not pin.exists():
+            return {}, "provider_only"
+        raw = path.read_bytes()
+        if pin.exists() and pin.read_text(encoding="ascii").strip() != sha256(raw).hexdigest():
+            raise ValueError
+        entries = json.loads(raw.decode("utf-8"))
+        if not isinstance(entries, list) or not entries:
             raise ValueError
         for record in entries:
             key, review = _read_review(record)
             if key in reviews:
                 raise ValueError
             reviews[key] = review
-    except FileNotFoundError:
-        return {}
+        return reviews, "pinned" if pin.exists() else "unverified"
     except (OSError, ValueError, TypeError, RecursionError):
-        logging.getLogger(__name__).warning("Invalid local theme catalogue; showing provider tags only")
-        return {}
-    return reviews
+        logging.getLogger(__name__).error("Catalogue review register or checksum invalid; Wrapped is unavailable")
+        return {}, "invalid"
 
 
-FILM_REVIEWS = load_film_reviews(_REVIEW_PATH)
+def load_film_reviews(path: Path):
+    return read_catalogue(path)[0]
+
+
+FILM_REVIEWS, REVIEW_STATUS = read_catalogue(_REVIEW_PATH)
 _EMPTY_REVIEW = FilmReview()
 
 
@@ -271,7 +350,7 @@ def theme_evidence(keywords, review: FilmReview = _EMPTY_REVIEW):
     raw = set()
     for name in catalogue_labels(keywords):
         key = _theme_key(name)
-        if not key:
+        if not key or key in review.exclude_keywords or "·" in key:
             continue
         label = ALIASES.get(key, key)
         raw.add(key)
@@ -297,4 +376,5 @@ def film_themes(keywords, review: FilmReview = _EMPTY_REVIEW):
 
 def microgenres(genres, themes):
     return [f"{genre} · {theme}" for genre in catalogue_labels(genres)
+            if genre.casefold() != "tv movie" and "·" not in genre
             for theme in catalogue_labels(themes) if genre.casefold() != theme.casefold()]

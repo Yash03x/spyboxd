@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 from statistics import mean, median
 
 from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
-from services.content_traits import catalogue_labels, film_review, microgenres, theme_evidence
+from services.content_traits import REVIEW_STATUS, THEME_RULES, catalogue_labels, film_review, microgenres, theme_evidence
 from services.countries import COUNTRY_TRAITS, country_traits
 from services.film_artwork import backdrop_url, film_poster_url
 from services.insights import InsightRequestError, InsightsService
@@ -25,6 +26,26 @@ def _tmdb_url(row):
     return None
 
 
+def _runtime_evidence(row, minutes, source):
+    """Distinguish a catalogue credit from a sum of regular episodes."""
+    if not minutes:
+        return None, None
+    if source:
+        return source, "Reviewed runtime"
+    proof = row.film_link if isinstance(row.film_link, dict) else {}
+    target = row.tmdb_tv_id or row.tmdb_episode_id
+    if target and str(row.letterboxd_id).isascii() and str(row.letterboxd_id).isdigit() and (
+        proof.get("letterboxd_id"), proof.get("media_type"), proof.get("tmdb_id"), proof.get("runtime_minutes")
+    ) == (row.letterboxd_id, "tv" if row.tmdb_tv_id else "episode", target, minutes):
+        return f"https://letterboxd.com/film/film:{row.letterboxd_id}/", "Letterboxd runtime"
+    season = row.season_runtime if isinstance(row.season_runtime, dict) else {}
+    episodes = season.get("episode_minutes")
+    if (row.tmdb_tv_id and season.get("season_id") and isinstance(episodes, list) and episodes
+            and all(type(n) is int and n > 0 for n in episodes) and sum(episodes) == season.get("total") == minutes):
+        return f"{_tmdb_url(row)}/season/1", "Season 1 total"
+    return None, "TMDB runtime" if row.tmdb_id or row.tmdb_episode_id else "Stored runtime"
+
+
 def _films(db, ids):
     """One metadata row per subject film; peer-only titles never leave the query."""
     if not ids:
@@ -34,6 +55,8 @@ def _films(db, ids):
         db.query(
             Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
             meta.runtime_minutes, meta.genres,
+            meta.raw_payload["_spyboxd"]["film_link"].label("film_link"),
+            meta.raw_payload["_spyboxd"]["season_runtime"].label("season_runtime"),
             func.coalesce(meta.origin_countries, meta.raw_payload["details"]["origin_country"]).label("origins"),
             Movie.poster_url, meta.poster_path, meta.backdrop_path,
             meta.production_countries, meta.original_language, meta.keywords, meta.release_date,
@@ -53,9 +76,11 @@ def _films(db, ids):
         origins, origin_source = review.origin_for(row.origins)
         language, language_source = review.language_for(row.original_language)
         minutes, runtime_source = review.runtime_for(row.runtime_minutes)
+        runtime_source, runtime_basis = _runtime_evidence(row, minutes, runtime_source)
         country_labels, codes = country_traits(origins, row.production_countries)
         films[row.id] = {
             "title": row.title, "year": row.release_year, "minutes": minutes, "runtime_source": runtime_source,
+            "runtime_basis": runtime_basis,
             "poster_url": film_poster_url(row, row), "backdrop_url": backdrop_url(row.backdrop_path),
             "release": row.release_date, "audience": row.letterboxd_rating_count,
             "crowd": row.letterboxd_average_rating or None,
@@ -112,9 +137,17 @@ def _taste(unique_ids, films, latest):
         result[dimension] = {
             "known_films": known, "distinct": len(titles),
             "top": [{"label": k, "films": len(titles[k])} for k in ranked[:limit]],
-            "highest": [{"label": k, "average": round(score, 2), "films": n} for k, score, n in rated[:limit]],
+            "highest": [{"label": k, "average": float(round(score, 2)), "films": n} for k, score, n in rated[:limit]],
         }
         if dimension in ("themes", "microgenres"):
+            # Count the entire eligible population, not just the first page.
+            result[dimension].update(
+                singletons=sum(len(ids) == 1 for ids in titles.values()),
+                recurring=sum(len(ids) >= 2 for ids in titles.values()),
+                top_ties=sum(len(titles[k]) == len(titles[ranked[0]]) for k in ranked),
+                eligible=len(rated),
+                highest_ties=sum(score == rated[0][1] for _, score, _ in rated),
+            )
             labels = dict.fromkeys(ranked[:limit] + [k for k, _, _ in rated[:limit]])
             result[dimension]["examples"] = {
                 k: [label(films[i]) for i in titles[k][:5]] for k in labels
@@ -140,12 +173,12 @@ def _catalogue_evidence(watches, films, latest, first_dates, last_dates, contrib
         "rating": round(latest[key], 4) if key in latest else None,
         **{field: films[key][field] for field in (
             "minutes", "poster_url", "letterboxd_id", "tmdb_url", "genre_source", "origin_source",
-            "runtime_source", "language_source", "no_spoken_language", "traits", "theme_sources",
+            "runtime_source", "runtime_basis", "language_source", "no_spoken_language", "traits", "theme_sources",
         )},
     } for key, n in watches.items()]
 
 
-def _film_scores(events):
+def _film_scores(events, *, exact=False):
     # For groups, each person's last rated entry contributes exactly once.
     last = {}
     for row in events:
@@ -154,6 +187,9 @@ def _film_scores(events):
     scores = defaultdict(list)
     for (_, movie_id), rating in last.items():
         scores[movie_id].append(rating)
+    if exact:
+        # Keep ties exact when different numbers of viewers rated each film.
+        return {i: mean(Fraction(r) for r in values) for i, values in scores.items()}
     return {i: mean(values) for i, values in scores.items()}
 
 
@@ -253,7 +289,7 @@ def _year(end, events, members, subject, films, activity):
             **_title(films[key]), "rating": round(latest[key], 2), "movie_id": key,
             "poster_url": films[key]["poster_url"], "backdrop_url": films[key]["backdrop_url"],
         } for key in top_rated],
-        "taste": _taste(watches, films, latest),
+        "taste": _taste(watches, films, _film_scores(events, exact=True)),
         "evidence": _catalogue_evidence(watches, films, latest, first_dates, last_dates, contributions),
         "activity": summarize_activity(activity, events, end),
         "releases": releases(watches, latest, films, end.year),
@@ -279,6 +315,8 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
         if person is None:
             raise InsightRequestError("Choose a completed profile in this scope.", status_code=403)
 
+    if REVIEW_STATUS == "invalid":
+        raise InsightRequestError("Catalogue corrections could not be verified.", status_code=503)
     end = min(today, date(year, 12, 31))
     previous_end = date(year - 1, 12, 31)
     event = WatchEvent
@@ -316,6 +354,7 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     before = [r for r in selected if r.watched_date.year == year - 1]
     current, previous = summarize(end, now), summarize(previous_end, before)
     return {
+        "catalogue": {"rules": THEME_RULES, "reviews": REVIEW_STATUS},
         "subject": name or "Group", "minimum_shared": MIN_SHARED,
         "unseen": unseen,
         "group": list(names.values()) if group else [],

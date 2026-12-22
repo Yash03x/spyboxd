@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Pair, Trait, WrappedReport, WrappedYear } from '../../services/wrappedApi';
 import { Inspect } from './Evidence';
-import { date, dimensions, pairName, signed, title, traitName } from './summary';
+import { count, date, dimensions, pairName, signed, title, traitName } from './summary';
 import styles from './Wrapped.module.css';
 
 type Props = { data: WrappedReport; print?: boolean };
@@ -27,16 +27,22 @@ export function Microgenres({ data, print }: Props) {
   return <>
     <div className={styles.ticket}>
       <div>
-        <h2>Most watched microgenre</h2>
+        <h2>{lead?.films === 1 ? 'One-film combinations' : 'Most watched microgenre'}</h2>
         <p className={styles.feature}>{lead?.label ?? 'Not enough metadata'}</p>
-        {lead && <p className={styles.story}>{lead.films} of {tags.known_films} tagged films.{lead.films === tags.top[1]?.films && ' Tied at the top.'}</p>}
-        <p>{tags.distinct} distinct {tags.distinct === 1 ? 'combination' : 'combinations'} · {tags.known_films} of {y.films} films tagged.</p>
-        <p className={styles.note}>A microgenre pairs a genre with a recorded theme. Spyboxd uses filtered keywords and reviewed additions, independent of Nanocrowd.</p>
+        {lead && <p className={styles.story}>{count(lead.films)} of {count(tags.known_films)} tagged {tags.known_films === 1 ? 'film' : 'films'}.{tags.top_ties != null && tags.top_ties > 1 && ' One of ' + count(tags.top_ties) + ' tied.'}</p>}
+        <p>{count(tags.distinct)} distinct {tags.distinct === 1 ? 'combination' : 'combinations'} · {count(tags.known_films)} of {count(y.films)} films tagged.</p>
+        {tags.recurring != null && tags.singletons != null && tags.distinct > 0 && <p>
+          <Inspect field="microgenres" frequency="recurring">{count(tags.recurring)} on multiple films</Inspect>
+          {' · '}<Inspect field="microgenres" frequency="singletons">{count(tags.singletons)} on one film</Inspect>
+        </p>}
+        <p className={styles.note}>Spyboxd pairs each genre with each recorded theme on a film. These combinations can overlap. They are not separate viewing habits or official Nanocrowd genres.</p>
       </div>
       <div>
         <h2>Highest rated microgenre</h2>
         <p className={styles.feature}>{tags.highest[0]?.label ?? 'No qualifying tag'}</p>
-        {tags.highest[0] && <p className={styles.story}>{tags.highest[0].average} ★ across {tags.highest[0].films} rated films.</p>}
+        {tags.highest[0] && <p className={styles.story}>{tags.highest[0].average} ★ across {tags.highest[0].films} rated films.
+          {tags.highest_ties != null && tags.highest_ties > 1 && ' One of ' + count(tags.highest_ties) + ' tied at this score.'}</p>}
+        {tags.eligible != null && <p className={styles.note}>{count(tags.eligible)} {tags.eligible === 1 ? 'combination' : 'combinations'} with at least three rated films. Ties use unrounded scores.</p>}
         {shift && <p>Recorded only in {y.year}: {shift.new_count} combinations. Only in {before.year}: {shift.gone_count}.</p>}
         {!!y.cinema.rare.length && <p className={styles.note}>Rare in this diary: {y.cinema.rare.map(t => t.label + ' (' + t.films + ')').join(' / ')}</p>}
       </div>
@@ -50,7 +56,7 @@ export function Microgenres({ data, print }: Props) {
           {y.films - themes.known_films} films without themes
         </Inspect>}
       </div>
-      <small>Theme coverage: {themes.known_films} of {y.films} films in {y.year} · {before.taste.themes.known_films} of {before.films} in {before.year}. A tag can be missing even when a film fits.</small>
+      <small>Theme coverage: {count(themes.known_films)} of {count(y.films)} films in {y.year} · {count(before.taste.themes.known_films)} of {count(before.films)} in {before.year}. Filtered keywords and reviewed additions can still miss a theme.</small>
       <p>Up to 20 per ranking and five example films per tag. Each film counts once. Averages need three rated films and use the last rating per person per film, averaged across viewers.</p>
       <TagList trait={tags} field="microgenres" />
       {([['Highest rated microgenres', tags, true], ['Most watched themes', themes, false], ['Highest rated themes', themes, true]] as const).map(([name, trait, rated]) =>

@@ -191,7 +191,10 @@ three or more raters (two for a pair), counting each person's last score once.
 **Taste** and **Microgenres** rank distinct films. Highest-rated labels need
 three rated films, weighting films equally after averaging viewers. Spyboxd
 pairs a film's recorded genres with its normalized themes, independently of
-Nanocrowd. Changes compare recorded labels, not lifetime discoveries. Missing
+Nanocrowd. Counts include one-film combinations, which are broken out from
+those on multiple films. The ties shown include all labels, not just those in
+the top 20, and use exact means before display rounding. Changes compare
+recorded labels, not lifetime discoveries. Missing
 tags cannot prove that a story lacked a theme. The country map
 shows presence, not volume; the ranked list also includes unmapped places.
 The local outline is derived from [Natural Earth 1:110m countries v5.1.2](https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson)
@@ -291,6 +294,11 @@ without a TMDB ID. Do not copy parent series metadata onto individual episodes.
 
 - `synopsis`: short reviewed theme labels anchored to the specific entry, not
   text from the synopsis. An optional `review` has `source`, `url` and `themes`.
+- `exclude_keywords`: exact, normalized, film-specific provider labels that
+  refer to a title or a credit instead of a subject. This is not a pattern
+  match and never excludes these words across other films. The shared rules
+  filter non-plot labels and normalize explicit aliases. A TV Movie format
+  stays in the genre list but does not produce microgenre combinations.
 - `letterboxd_genres` or a movie's `genre_credit` (`url`, `genres`) fills an
   empty genre list only. Provider genres take precedence when available.
 - `language` needs the raw `previous` code (or null), reviewed `code` and
@@ -305,9 +313,16 @@ without a TMDB ID. Do not copy parent series metadata onto individual episodes.
   `countries` for conflicting evidence, not an arbitrary first country.
 
 Keep profile names, personal tags and review text out of these records.
-Back up separately from the database, restart the API after validation and
-check coverage again. A duplicate identity or malformed catalogue disables
-the entire local overlay; the underlying provider cache is never rewritten.
+Back up separately from the database. Keep a `reviewed-themes.sha256`
+file next to the register containing its reviewed SHA-256 digest (hex only).
+Only pin a new digest after reviewing the diff. Restart the API after validation
+and check coverage again. A duplicate identity, malformed register or mismatched
+pin prevents Wrapped from returning an uncorrected edition. With no register
+and no pin, provider-only installations remain usable with a notice. A digest
+checks reproducibility, not editorial truth. Normal enrichment also refuses
+same-title replacements that remove existing genres, keywords, countries or
+all named cast or crew, or change recorded origin, runtime or primary language.
+Review the provider response and edition before reconciling such conflicts.
 
 For release checks, run backend tests against a **separate disposable database**
 using `SPYBOXD_TEST_DATABASE_URL`; never point that variable at the live database.

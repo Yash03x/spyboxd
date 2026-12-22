@@ -487,3 +487,44 @@ def test_language_evidence_distinguishes_silence_from_missing(diary, monkeypatch
     assert y["runtime_minutes"] == 246 and y["timed_watches"] == 2
     assert y["evidence"][1]["no_spoken_language"] is True
     assert y["evidence"][2]["contributions"]["unknown_language"] == 1
+
+
+def test_tag_ties_include_labels_beyond_preview_and_one_offs(diary):
+    service, add = diary
+    common = [f"theme {i}" for i in range(25)]
+    for i in range(1, 4):
+        service.db.add(MovieEnrichment(movie_id=i, genres=["Drama"], keywords=[*common, f"label {i}"]))
+        add(1, i, 3.5)
+    tags = run(service)["current"]["taste"]["microgenres"]
+    assert tags["singletons"] == 3 and tags["recurring"] == 25
+    assert tags["top_ties"] == tags["highest_ties"] == tags["eligible"] == 25
+    assert len(tags["highest"]) == 20
+    assert tags["distinct"] == tags["singletons"] + tags["recurring"]
+
+
+def test_runtime_basis_follows_identity_not_just_number(diary):
+    service, add = diary
+    for i in (1, 2, 3):
+        film = service.db.get(Movie, i)
+        film.tmdb_tv_id, film.letterboxd_id = i, str(i)
+        proof = {"film_link": {"letterboxd_id": "1", "media_type": "tv", "tmdb_id": 1, "runtime_minutes": 60},
+                 "season_runtime": {"season_id": 23, "episode_minutes": [30, 30], "total": 60}}
+        if i == 3:
+            proof["season_runtime"]["episode_minutes"] = [20]
+        service.db.add(MovieEnrichment(movie_id=i, runtime_minutes=60, raw_payload={"_spyboxd": proof}))
+        add(1, i)
+    films = run(service)["current"]["evidence"]
+    assert films[0]["runtime_source"] == "https://letterboxd.com/film/film:1/"
+    assert films[1]["runtime_source"] == "https://www.themoviedb.org/tv/2/season/1"
+    assert films[2]["runtime_source"] is None and films[2]["runtime_basis"] == "Stored runtime"
+
+
+def test_invalid_catalogue_stops_wrapped_after_scope_check(diary, monkeypatch):
+    service, _ = diary
+    monkeypatch.setattr("services.wrapped.REVIEW_STATUS", "invalid")
+    with pytest.raises(InsightRequestError) as err:
+        run(service)
+    assert err.value.status_code == 503
+    with pytest.raises(InsightRequestError) as err:
+        run(service, profiles=["bravo"])
+    assert err.value.status_code == 403

@@ -81,7 +81,7 @@ function catalogueCsv(data: WrappedReport) {
   const films = years.map(y => new Map(y.evidence.map(f => [f.movie_id, f.rating])));
   return toCsv(['Profile', 'Diary year', 'Film', 'Release year', 'Letterboxd film ID', 'TMDB',
     'Watches', 'First watch', 'Last watch', 'Rating', 'Minutes', ...keys.map(traitName), 'Origin source', 'Genre source', 'Language source', 'Runtime source', 'No spoken language', 'Theme evidence',
-    'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years'],
+    'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years', 'Runtime basis'],
   years.flatMap((y, index) => y.evidence.map(f => [
     data.group.length ? data.group.join(' / ') : data.subject, y.year, f.title, f.year, f.letterboxd_id,
     f.tmdb_url, f.watches, f.first, f.last, f.rating, f.minutes,
@@ -98,6 +98,7 @@ function catalogueCsv(data: WrappedReport) {
     }).join(' | ')),
     films[1 - index].has(f.movie_id) ? 'Yes' : 'No',
     f.rating != null && films[1 - index].get(f.movie_id) != null ? 'Yes' : 'No',
+    f.runtime_basis ?? '',
   ])));
 }
 

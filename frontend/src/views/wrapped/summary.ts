@@ -49,6 +49,7 @@ export function headline({ group, current: now, previous: before }: WrappedRepor
 }
 
 export type InspectTarget = {
+  frequency?: 'recurring' | 'singletons';
   contribution?: string; metric?: string; byWatch?: boolean;
   field: TraitKey | 'films'; label?: string; past?: boolean; rated?: boolean; missing?: boolean; all?: boolean;
 };
@@ -192,6 +193,8 @@ export function stats(data: WrappedReport): Row[] {
     row('Films with ' + name, y => y.taste[dim].known_films, { field: dim, all: true });
     row('Top ' + name + ' · films', y => y.taste[dim].top.map(t => t.label + ' (' + t.films + ')').join(', ') || null);
   }
+  row('Microgenres on multiple films', y => y.taste.microgenres.recurring, { field: 'microgenres', frequency: 'recurring' });
+  row('Microgenres on one film', y => y.taste.microgenres.singletons, { field: 'microgenres', frequency: 'singletons' });
   row('No spoken language · films', y => y.no_spoken_language, 'no_spoken_language');
   row('Language unknown · films', y => y.unknown_language, 'unknown_language');
   row('Films without a verified origin', unknownOrigins, { field: 'origins', missing: true });

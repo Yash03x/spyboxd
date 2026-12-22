@@ -5,6 +5,7 @@ type Extremes = Film & { minutes: number | null };
 export type Trait = {
   known_films: number;
   distinct: number;
+  singletons?: number; recurring?: number; eligible?: number; top_ties?: number; highest_ties?: number;
   highest: Leader[];
   examples?: Record<string, string[]>;
   top: Array<{ label: string; films: number }>;
@@ -40,7 +41,7 @@ export type FilmEvidence = Film & {
   watches: number; rating: number | null; first: string; last: string;
   contributions: Record<string, number>;
   traits: Partial<Record<TraitKey, string[]>>;
-  runtime_source?: string | null; language_source?: string | null; no_spoken_language?: boolean;
+  runtime_basis?: string | null; runtime_source?: string | null; language_source?: string | null; no_spoken_language?: boolean;
   origin_source?: string | null; genre_source?: string | null;
   theme_sources: Record<string, { kind: 'alias' | 'subtype' | 'reviewed'; source: string; url?: string }>;
 };
@@ -126,6 +127,7 @@ export interface WrappedYear {
 }
 
 export interface WrappedReport {
+  catalogue?: { rules: string; reviews: 'pinned' | 'provider_only' | 'unverified' };
   subject: string;
   unseen: Array<Film & { rating: number; ratings: number | null }>;
   group: string[];

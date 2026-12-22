@@ -646,6 +646,34 @@ def _prepare_candidate(
     )
 
 
+def _guard_catalogue_refresh(previous: MovieEnrichment, values: Mapping[str, Any]) -> None:
+    """A successful HTTP response can still be partial or for a different cut.
+
+    Raise inside the existing per-title savepoint. Never splice old credits
+    into a new provider document, and never carry them across a verified relink.
+    """
+    def labels(entries, key="name"):
+        names = (item.get(key) if isinstance(item, dict) else item for item in _as_list(entries))
+        return {" ".join(name.casefold().split()) for name in names if isinstance(name, str) and name.strip()}
+
+    changed = []
+    for field in ("runtime_minutes", "original_language"):
+        old = getattr(previous, field)
+        if old and old != values[field]:
+            changed.append(field)
+    origin = labels(previous.origin_countries or _as_dict(_as_dict(previous.raw_payload).get("details")).get("origin_country"))
+    if origin and origin != labels(values["origin_countries"]):
+        changed.append("origin_countries")
+    for field, key in (("keywords", "name"), ("genres", "name"), ("production_countries", "iso_3166_1")):
+        if labels(getattr(previous, field), key) - labels(values[field], key):
+            changed.append(field)
+    for role in ("cast", "crew"):
+        if labels(_as_dict(previous.credits).get(role)) and not labels(values["credits"].get(role)):
+            changed.append(role)
+    if changed:
+        raise ValueError("Catalogue review required: " + ", ".join(changed))
+
+
 def _persist_prepared(
     db: Session,
     prepared: PreparedEnrichment,
@@ -728,6 +756,8 @@ def _persist_prepared(
             values["release_date"] = _parse_iso_date(details.get("air_date"))
             values["runtime_minutes"] = prepared.link.runtime_minutes or values["runtime_minutes"]
             values["backdrop_path"] = details.get("still_path")
+        if not replacing:
+            _guard_catalogue_refresh(enrichment, values)
         for key, value in values.items():
             setattr(enrichment, key, value)
         external_ids = _as_dict(details.get("external_ids"))
