@@ -43,7 +43,7 @@ from datetime import date
 from statistics import median
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, select
 from sqlalchemy.orm import Session, aliased, load_only
 
 from database.models import (
@@ -213,7 +213,12 @@ def _watchlist_movie_ids(profile_id: int):
 
 
 
-def _group_baseline_rating(db: Session, profile_id: int) -> float:
+def _group_baseline_rating(
+    db: Session,
+    profile_id: int,
+    *,
+    authorized_profile_ids: Sequence[int],
+) -> float:
     """What a film typically scores from this circle, across everything rated.
 
     The prior has to come from general behaviour, not from the watchlist
@@ -228,6 +233,11 @@ def _group_baseline_rating(db: Session, profile_id: int) -> float:
         .join(Profile, Profile.id == ProfileFilm.profile_id)
         .filter(
             ProfileFilm.profile_id != profile_id,
+            (
+                ProfileFilm.profile_id.in_(authorized_profile_ids)
+                if authorized_profile_ids
+                else false()
+            ),
             ProfileFilm.rating.isnot(None),
             ProfileFilm.removed_at.is_(None),
             Profile.is_active.is_(True),
@@ -238,7 +248,12 @@ def _group_baseline_rating(db: Session, profile_id: int) -> float:
     return float(baseline) if baseline is not None else 0.0
 
 
-def _group_opinions(db: Session, profile_id: int) -> Dict[int, _Opinions]:
+def _group_opinions(
+    db: Session,
+    profile_id: int,
+    *,
+    authorized_profile_ids: Sequence[int],
+) -> Dict[int, _Opinions]:
     """Every *other* tracked profile's rating and like for the watchlist films.
 
     Restricted to the watchlist by subquery, so a shared movie table spanning
@@ -257,6 +272,11 @@ def _group_opinions(db: Session, profile_id: int) -> Dict[int, _Opinions]:
         .join(Profile, Profile.id == ProfileFilm.profile_id)
         .filter(
             ProfileFilm.profile_id != profile_id,
+            (
+                ProfileFilm.profile_id.in_(authorized_profile_ids)
+                if authorized_profile_ids
+                else false()
+            ),
             ProfileFilm.removed_at.is_(None),
             Profile.is_active.is_(True),
             Profile.scraping_status == "completed",
@@ -290,7 +310,11 @@ def _group_opinions(db: Session, profile_id: int) -> Dict[int, _Opinions]:
 
 
 def _candidates(
-    db: Session, profile_id: int, *, region: Optional[str] = None
+    db: Session,
+    profile_id: int,
+    *,
+    authorized_profile_ids: Sequence[int],
+    region: Optional[str] = None,
 ) -> List[_Candidate]:
     """Bulk-load the unwatched watchlist in one query, opinions in a second.
 
@@ -319,7 +343,11 @@ def _candidates(
         )
         .all()
     )
-    opinions = _group_opinions(db, profile_id)
+    opinions = _group_opinions(
+        db,
+        profile_id,
+        authorized_profile_ids=authorized_profile_ids,
+    )
     streaming = _streaming_by_movie(
         db, [int(row.movie_id) for row in rows], region=region
     )
@@ -465,17 +493,20 @@ def build_watchlist_insights(
     db: Session,
     profile: Profile,
     *,
+    authorized_profile_ids: Sequence[int],
     limit: int = DEFAULT_LIMIT,
     today: Optional[date] = None,
     region: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Rank one profile's unwatched watchlist by what its circle scored.
 
-    ``recommendations`` is ordered by ``group_average`` and then by how many
-    other members are behind that average, so a 4.5 from four people outranks a
-    4.5 from one. Every film in it has at least one other rater and no
-    ``profile_films`` row for this profile; ``group_average``, ``group_raters``
-    and ``liked_by`` are computed over *other* profiles only.
+    ``authorized_profile_ids`` is required so callers cannot silently treat the
+    whole database as the group. ``recommendations`` is ordered by
+    ``group_average`` and then by how many other authorized members are behind
+    that average, so a 4.5 from four people outranks a 4.5 from one. Every film
+    in it has at least one other rater and no ``profile_films`` row for this
+    profile; ``group_average``, ``group_raters`` and ``liked_by`` are computed
+    over authorized profiles other than the subject.
 
     ``coverage`` qualifies all of it. ``watchlist_films`` is the size of the
     unwatched candidate pool -- the denominator for everything else here, and
@@ -489,9 +520,17 @@ def build_watchlist_insights(
     than counted as new.
     """
 
+    authorized_profile_ids = tuple(
+        {int(profile_id) for profile_id in authorized_profile_ids}
+    )
     limit = _clamp_limit(limit)
     today = today or date.today()
-    candidates = _candidates(db, profile.id, region=region)
+    candidates = _candidates(
+        db,
+        profile.id,
+        authorized_profile_ids=authorized_profile_ids,
+        region=region,
+    )
 
     recommendable = [
         candidate for candidate in candidates if candidate.opinions.is_recommendable
@@ -504,7 +543,11 @@ def build_watchlist_insights(
     # honest without discarding thinly-rated films entirely. group_average and
     # group_raters are still reported verbatim, so the panel can show the real
     # figures and badge a thin verdict.
-    prior = _group_baseline_rating(db, profile.id)
+    prior = _group_baseline_rating(
+        db,
+        profile.id,
+        authorized_profile_ids=authorized_profile_ids,
+    )
 
     def confidence_weighted(candidate) -> float:
         average = candidate.opinions.group_average
