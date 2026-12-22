@@ -41,6 +41,7 @@ from math import sqrt
 from statistics import median
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from sqlalchemy import false
 from sqlalchemy.orm import Session, load_only
 
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm
@@ -160,10 +161,15 @@ def _rated_films(db: Session, profile_id: int) -> List[_RatedFilm]:
     return films
 
 
-def _group_medians(db: Session, *, exclude_profile_id: int) -> List[float]:
-    """Every *other* tracked profile's median audience size, in one query.
+def _group_medians(
+    db: Session,
+    *,
+    exclude_profile_id: int,
+    authorized_profile_ids: Sequence[int],
+) -> List[float]:
+    """Every *other* authorized profile's median audience size, in one query.
 
-    One pass over every tracked profile's rated films, grouped in memory --
+    One pass over every authorized profile's rated films, grouped in memory --
     seventeen profiles must never mean seventeen round trips. Only active,
     completed profiles count, matching the rule the rest of the app uses for a
     usable imported profile, and a profile with no film of known audience size
@@ -176,6 +182,11 @@ def _group_medians(db: Session, *, exclude_profile_id: int) -> List[float]:
         .join(Profile, Profile.id == ProfileFilm.profile_id)
         .filter(
             ProfileFilm.profile_id != exclude_profile_id,
+            (
+                ProfileFilm.profile_id.in_(authorized_profile_ids)
+                if authorized_profile_ids
+                else false()
+            ),
             ProfileFilm.removed_at.is_(None),
             ProfileFilm.rating.isnot(None),
             Movie.letterboxd_rating_count.isnot(None),
@@ -362,13 +373,16 @@ def build_obscurity_index(
     db: Session,
     profile: Profile,
     *,
+    authorized_profile_ids: Sequence[int],
     limit: int = DEFAULT_LIMIT,
 ) -> Dict[str, Any]:
     """Measure how mainstream one profile's rated films are.
 
-    ``index.median_rating_count`` is the headline: the audience size of the
-    typical film this person rated. ``percentile_vs_group`` places that median
-    among every other tracked profile's median, and ``lean`` names it.
+    ``authorized_profile_ids`` is required so callers cannot silently treat the
+    whole database as the group. ``index.median_rating_count`` is the headline:
+    the audience size of the typical film this person rated.
+    ``percentile_vs_group`` places that median among every other authorized
+    profile's median, and ``lean`` names it.
 
     ``most_obscure`` and ``most_mainstream`` are the two ends of the same
     ordering. ``crowd_position`` is a different question -- not how big the
@@ -376,6 +390,9 @@ def build_obscurity_index(
     ``letterboxd_rating_distribution`` is populated.
     """
 
+    authorized_profile_ids = tuple(
+        {int(profile_id) for profile_id in authorized_profile_ids}
+    )
     limit = _clamp_limit(limit)
     films = _rated_films(db, profile.id)
     with_audience = [film for film in films if film.has_audience]
@@ -386,7 +403,11 @@ def build_obscurity_index(
 
     percentile = _percentile_vs_group(
         subject_median,
-        _group_medians(db, exclude_profile_id=profile.id),
+        _group_medians(
+            db,
+            exclude_profile_id=profile.id,
+            authorized_profile_ids=authorized_profile_ids,
+        ),
     )
 
     ordered_by_audience = sorted(

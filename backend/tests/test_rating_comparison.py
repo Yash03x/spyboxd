@@ -22,7 +22,11 @@ from database.models import (
     ProfileFilm,
     UserTrackedProfile,
 )
-from services.rating_comparison import MAX_LIMIT, _clamp_limit, build_rating_comparison
+from services.rating_comparison import (
+    MAX_LIMIT,
+    _clamp_limit,
+    build_rating_comparison as _build_rating_comparison,
+)
 
 
 @compiles(BigInteger, "sqlite")
@@ -39,6 +43,27 @@ TABLES = (
     UserTrackedProfile.__table__,
     ProfileAccessRequest.__table__,
 )
+
+
+def build_rating_comparison(
+    database: Session,
+    profile: Profile,
+    *,
+    authorized_profile_ids: Optional[list[int]] = None,
+    **kwargs: Any,
+):
+    """Keep metric tests scoped to every profile they explicitly created."""
+
+    if authorized_profile_ids is None:
+        authorized_profile_ids = [
+            profile_id for (profile_id,) in database.query(Profile.id)
+        ]
+    return _build_rating_comparison(
+        database,
+        profile,
+        authorized_profile_ids=authorized_profile_ids,
+        **kwargs,
+    )
 
 
 @pytest.fixture()
@@ -693,15 +718,22 @@ def client(database: Session):
         backend_main.app.dependency_overrides.clear()
 
 
-def _tracked_user(database: Session, profile: Optional[Profile]) -> ClerkUser:
+def _tracked_user(
+    database: Session,
+    profile: Optional[Profile],
+    *additional_profiles: Profile,
+) -> ClerkUser:
     app_user = AppUser(clerk_user_id="user_one", primary_profile_required=False)
     database.add(app_user)
     database.flush()
-    if profile is not None:
+    tracked_profiles = ([profile] if profile is not None else []) + list(
+        additional_profiles
+    )
+    for tracked_profile in tracked_profiles:
         database.add(
             UserTrackedProfile(
                 user_id=app_user.id,
-                profile_id=profile.id,
+                profile_id=tracked_profile.id,
                 source="direct",
             )
         )
@@ -728,7 +760,7 @@ def test_route_serves_the_payload_for_a_tracked_profile(
         subject_rating=5.0,
         other_ratings=[3.0, 3.0],
     )
-    user = _tracked_user(database, subject)
+    user = _tracked_user(database, subject, *circle)
     backend_main.app.dependency_overrides[backend_main.get_current_user] = lambda: user
 
     response = client().get("/api/profiles/subject/rating-comparison")
@@ -773,6 +805,82 @@ def test_route_serves_the_payload_for_a_tracked_profile(
     assert payload["summary"]["lean"] == "generous"
 
 
+def test_route_excludes_untracked_profiles_from_every_group_statistic(
+    database: Session,
+    client,
+) -> None:
+    subject = _profile(database, "subject")
+    authorized_circle = _circle(database)
+    hidden = _profile(database, "hidden")
+    movie = _shared(
+        database,
+        subject,
+        authorized_circle,
+        "Scoped Film",
+        subject_rating=5.0,
+        other_ratings=[3.0, 3.0],
+    )
+    _rate(database, hidden, movie, 1.0)
+    user = _tracked_user(database, subject, *authorized_circle)
+    backend_main.app.dependency_overrides[backend_main.get_current_user] = lambda: user
+
+    scoped = client().get("/api/profiles/subject/rating-comparison").json()
+
+    assert scoped["most_generous"][0]["group_average"] == 3.0
+    assert scoped["most_generous"][0]["rater_count"] == 2
+    assert scoped["most_divisive"][0]["rating_spread"] == 2.0
+    assert scoped["most_divisive"][0]["rater_count"] == 3
+
+    app_user = (
+        database.query(AppUser)
+        .filter(AppUser.clerk_user_id == user.user_id)
+        .one()
+    )
+    database.add(
+        UserTrackedProfile(
+            user_id=app_user.id,
+            profile_id=hidden.id,
+            source="direct",
+        )
+    )
+    database.commit()
+
+    expanded = client().get("/api/profiles/subject/rating-comparison").json()
+
+    assert expanded["most_generous"][0]["group_average"] == 2.33
+    assert expanded["most_generous"][0]["rater_count"] == 3
+    assert expanded["most_divisive"][0]["rating_spread"] == 4.0
+    assert expanded["most_divisive"][0]["rater_count"] == 4
+
+
+def test_empty_authorized_group_preserves_subject_and_letterboxd_metrics(
+    database: Session,
+) -> None:
+    subject = _profile(database, "subject")
+    circle = _circle(database)
+    _shared(
+        database,
+        subject,
+        circle,
+        "No Authorized Peers",
+        subject_rating=5.0,
+        other_ratings=[1.0, 1.0],
+        letterboxd_average=4.0,
+    )
+
+    payload = build_rating_comparison(
+        database,
+        subject,
+        authorized_profile_ids=[],
+    )
+
+    assert payload["coverage"]["rated_films"] == 1
+    assert payload["coverage"]["compared_films"] == 0
+    assert payload["summary"]["group_delta"] is None
+    assert payload["summary"]["letterboxd_delta"] == 1.0
+    assert payload["most_divisive"] == []
+
+
 def test_route_honours_the_limit_query_parameter(database: Session, client) -> None:
     subject = _profile(database, "subject")
     circle = _circle(database)
@@ -785,7 +893,7 @@ def test_route_honours_the_limit_query_parameter(database: Session, client) -> N
             subject_rating=5.0,
             other_ratings=[3.0, 3.0],
         )
-    user = _tracked_user(database, subject)
+    user = _tracked_user(database, subject, *circle)
     backend_main.app.dependency_overrides[backend_main.get_current_user] = lambda: user
 
     response = client().get("/api/profiles/subject/rating-comparison?limit=2")
