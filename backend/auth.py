@@ -13,8 +13,11 @@ Usage:
 
 import os
 import secrets
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Optional
 from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, status
@@ -33,6 +36,10 @@ load_dotenv(BACKEND_DIR / ".env", override=False)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 upload_token_scheme = APIKeyHeader(name="X-Upload-Token", auto_error=False)
+
+JWKS_REFRESH_INTERVAL_SECONDS = 30.0
+JWKS_REQUEST_TIMEOUT_SECONDS = 5
+JWKS_UNKNOWN_KID_CACHE_SIZE = 128
 
 
 def _resolve_clerk_jwks_url() -> str:
@@ -113,9 +120,118 @@ def _configured_authorized_parties() -> set[str]:
         ) from exc
 
 
+class _BoundedPyJWKClient(PyJWKClient):
+    """Keep attacker-selected key IDs from driving unbounded JWKS fetches."""
+
+    def __init__(
+        self,
+        uri: str,
+        *,
+        refresh_interval_seconds: float = JWKS_REFRESH_INTERVAL_SECONDS,
+        timeout_seconds: int = JWKS_REQUEST_TIMEOUT_SECONDS,
+        unknown_kid_cache_size: int = JWKS_UNKNOWN_KID_CACHE_SIZE,
+    ) -> None:
+        super().__init__(uri, cache_keys=False, timeout=timeout_seconds)
+        self._refresh_interval_seconds = refresh_interval_seconds
+        self._unknown_kid_cache_size = unknown_kid_cache_size
+        self._refresh_lock = Lock()
+        self._signing_keys = None
+        self._next_refresh_at = 0.0
+        self._unknown_kids: OrderedDict[str, float] = OrderedDict()
+
+    @staticmethod
+    def _match_signing_key(signing_keys, kid: str):
+        return next((key for key in signing_keys if key.key_id == kid), None)
+
+    def _forget_expired_unknown_kids(self, now: float) -> None:
+        for cached_kid, expires_at in list(self._unknown_kids.items()):
+            if expires_at <= now:
+                self._unknown_kids.pop(cached_kid, None)
+
+    def _remember_unknown_kid(self, kid: str, expires_at: float) -> None:
+        self._unknown_kids[kid] = expires_at
+        self._unknown_kids.move_to_end(kid)
+        while len(self._unknown_kids) > self._unknown_kid_cache_size:
+            self._unknown_kids.popitem(last=False)
+
+    @staticmethod
+    def _raise_unknown_kid() -> None:
+        raise PyJWKClientError("Unable to find a signing key for this token")
+
+    def get_signing_key(self, kid: str):
+        if not isinstance(kid, str) or not kid:
+            raise PyJWKClientError("Token has no valid kid header")
+
+        # Known keys do not wait behind a slow rotation check. The list is
+        # replaced, rather than mutated, while holding the refresh lock.
+        signing_keys = self._signing_keys
+        if signing_keys is not None:
+            signing_key = self._match_signing_key(signing_keys, kid)
+            if signing_key is not None:
+                return signing_key
+
+        # A miss must not wait behind the one permitted network request: doing
+        # so would still let an attacker occupy the API's authentication workers.
+        if not self._refresh_lock.acquire(blocking=False):
+            self._raise_unknown_kid()
+
+        try:
+            now = monotonic()
+            self._forget_expired_unknown_kids(now)
+
+            # Recheck after taking the lock because another request may have
+            # completed the initial load or a rotation refresh while we waited.
+            signing_keys = self._signing_keys
+            if signing_keys is not None:
+                signing_key = self._match_signing_key(signing_keys, kid)
+                if signing_key is not None:
+                    return signing_key
+            elif now < self._next_refresh_at:
+                self._raise_unknown_kid()
+            else:
+                try:
+                    signing_keys = super().get_signing_keys(refresh=False)
+                finally:
+                    self._next_refresh_at = (
+                        monotonic() + self._refresh_interval_seconds
+                    )
+                self._signing_keys = signing_keys
+                signing_key = self._match_signing_key(signing_keys, kid)
+                if signing_key is not None:
+                    return signing_key
+                now = monotonic()
+
+            unknown_until = self._unknown_kids.get(kid)
+            if unknown_until is not None and unknown_until > now:
+                self._raise_unknown_kid()
+
+            if now < self._next_refresh_at:
+                self._remember_unknown_kid(kid, self._next_refresh_at)
+                self._raise_unknown_kid()
+
+            # Only one request can enter this refresh, and every other miss is
+            # rejected locally until the next interval. A failed refresh keeps
+            # the previous local key list available for known-key verification.
+            try:
+                refreshed_keys = super().get_signing_keys(refresh=True)
+            finally:
+                self._next_refresh_at = monotonic() + self._refresh_interval_seconds
+
+            self._signing_keys = refreshed_keys
+            signing_key = self._match_signing_key(refreshed_keys, kid)
+            if signing_key is not None:
+                self._unknown_kids.pop(kid, None)
+                return signing_key
+
+            self._remember_unknown_kid(kid, self._next_refresh_at)
+            self._raise_unknown_kid()
+        finally:
+            self._refresh_lock.release()
+
+
 @lru_cache(maxsize=4)
 def _get_jwks_client(jwks_url: str) -> PyJWKClient:
-    return PyJWKClient(jwks_url, cache_keys=True)
+    return _BoundedPyJWKClient(jwks_url)
 
 
 @dataclass
