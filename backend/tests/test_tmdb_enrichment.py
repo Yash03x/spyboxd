@@ -40,7 +40,7 @@ class FakeResponse:
         self.status_code = status_code
         self._payload = payload
         self.headers = headers or {}
-        self.ok = 200 <= status_code < 300
+        self.ok = status_code < 400
 
     def json(self):
         return self._payload
@@ -52,8 +52,13 @@ class FakeHTTPSession:
         self.responses = list(responses)
         self.calls = []
 
-    def get(self, url, *, params, timeout):
-        self.calls.append({"url": url, "params": dict(params), "timeout": timeout})
+    def get(self, url, *, params, timeout, allow_redirects):
+        self.calls.append({
+            "url": url,
+            "params": dict(params),
+            "timeout": timeout,
+            "allow_redirects": allow_redirects,
+        })
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
             raise response
@@ -176,6 +181,26 @@ class TMDBClientTests(unittest.TestCase):
         self.assertEqual(session.headers["Authorization"], "Bearer read-token")
         self.assertEqual(session.calls[0]["params"]["append_to_response"], DETAIL_APPEND_ENDPOINTS)
         self.assertNotIn("api_key", session.calls[0]["params"])
+        self.assertFalse(session.calls[0]["allow_redirects"])
+
+    def test_redirect_response_is_rejected_without_a_second_request(self):
+        session = FakeHTTPSession(
+            [
+                FakeResponse(
+                    302,
+                    {"id": 11},
+                    headers={"Location": "http://127.0.0.1/private"},
+                )
+            ]
+        )
+        client = TMDBClient(bearer_token="read-token", session=session)
+
+        with self.assertRaisesRegex(TMDBRequestError, "TMDB returned HTTP 302") as raised:
+            client.get_movie_details(11)
+
+        self.assertEqual(raised.exception.status_code, 302)
+        self.assertEqual(len(session.calls), 1)
+        self.assertFalse(session.calls[0]["allow_redirects"])
 
     def test_v3_key_is_sent_as_query_parameter(self):
         session = FakeHTTPSession([FakeResponse(200, {"results": []})])

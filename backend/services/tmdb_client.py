@@ -339,6 +339,7 @@ class TMDBClient:
                     url,
                     params=request_params,
                     timeout=self.timeout_seconds,
+                    allow_redirects=False,
                 )
             except requests.RequestException:
                 if attempt < self.max_retries:
@@ -355,6 +356,11 @@ class TMDBClient:
                     "TMDB request failed while contacting the upstream service."
                 )
 
+            if 300 <= response.status_code < 400:
+                raise TMDBRequestError(
+                    f"TMDB returned HTTP {response.status_code} for {path}",
+                    status_code=response.status_code,
+                )
             if response.status_code == 404:
                 raise TMDBNotFoundError(f"TMDB resource was not found: {path}")
             if response.status_code in {401, 403}:
