@@ -13,9 +13,10 @@ from statistics import mean
 import time
 
 import requests
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from database.models import AnimeMetadataCache
+from database.models import AppUser, AnimeMetadataCache, AnimeMetadataPublication, PersonalAnimeImport
 from services.content_traits import microgenres
 
 CACHE_DAYS = 7
@@ -32,6 +33,35 @@ class MetadataError(ValueError):
 
 def aware(value):
     return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+
+
+def prune_owner_metadata_publications(db: Session, owner_id: int, current_ids):
+    """Revoke metadata visibility as soon as a title leaves an owner's latest list."""
+    current = set(current_ids)
+    for row in db.query(AnimeMetadataPublication).filter_by(user_id=owner_id).all():
+        if row.mal_id not in current:
+            db.delete(row)
+
+
+def publish_metadata_batch(db: Session, snapshot_ids: dict[int, int], batch: dict[int, set[int]]):
+    """Grant only scheduled titles, never restoring a removed title after a concurrent import."""
+    if not batch:
+        return
+    # Serialize with save_snapshot, in a stable order and only after network I/O.
+    locked = db.query(AppUser.id).filter(AppUser.id.in_(batch)).order_by(
+        AppUser.id
+    ).with_for_update().all()
+    latest = dict(db.query(
+        PersonalAnimeImport.user_id, func.max(PersonalAnimeImport.id)
+    ).filter(PersonalAnimeImport.user_id.in_([row.id for row in locked])).group_by(
+        PersonalAnimeImport.user_id
+    ).all())
+    # The caller selects the batch from unpublished titles and is serialized
+    # with other backfill jobs by the job advisory lock.
+    for owner_id, current_id in latest.items():
+        if snapshot_ids.get(owner_id) == current_id:
+            db.add_all(AnimeMetadataPublication(user_id=owner_id, mal_id=mal_id)
+                       for mal_id in batch[owner_id])
 
 
 def bounded_number(value, low, high):
@@ -258,8 +288,8 @@ def refresh_title(db: Session, mal_id: int, client: JikanClient, *, now=None):
     return cached
 
 
-def add_metadata(db: Session, response: dict, *, now=None):
-    """Called only after owner-scoped snapshot retrieval. No network on GET."""
+def add_metadata(db: Session, response: dict, *, owner_id: int, now=None):
+    """Expose shared catalogue rows only after publication for this snapshot owner."""
     if not response.get('snapshot'):
         return response
     instant = now or datetime.now(timezone.utc)
@@ -267,7 +297,14 @@ def add_metadata(db: Session, response: dict, *, now=None):
     ids = [entry['mal_id'] for entry in entries]
     cached = {}
     for offset in range(0, len(ids), 500):
-        cached.update({row.mal_id: row for row in db.query(AnimeMetadataCache).filter(AnimeMetadataCache.mal_id.in_(ids[offset:offset + 500])).all()})
+        rows = db.query(AnimeMetadataCache).join(
+            AnimeMetadataPublication,
+            AnimeMetadataPublication.mal_id == AnimeMetadataCache.mal_id,
+        ).filter(
+            AnimeMetadataPublication.user_id == owner_id,
+            AnimeMetadataCache.mal_id.in_(ids[offset:offset + 500]),
+        ).all()
+        cached.update({row.mal_id: row for row in rows})
     enriched = []
     missing, stale = 0, 0
     updated = []

@@ -66,6 +66,8 @@ EXCLUDED: Dict[str, str] = {
     "anime_export.latest_snapshot": "requires the authenticated private owner; covered by Anime owner-isolation tests",
     "anime_export.snapshot_response": "requires a private owner and snapshot; covered by real signed-in Anime QA and route tests",
     "anime_metadata.refresh_title": "writes public catalogue metadata and performs network I/O; backfill job, not a panel",
+    "anime_metadata.prune_owner_metadata_publications": "revokes removed titles during snapshot writes; covered by owner isolation tests",
+    "anime_metadata.publish_metadata_batch": "publishes one enrichment batch under owner locks; covered by stale snapshot and cache tests",
     "anime_metadata.add_metadata": "needs an already owner-authorized private snapshot; covered by Anime metadata and route tests",
     # --- writers: excluded because this sweep must not mutate production ---
     "letterboxd_ratings.sync_letterboxd_ratings": "writes ratings; scraping job, not a panel",
@@ -197,10 +199,15 @@ def plan_call(
         # a big one is the failure worth finding, and sampling the alphabet
         # would have missed it.
         sampled = sorted(profiles, key=_library_size_key, reverse=True)[:SINGLE_PROFILE_SAMPLE]
+        # A scoped builder needs an explicit circle, just like its HTTP route.
+        # Sampling limits subjects, not the set of members backing a ranking.
+        scope = {}
+        if "authorized_profile_ids" in parameters:
+            scope["authorized_profile_ids"] = tuple(profile.id for profile in profiles)
         return [
             (
                 profile.username,
-                (lambda p: lambda db: function(db, p))(profile),
+                (lambda p: lambda db: function(db, p, **scope))(profile),
                 _library_size(profile),
             )
             for profile in sampled

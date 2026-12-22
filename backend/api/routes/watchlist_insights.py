@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
-from services.profile_access import require_profile_access
+from services.profile_access import accessible_profiles, require_profile_access
 from services.watchlist_insights import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -30,10 +30,10 @@ def get_watchlist_insights(
     """What to watch next off this profile's watchlist, ranked by the group.
 
     Letterboxd keeps a watchlist as an undifferentiated list and can only ever
-    annotate it with its own site-wide average. Every tracked profile's rating
-    is already held locally, so each unwatched film here carries the average
-    over the *other* members who have seen it, the number of them behind it,
-    and who they were.
+    annotate it with its own site-wide average. Every profile this caller may
+    access already has its rating held locally, so each unwatched film here
+    carries the average over the *other* authorized members who have seen it,
+    the number of them behind it, and who they were.
 
     Only films with no ``profile_films`` row for this profile are recommended,
     and a film needs at least one other rater to be ranked at all. ``coverage``
@@ -43,4 +43,13 @@ def get_watchlist_insights(
     """
 
     profile = require_profile_access(db, user, username)
-    return build_watchlist_insights(db, profile, limit=limit, region=region)
+    authorized_profile_ids = [
+        visible_profile.id for visible_profile in accessible_profiles(db, user)
+    ]
+    return build_watchlist_insights(
+        db,
+        profile,
+        authorized_profile_ids=authorized_profile_ids,
+        limit=limit,
+        region=region,
+    )
