@@ -199,10 +199,15 @@ def plan_call(
         # a big one is the failure worth finding, and sampling the alphabet
         # would have missed it.
         sampled = sorted(profiles, key=_library_size_key, reverse=True)[:SINGLE_PROFILE_SAMPLE]
+        # A scoped builder needs an explicit circle, just like its HTTP route.
+        # Sampling limits subjects, not the set of members backing a ranking.
+        scope = {}
+        if "authorized_profile_ids" in parameters:
+            scope["authorized_profile_ids"] = tuple(profile.id for profile in profiles)
         return [
             (
                 profile.username,
-                (lambda p: lambda db: function(db, p))(profile),
+                (lambda p: lambda db: function(db, p, **scope))(profile),
                 _library_size(profile),
             )
             for profile in sampled
