@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from sqlalchemy import or_, update
 from database.models import AppUser, PersonalAnimeSync
-from services.anime_export import (AnimeImportError, STATUS_LABELS, _date_value,
+from services.anime_export import (AnimeImportError, AnimeStorageLimit, STATUS_LABELS, _date_value,
                                    latest_snapshot, save_snapshot)
 from services.anime_metadata import aware
 from services.mal_client import MALClient, MALError, MALRequestError
@@ -168,11 +168,13 @@ def sync_owner(db, owner_id, *, client=None, scheduled=False, now=None):
         state.last_error = state.lease_token = state.lease_expires_at = None
         db.commit()
         return {"created": created, "message": "MAL list synced privately." if created else "MAL checked: your list is unchanged.", **sync_status(db, owner_id)}
-    except (MALError, AnimeImportError, SyncUnavailable):
+    except (MALError, AnimeImportError, SyncUnavailable) as exc:
         db.rollback()
+        quota = isinstance(exc, AnimeStorageLimit)
         db.execute(update(PersonalAnimeSync).where(PersonalAnimeSync.user_id == owner_id, PersonalAnimeSync.lease_token == token).values(
-            lease_token=None, lease_expires_at=None, next_sync_at=datetime.now(timezone.utc) + timedelta(hours=1),
-            last_error="Sync did not complete. Previous snapshots retained. Check MAL access and retry later."))
+            lease_token=None, lease_expires_at=None,
+            next_sync_at=datetime.now(timezone.utc) + (INTERVAL if quota else timedelta(hours=1)),
+            last_error=str(exc) if quota else "Sync did not complete. Previous snapshots retained. Check MAL access and retry later."))
         db.commit()
         raise
 

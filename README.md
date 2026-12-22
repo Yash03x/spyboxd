@@ -560,9 +560,11 @@ Exports are stored in `personal_anime_imports`, scoped to the authenticated
 Letterboxd-profile association, and no MAL network request or API key requirement.
 Nothing is bundled into the frontend or copied into the repository. A valid new
 export adds an immutable snapshot; a digest of validated list contents makes
-compression, XML formatting and entry order idempotent. Up to 20 snapshots within
-a 256 MiB encoded-payload budget are browseable in **My Library → Source & Data
-Quality**; the oldest snapshots are pruned transactionally as new ones arrive.
+compression, XML formatting and entry order idempotent. The last 20 are shown in
+**My Library → Source & Data Quality**. Manual imports and automatic sync share
+a per-owner limit of 512 snapshots and 256 MiB of encoded JSON payloads.
+New snapshots that would exceed either limit are refused (HTTP 409) without
+deleting history. Duplicate imports and unchanged checks still work at the limit.
 Older duplicates do not replace a newer snapshot. A workspace is bound to the
 first imported MAL account ID. Existing film data is untouched. Import responses
 are bounded acknowledgements; the client reloads the private workspace separately.
@@ -660,10 +662,8 @@ No-change checks advance last-success time without creating duplicate snapshots.
 MAL list sync does not update Letterboxd sources. XML-only priority and raw
 times-watched fields are unknown in API snapshots, not copied as fresh facts.
 
-After a backup, pause API and Anime imports and apply migrations through
-`20261222_0027` before restarting the API and Anime worker. The retention migration
-removes snapshots outside the same count and encoded-payload budgets enforced for
-new imports. Targeted checks are
+After a backup, pause API and Anime imports and apply additive migrations through
+`20261222_0026` before restarting the API and Anime worker. Targeted checks are
 `pytest backend/tests/test_anime_export.py`, `npm run test:unit`, and
 `CI=1 npm run test:e2e -- anime.spec.ts` from their respective project directories.
 

@@ -89,6 +89,28 @@ test('a new private workspace can import a file and recover from a rejected one'
   await expect(page.getByText('anime_fixture · 65 titles')).toBeVisible();
 });
 
+test('a full workspace keeps the selected snapshot and a duplicate returns to the latest list', async ({ page }) => {
+  const file = { name: 'fixture.xml', mimeType: 'application/xml', buffer: Buffer.from('synthetic') };
+  await page.goto('/anime?tab=library&anime_snapshot=7');
+  await expect(page.getByText('viewing a saved snapshot', { exact: false })).toBeVisible();
+  await page.route('**/api/anime/import?*', route => route.fulfill({
+    status: 409, json: { detail: 'Private Anime storage limit reached. Your previous snapshots are unchanged.' },
+  }), { times: 1 });
+  await page.getByLabel('MAL export file').setInputFiles(file);
+  await expect(page.getByRole('alert').filter({ hasText: 'storage limit reached' })).toBeVisible();
+  await expect(page).toHaveURL(/anime_snapshot=7/);
+  await expect(page.getByText('1–50 of 65 titles', { exact: true })).toBeVisible();
+
+  await page.route('**/api/anime/import?*', route => route.fulfill({
+    json: { created: false, imported_snapshot_id: 7, message: 'No duplicate data was added.' },
+  }));
+  await page.getByLabel('MAL export file').setInputFiles(file);
+  await expect(page).toHaveURL(/\/anime\?tab=overview$/);
+  await expect(page.getByRole('status').filter({ hasText: 'No duplicate data' })).toBeVisible();
+  await expect(page.getByText('anime_fixture · 65 titles')).toBeVisible();
+  await expect(page.getByText('viewing a saved snapshot', { exact: false })).toHaveCount(0);
+});
+
 test('API failures have an honest retry and invalid snapshots do not reveal other accounts', async ({ page }) => {
   await page.route('**/api/anime*', route => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ detail: 'No such snapshot in your Anime workspace.' }) }));
   await page.goto('/anime?anime_snapshot=987');

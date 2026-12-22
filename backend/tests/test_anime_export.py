@@ -1,12 +1,16 @@
 """Synthetic MAL exports only; no personal attachment belongs in git."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 import gzip
+import os
+from threading import Barrier
+import uuid
 from xml.sax.saxutils import escape
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -137,6 +141,7 @@ def test_imports_are_private_idempotent_and_preserve_history(db):
     first, created = import_snapshot(db, owner, xml_export(), '../../anime.xml')
     assert created and first.filename == 'anime.xml'
     first.source_hash = '0' * 64  # Simulate a pre-canonical raw XML digest.
+    first.payload = {key: value for key, value in first.payload.items() if key != 'source'}
     db.commit()
     same, created = import_snapshot(db, owner, gzip.compress(xml_export()), 'anime.xml.gz')
     assert not created and same.id == first.id
@@ -159,7 +164,8 @@ def test_imports_are_private_idempotent_and_preserve_history(db):
     assert db.query(PersonalAnimeImport).count() == 2
 
 
-def test_semantically_identical_entry_order_uses_one_canonical_snapshot(db):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_semantically_identical_entry_order_uses_one_canonical_snapshot(db, legacy):
     owner = db.get(AppUser, 1)
     rows = [
         {'series_animedb_id': '2', 'series_title': 'Second'},
@@ -167,50 +173,115 @@ def test_semantically_identical_entry_order_uses_one_canonical_snapshot(db):
     ]
     first, created = import_snapshot(db, owner, xml_export(rows), 'ordered.xml')
     assert created
+    if legacy:
+        first.source_hash = '0' * 64
+        first.payload = {key: value for key, value in first.payload.items() if key != 'source'}
+        db.commit()
     same, created = import_snapshot(db, owner, xml_export(list(reversed(rows))), 'reordered.xml')
     assert not created and same.id == first.id
     assert db.query(PersonalAnimeImport).count() == 1
 
 
-def test_snapshot_retention_enforces_count_and_encoded_byte_budgets(db, monkeypatch):
+def test_snapshot_count_refuses_only_new_rows_and_never_evicts_history(db, monkeypatch):
     owner = db.get(AppUser, 1)
     monkeypatch.setattr(anime_export, 'MAX_SNAPSHOTS_PER_OWNER', 3)
-    snapshots = [
-        import_snapshot(db, owner, xml_export([{'my_score': str(score)}]), f'{score}.xml')[0]
-        for score in range(1, 5)
+    saved = [
+        import_snapshot(db, owner, xml_export([{'my_score': str(score)}]), f'{score}.xml')[0].id
+        for score in range(1, 4)
     ]
-    assert [row.id for row in db.query(PersonalAnimeImport).order_by(PersonalAnimeImport.id)] == [
-        row.id for row in snapshots[1:]
-    ]
-
-    next_parsed = parse_export(xml_export([{'my_score': '5'}]))
-    next_payload = {key: value for key, value in next_parsed.items() if key != 'source_hash'}
-    monkeypatch.setattr(
-        anime_export,
-        'MAX_STORED_BYTES_PER_OWNER',
-        len(anime_export._canonical_json(next_payload)) + 1,
-    )
-    latest, created = import_snapshot(db, owner, xml_export([{'my_score': '5'}]), '5.xml')
-    assert created and latest.id > snapshots[-1].id
-    assert db.query(PersonalAnimeImport).count() == 1
-
-    oversized = parse_export(xml_export([{'my_score': '6'}]))
-    oversized_payload = {key: value for key, value in oversized.items() if key != 'source_hash'}
-    monkeypatch.setattr(
-        anime_export,
-        'MAX_STORED_BYTES_PER_OWNER',
-        len(anime_export._canonical_json(oversized_payload)) - 1,
-    )
-    with pytest.raises(AnimeImportError, match='storage budget'):
-        import_snapshot(db, owner, xml_export([{'my_score': '6'}]), '6.xml')
+    with pytest.raises(anime_export.AnimeStorageLimit):
+        import_snapshot(db, owner, xml_export(), 'too-many.xml')
     db.rollback()
-    latest_snapshot = db.query(PersonalAnimeImport).order_by(PersonalAnimeImport.id.desc()).first()
-    assert latest_snapshot is not None
-    assert latest_snapshot.id == latest.id
-    assert db.query(PersonalAnimeImport).count() == 1
+    duplicate, created = import_snapshot(db, owner, xml_export([{'my_score': '1'}]), 'again.xml')
+    assert not created and duplicate.id == saved[0]
+    assert [row["id"] for row in snapshot_response(db, 1)["history"]] == saved[::-1]
+    assert import_snapshot(db, db.get(AppUser, 2), xml_export(), 'other.xml')[1]
 
 
-def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db):
+def test_snapshot_bytes_use_database_encoding_and_allow_exact_budget(db, monkeypatch):
+    owner = db.get(AppUser, 1)
+    first, _ = import_snapshot(db, owner, xml_export([{'series_title': '日本語'}]), '1.xml')
+    size = db.scalar(text("SELECT length(CAST(payload AS BLOB)) FROM personal_anime_imports"))
+    monkeypatch.setattr(anime_export, 'MAX_STORED_BYTES_PER_OWNER', 2 * size - 1)
+    second = xml_export([{'series_title': '日本語', 'my_score': '7'}])
+    with pytest.raises(anime_export.AnimeStorageLimit):
+        import_snapshot(db, owner, second, '2.xml')
+    db.rollback()
+    assert snapshot_response(db, 1)['snapshot']['id'] == first.id
+    monkeypatch.setattr(anime_export, 'MAX_STORED_BYTES_PER_OWNER', 2 * size)
+    assert import_snapshot(db, owner, second, '2.xml')[1]
+    assert db.query(PersonalAnimeImport).count() == 2
+
+
+def test_postgres_snapshot_budget_serializes_parallel_writers(monkeypatch):
+    """Competing imports must see each other's committed quota usage."""
+    from backend.tests.test_additive_migrations import _validated_test_database_url
+
+    url = os.getenv("SPYBOXD_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set SPYBOXD_TEST_DATABASE_URL for snapshot concurrency checks.")
+    schema = f"spyboxd_anime_test_{uuid.uuid4().hex[:16]}"
+    engine = create_engine(_validated_test_database_url(url),
+                           connect_args={"options": f"-csearch_path={schema} -cstatement_timeout=10000"})
+    with engine.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    try:
+        for model in (AppUser, PersonalAnimeImport, AnimeMetadataCache, AnimeMetadataPublication):
+            model.__table__.create(engine)
+        with Session(engine) as session:
+            owner = AppUser(id=1, clerk_user_id="fixture", primary_profile_required=False)
+            session.add(owner)
+            session.commit()
+            first, _ = import_snapshot(session, owner, xml_export([{"series_title": "秋"}]), "1.xml")
+            first_id = first.id
+            size = session.scalar(text("SELECT octet_length(payload::text) FROM personal_anime_imports"))
+            # Simulate the legacy XML digest and payload, then reimport it.
+            first.payload = {k: v for k, v in first.payload.items() if k != 'source'}
+            first.source_hash = "0" * 64
+            session.commit()
+            assert not import_snapshot(session, owner, xml_export([{"series_title": "秋"}]), "copy.xml")[1]
+            legacy_size = session.scalar(text("SELECT octet_length(payload::text) FROM personal_anime_imports"))
+
+        # Two distinct same-sized snapshots compete for exactly one free slot.
+        monkeypatch.setattr(anime_export, 'MAX_STORED_BYTES_PER_OWNER', legacy_size + size)
+        ready = Barrier(2, timeout=10)
+
+        def publish(title):
+            with Session(engine) as session:
+                owner = session.get(AppUser, 1)
+                ready.wait()
+                try:
+                    return import_snapshot(session, owner, xml_export([{"series_title": title}]), "2.xml")[1]
+                except anime_export.AnimeStorageLimit:
+                    return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(publish, ["夏", "冬"])) == [False, True]
+        with Session(engine) as session:
+            total = session.scalar(text("SELECT sum(octet_length(payload::text)) FROM personal_anime_imports"))
+            assert total == legacy_size + size
+            result = snapshot_response(session, 1)
+            assert [row["titles"] for row in result["history"]] == [1, 1]
+            assert result["history"][-1]["id"] == first_id
+            assert result["snapshot"]["fingerprint_basis"] == "normalized XML list"
+            assert snapshot_response(session, 1, snapshot_id=first_id)["snapshot"]["fingerprint_basis"] == "decompressed XML"
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
+def test_history_window_never_removes_older_snapshots(db):
+    owner = db.get(AppUser, 1)
+    saved = [import_snapshot(db, owner, xml_export([{"series_title": f"Show {n}"}]), "list.xml")[0].id
+             for n in range(22)]
+    assert [row["id"] for row in snapshot_response(db, 1)["history"]] == saved[::-1][:20]
+    assert db.query(PersonalAnimeImport).count() == 22
+    assert snapshot_response(db, 1, snapshot_id=saved[0])["entries"][0]["title"] == "Show 0"
+    assert snapshot_response(db, 2, snapshot_id=saved[0]) == {"snapshot": None}
+
+
+def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db, monkeypatch):
     owner = db.get(AppUser, 1)
     import_snapshot(db, owner, xml_export([{}, {}]), 'first.xml')
     now = datetime(2026, 10, 3, tzinfo=timezone.utc)
@@ -225,6 +296,13 @@ def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db):
         AnimeMetadataPublication(user_id=2, mal_id=1),
     ])
     db.commit()
+
+    with monkeypatch.context() as limits:
+        limits.setattr(anime_export, 'MAX_SNAPSHOTS_PER_OWNER', 1)
+        with pytest.raises(anime_export.AnimeStorageLimit):
+            import_snapshot(db, owner, xml_export([]), 'blocked.xml')
+        db.rollback()
+        assert db.query(AnimeMetadataPublication).count() == 3
 
     import_snapshot(db, owner, xml_export([{'series_animedb_id': '2'}]), 'second.xml')
 

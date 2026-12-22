@@ -49,7 +49,7 @@ export interface AnimeSummary {
   known_queue_remaining: number; queue_unknown_length: number; issues: Record<string, number>; as_of: string;
 }
 export interface AnimeData {
-  snapshot: { id: number; username: string; filename: string; imported_at: string; sha256: string; exported_at: null; private: true; source?: string; fetched_at?: string | null };
+  snapshot: { id: number; username: string; filename: string; imported_at: string; sha256: string; fingerprint_basis?: string; exported_at: null; private: true; source?: string; fetched_at?: string | null };
   entries: AnimeEntry[]; summary: AnimeSummary;
   history: AnimeSnapshot[];
   limitations: string[];

@@ -17,6 +17,7 @@ from statistics import mean, median
 import xml.etree.ElementTree as ET
 import zlib
 
+from sqlalchemy import LargeBinary, Text, cast, func, literal
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,7 +27,8 @@ from services.anime_metadata import prune_owner_metadata_publications
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_XML_BYTES = 12 * 1024 * 1024
 MAX_ENTRIES = 20000
-MAX_SNAPSHOTS_PER_OWNER = 20
+HISTORY_DISPLAY_LIMIT = 20
+MAX_SNAPSHOTS_PER_OWNER = 512
 MAX_STORED_BYTES_PER_OWNER = 256 * 1024 * 1024
 STATUS_LABELS = {
     "watching": "Watching", "completed": "Completed", "on_hold": "On hold",
@@ -47,6 +49,10 @@ class AnimeImportError(ValueError):
     pass
 
 
+class AnimeStorageLimit(AnimeImportError):
+    """Only new snapshots are refused; existing history is never evicted."""
+
+
 def _canonical_json(value) -> bytes:
     return json.dumps(
         value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
@@ -56,7 +62,8 @@ def _canonical_json(value) -> bytes:
 def _semantic_source_hash(payload: dict) -> str:
     """Identify validated list content, independent of XML representation or order."""
     canonical = {
-        **payload,
+        "version": payload["version"], "username": payload["username"],
+        "mal_user_id": payload["mal_user_id"],
         "entries": sorted(payload["entries"], key=lambda entry: entry["mal_id"]),
     }
     return hashlib.sha256(_canonical_json(canonical)).hexdigest()
@@ -189,7 +196,7 @@ def parse_export(content: bytes) -> dict:
             raise AnimeImportError("Header status counts do not match the entries; nothing was imported.")
     payload = {"version": 1, "username": username, "mal_user_id": user_id,
                "entries": entries}
-    return {**payload, "source_hash": _semantic_source_hash(payload)}
+    return {**payload, "source": "MAL XML export", "source_hash": _semantic_source_hash(payload)}
 
 
 def import_snapshot(db: Session, owner: AppUser, content: bytes, filename: str) -> tuple[PersonalAnimeImport, bool]:
@@ -200,51 +207,66 @@ def import_snapshot(db: Session, owner: AppUser, content: bytes, filename: str) 
     return save_snapshot(db, owner, parsed, filename)
 
 
+def _entry_count(db: Session):
+    entries = PersonalAnimeImport.payload["entries"]
+    if db.get_bind().dialect.name == "postgresql":
+        return func.jsonb_array_length(entries)
+    return func.json_array_length(entries)
+
+
+def _check_storage(db: Session, owner_id: int, payload: dict) -> None:
+    """Measure existing and incoming JSON in the same encoding, under the owner lock."""
+    def encoded_bytes(value):
+        if db.get_bind().dialect.name == "postgresql":
+            return func.octet_length(cast(value, Text))
+        return func.length(cast(value, LargeBinary))  # SQLite counts bytes on BLOBs.
+
+    column = PersonalAnimeImport.payload
+    count, total = db.query(
+        func.count(PersonalAnimeImport.id),
+        func.coalesce(func.sum(encoded_bytes(column)), 0)
+        + encoded_bytes(literal(payload, type_=column.type)),
+    ).filter(PersonalAnimeImport.user_id == owner_id).one()
+    if count >= MAX_SNAPSHOTS_PER_OWNER or total > MAX_STORED_BYTES_PER_OWNER:
+        raise AnimeStorageLimit(
+            "Private Anime storage limit reached. No new snapshot was saved. "
+            "Your previous snapshots are unchanged. Contact the administrator."
+        )
+
+
 def save_snapshot(db: Session, owner: AppUser, parsed: dict, filename: str, *, commit=True) -> tuple[PersonalAnimeImport, bool]:
     """Publish a fully validated snapshot, shared by XML intake and MAL sync."""
     # Serialize imports for one account. Concurrent duplicates cannot race a
     # different account into the same private workspace.
     db.query(AppUser).filter(AppUser.id == owner.id).with_for_update().one()
-    latest = latest_snapshot(db, owner.id)
+    owner_snapshots = db.query(PersonalAnimeImport).filter_by(user_id=owner.id)
+    latest = owner_snapshots.with_entities(PersonalAnimeImport.mal_user_id).order_by(
+        PersonalAnimeImport.id.desc()
+    ).first()
     if latest and latest.mal_user_id != parsed["mal_user_id"]:
         raise AnimeImportError("This workspace already belongs to another MAL account. Use the same account's export.")
-    owner_snapshots = db.query(PersonalAnimeImport).filter_by(user_id=owner.id)
     payload = {key: value for key, value in parsed.items() if key != "source_hash"}
-    payload_bytes = len(_canonical_json(payload))
-    if payload_bytes > MAX_STORED_BYTES_PER_OWNER:
-        raise AnimeImportError(
-            "The validated snapshot exceeds the private Anime storage budget; nothing was imported."
-        )
     existing = owner_snapshots.filter_by(source_hash=parsed["source_hash"]).first()
     # Legacy XML rows used a digest of the original bytes. Match their validated
     # payload as well so an encoding, comment, or whitespace change cannot add a
     # second copy after the canonical digest is deployed. API reversions remain
     # distinct snapshots because they intentionally describe a later list state.
-    if existing is None and parsed.get("source") is None:
-        existing = owner_snapshots.filter(PersonalAnimeImport.payload == payload).first()
+    if existing is None and parsed.get("source") == "MAL XML export":
+        # Older XML snapshots have no source field. Stream only plausible
+        # matches; neither entry order nor JSON object ordering is meaningful.
+        legacy = owner_snapshots.filter(
+            PersonalAnimeImport.payload["source"].as_string().is_(None),
+            PersonalAnimeImport.mal_username == parsed["username"],
+            _entry_count(db) == len(parsed["entries"]),
+        ).yield_per(1)
+        existing = next((row for row in legacy
+                         if _semantic_source_hash(row.payload) == parsed["source_hash"]), None)
     if existing:
         if commit:
             db.rollback()
         return existing, False
 
-    # Keep a bounded, newest-first history under the same owner lock used for
-    # publication. Only the retained payloads are loaded; all older rows are
-    # removed by one owner-scoped statement before the new row is inserted.
-    retained = owner_snapshots.with_entities(
-        PersonalAnimeImport.id, PersonalAnimeImport.payload
-    ).order_by(PersonalAnimeImport.id.desc()).limit(MAX_SNAPSHOTS_PER_OWNER - 1).all()
-    retained_ids = []
-    retained_bytes = payload_bytes
-    for snapshot_id, previous_payload in retained:
-        previous_bytes = len(_canonical_json(previous_payload))
-        if retained_bytes + previous_bytes > MAX_STORED_BYTES_PER_OWNER:
-            break
-        retained_ids.append(snapshot_id)
-        retained_bytes += previous_bytes
-    stale = owner_snapshots
-    if retained_ids:
-        stale = stale.filter(PersonalAnimeImport.id.notin_(retained_ids))
-    stale.delete(synchronize_session=False)
+    _check_storage(db, owner.id, payload)
 
     snapshot = PersonalAnimeImport(
         user_id=owner.id, source_hash=parsed["source_hash"],
@@ -381,16 +403,26 @@ def snapshot_response(db: Session, owner_id: int, *, snapshot_id: int | None = N
     snapshot = query.filter_by(id=snapshot_id).first() if snapshot_id else latest_snapshot(db, owner_id)
     if snapshot is None:
         return {"snapshot": None}
-    history = query.order_by(PersonalAnimeImport.id.desc()).limit(20).all()
+    # Do not deserialize up to twenty entire lists to render the history menu.
+    history = query.with_entities(
+        PersonalAnimeImport.id, PersonalAnimeImport.imported_at, _entry_count(db),
+        PersonalAnimeImport.payload["source"].as_string(),
+        PersonalAnimeImport.payload["fetched_at"].as_string(),
+    ).order_by(PersonalAnimeImport.id.desc()).limit(HISTORY_DISPLAY_LIMIT).all()
     entries = snapshot.payload["entries"]
+    source = snapshot.payload.get("source")
     return {
         "snapshot": {"id": snapshot.id, "username": snapshot.mal_username, "filename": snapshot.filename,
                      "imported_at": snapshot.imported_at.isoformat(), "sha256": snapshot.source_hash,
                      "exported_at": None, "private": True,
-                     "source": snapshot.payload.get("source", "MAL XML export"),
+                     "source": source or "MAL XML export",
+                     "fingerprint_basis": ("normalized list and predecessor snapshot" if source == "MAL API"
+                                           else "normalized XML list" if source else "decompressed XML"),
                      "fetched_at": snapshot.payload.get("fetched_at")},
         "entries": entries, "summary": summarize(entries, today=today),
-        "history": [snapshot_identity(row) for row in history],
+        "history": [{"id": row_id, "imported_at": imported.isoformat(), "titles": titles,
+                     "source": source or "MAL XML export", "fetched_at": fetched}
+                    for row_id, imported, titles, source, fetched in history],
         "limitations": [
             ("This immutable snapshot was fetched from the public MAL API. Check sync status for the latest successful check; it is not a watch-event diary."
              if snapshot.payload.get("source") == "MAL API" else
