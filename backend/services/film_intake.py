@@ -18,8 +18,10 @@ from services.catalogue_checkpoint import refresh_checkpoint
 from services.content_traits import REVIEW_STATUS
 from services.film_identity import fetch_link, verify_link
 from services.film_verification import FilmConflict
+from services.provider_http import ProviderResponseTooLarge
 from services.tmdb_client import (
     DEFAULT_API_BASE_URL, DEFAULT_LANGUAGE, TMDBClient, TMDBError, TMDBNotFoundError, TMDBRequestError,
+    TMDBResponseTooLarge,
 )
 from services.tmdb_enrichment import (
     DEFAULT_CACHE_DAYS, DEFAULT_REGION, EnrichmentCandidate, _persist_prepared, _prepare_candidate,
@@ -170,6 +172,9 @@ def _process(session_factory, client, claim):
             return _finish(db, claim, prepared), False
     except FilmConflict as exc:
         issue = str(exc)
+    except (ProviderResponseTooLarge, TMDBResponseTooLarge):
+        # A single large resource should not pause the entire intake queue.
+        issue = "invalid_data"
     except (requests.RequestException, TMDBRequestError, TMDBNotFoundError) as exc:
         response = getattr(exc, "response", None)
         code = response.status_code if response is not None else getattr(exc, "status_code", None)

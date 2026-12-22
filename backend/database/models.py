@@ -70,9 +70,9 @@ class Profile(Base):
     reported_total_reviews = Column(Integer, nullable=True)
     reported_total_lists = Column(Integer, nullable=True)
     reported_watchlist_count = Column(Integer, nullable=True)
-    # Letterboxd's stable numeric member id: survives username renames, so an
-    # upload under an unknown username can be recognized as an existing
-    # profile and renamed in place instead of duplicated.
+    # Letterboxd's stable numeric member id survives username renames. Uploads
+    # use it to validate an existing binding after an explicit trusted rename;
+    # an unbound bundle cannot select and rename another stored profile.
     letterboxd_person_id = Column(BigInteger, nullable=True)
     # Their MyAnimeList account, where one is known. Having a Letterboxd
     # profile implies nothing about having a MAL one, so null means "we do not
@@ -1422,6 +1422,15 @@ class AnimeMetadataCache(Base):
     fetched_at = Column(DateTime(timezone=True), nullable=True)
     attempted_at = Column(DateTime(timezone=True), nullable=False)
     last_error = Column(String(255), nullable=True)
+
+
+class AnimeMetadataPublication(Base):
+    """Owner-scoped permission to expose one shared public metadata row."""
+
+    __tablename__ = "anime_metadata_publications"
+    user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
+    mal_id = Column(Integer, ForeignKey("anime_metadata_cache.mal_id", ondelete="CASCADE"), primary_key=True)
+    published_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class Anime(Base):

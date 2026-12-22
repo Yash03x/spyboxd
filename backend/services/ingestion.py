@@ -54,6 +54,7 @@ from services.profile_changes import (
 )
 from services.profile_loader import validate_import_bundle
 from services.profile_ingestion_lock import lock_profile_ingestion
+from services.profile_username import canonical_profile_username
 
 
 def _utcnow() -> datetime:
@@ -1472,6 +1473,73 @@ def _source_present(analyzer_profile, *names: str) -> bool:
     return any(name in source_files for name in names)
 
 
+class ProfileIdentityConflict(ValueError):
+    """Do not change a stored identity; a trusted operator must reconcile it."""
+
+
+def _member_id(info: Mapping[str, Any]) -> Optional[int]:
+    """Use exactly the same lossless member ID for validation and storage."""
+    identifiers = set()
+    for field in ("Person_ID", "Person ID"):
+        raw = info.get(field)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        if not isinstance(raw, str) and is_missing(raw):
+            continue
+        value = str(raw).strip()
+        if (not value.isascii() or not value.isdigit() or value.startswith("0")
+                or len(value) > 18):
+            raise ProfileIdentityConflict("Invalid profile member ID")
+        identifiers.add(int(value))
+    if len(identifiers) > 1:
+        raise ProfileIdentityConflict("Conflicting profile member IDs")
+    return next(iter(identifiers), None)
+
+
+def validate_profile_identity_binding(
+    analyzer_profile,
+    profile: Optional[Profile],
+    db: Session,
+) -> None:
+    """Reject bundle identity claims that do not match their import target.
+
+    A person id is useful only after it is bound to a username.  It must not
+    let an uploaded bundle select another stored profile: legitimate renames
+    happen through the explicit rename endpoint before the renamed bundle is
+    imported.
+    """
+    bundle_username = canonical_profile_username(getattr(analyzer_profile, "username", None))
+    if (
+        profile is not None
+        and bundle_username.casefold() != profile.username.casefold()
+    ):
+        raise ProfileIdentityConflict("Bundle username does not match the target profile")
+
+    info = getattr(analyzer_profile, "profile_info", {}) or {}
+    person_id = _member_id(info)
+    if person_id is None:
+        return
+
+    bound_profile = (
+        db.query(Profile)
+        .filter(Profile.letterboxd_person_id == person_id)
+        .one_or_none()
+    )
+    if bound_profile is not None and (
+        profile is None or bound_profile.id != profile.id
+    ):
+        raise ProfileIdentityConflict(
+            "Bundle member identity is already bound to another profile; "
+            "use the explicit rename workflow before importing"
+        )
+    if (
+        profile is not None
+        and profile.letterboxd_person_id is not None
+        and profile.letterboxd_person_id != person_id
+    ):
+        raise ProfileIdentityConflict("Bundle member identity does not match the target profile")
+
+
 def _frame_has_any_column(frame: pd.DataFrame, names: Sequence[str]) -> bool:
     return frame is not None and any(name in frame.columns for name in names)
 
@@ -1506,7 +1574,7 @@ def _update_profile_metadata(profile: Profile, analyzer_profile, sync: ProfileSy
         "reported_total_reviews": parse_integer(first_value(info, ("Total_Reviews", "Total Reviews")), minimum=0),
         "reported_total_lists": parse_integer(first_value(info, ("Total_Lists", "Total Lists")), minimum=0),
         "reported_watchlist_count": parse_integer(first_value(info, ("Watchlist_Count", "Watchlist Count")), minimum=0),
-        "letterboxd_person_id": parse_integer(first_value(info, ("Person_ID", "Person ID")), minimum=1),
+        "letterboxd_person_id": _member_id(info),
     }
     for attribute, value in integer_fields.items():
         if value is not None:
@@ -1800,7 +1868,9 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
     try:
         validate_import_bundle(analyzer_profile)
         lock_profile_ingestion(db, profile_id)
-        profile = db.query(Profile).filter(Profile.id == profile_id).one()
+        profile = (db.query(Profile).filter(Profile.id == profile_id)
+                   .populate_existing().with_for_update().one())
+        validate_profile_identity_binding(analyzer_profile, profile, db)
         sync, was_completed = _get_or_create_sync(analyzer_profile, profile_id, db)
         if was_completed:
             stats = sync.stats if isinstance(sync.stats, dict) else {}

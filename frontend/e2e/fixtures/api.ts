@@ -1485,7 +1485,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
       })),
       resilient: chosen.slice(0, -1),
       fragile: chosen.slice(-1),
-      caveat: `${chosen.length - 1} of ${chosen.length} selected profiles carry the member id a rename survives — those get renamed in place on the next read instead of duplicated as a new account. The previous username is not retained: the row is updated, not versioned, so this panel reports what a rename would cost rather than listing renames nobody recorded.`,
+      caveat: `${chosen.length - 1} of ${chosen.length} selected profiles carry the member id a rename can preserve for identity validation after an explicit trusted rename. The previous username is not retained: the row is updated, not versioned, so this panel reports rename resilience rather than listing renames nobody recorded.`,
     });
   }
   if (path.startsWith('/api/films/') || path.startsWith('/api/tonight/') || path.startsWith('/api/data-health/')) {

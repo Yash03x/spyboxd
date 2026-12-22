@@ -26,8 +26,9 @@ Key columns:
 - `profile_image_url`
 - `enhanced_metrics`
 - `letterboxd_person_id` — Letterboxd's stable numeric member id; survives
-  username renames, so an upload under an unknown username with a known person
-  id renames the existing profile in place instead of duplicating it
+  username renames and validates that uploads after an explicit trusted rename
+  still target the same stored profile. Unknown usernames cannot claim an
+  existing member id to select or rename another profile
 - `member_badge` — Patron/Pro/Crew when observed
 - `reported_watchlist_count` — profile-sidebar count, observable even when the
   watchlist itself is private

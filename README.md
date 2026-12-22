@@ -65,6 +65,7 @@ flowchart LR
 - Profile snapshots, lists, activity, analytics, requests, and management tools require a Clerk-authenticated session.
 - Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account.
 - Administrative mutations require a trusted boolean admin claim or a server-side Clerk user-ID allowlist; ingestion uses a separate upload token.
+- An official Letterboxd export may contain private activity. Publishing one to the shared workspace requires a signed-in administrator’s explicit consent for that upload. The residential token cannot grant consent. A manifest cannot grant it either. Use the residential path only for public HTML snapshots.
 - Clerk's stable user ID remains the authorization key. The signed Letterboxd username claim supplies the account's display handle and primary-profile link.
 
 ## Data integrity
@@ -72,11 +73,13 @@ flowchart LR
 Spyboxd is deliberately explicit about what its sources can and cannot establish.
 
 - Full residential snapshots are the reconciliation source for public profile state. RSS is an additions-only freshness layer and cannot prove deletions or complete watch, list, favorite, or watchlist history.
+- Letterboxd ZIP limits apply to **one upload request**, not to each file separately. Defaults are 20 archives, 100 MiB compressed, 1,000 entries, 512 MiB expanded and 100 MiB per entry. If the combined request is too large, send smaller batches. The residential runner already sends one profile at a time. The server checks the entire batch against these limits before importing any profile.
 - Repeat diary entries are stored as individual watch events instead of being collapsed into one film-level date.
 - Missing or private Letterboxd fields are reported through coverage metadata rather than inferred.
 - Timing views describe temporal association and follow patterns, not influence or causality.
 - Availability country means the country where streaming, rental, or purchase offers are checked; `Worldwide` means any supported country, not a film's origin or language.
 - Linking a Letterboxd username connects its public profile data; it is not independent proof that the registrant owns that Letterboxd account.
+- If an account changes its username, verify the member identity first. Use the trusted `POST /profiles/{username}/rename` workflow, update the ignored local sync manifest, then repeat the full import under the new name. A ZIP never moves an account automatically. A conflicting member ID stops that profile’s import; a missing ID does not erase the stored one.
 
 ## Run on localhost
 
@@ -140,7 +143,7 @@ membership, deletions and full-history reconciliation still require a full sync.
 No-overlap feeds are flagged for a full load rather than silently considered
 complete. Network/provider failures retain the previous snapshots.
 
-Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config scripts/sync-profiles.json`. Verify the manifest's API URL points to localhost before uploading. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
+Keep profile names in the ignored root `sync-profiles.json`. If it does not exist, copy `scripts/sync-profiles.example.json` there before first use. Replace the invented names, set the manifest's API URL to localhost, and run `.venv/bin/python .agents/skills/spyboxd-profile-refresh/scripts/preflight.py --config sync-profiles.json --all` before uploading. Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config sync-profiles.json`. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
 
 ## Research and your workspace
 
@@ -347,6 +350,11 @@ items. It sends a film slug or numeric permalink to Letterboxd and public
 IDs to TMDB in separate sessions, never diary entries or account names.
 Requests run outside the import transaction. Failed lookups back off and
 stalled claims can be reclaimed. A blocked service pauses further lookups.
+For film identity and TMDB lookups, the client limits responses to 2 MiB
+after decoding and bounds transfer time. An oversized response sends that
+film to review without pausing unrelated lookups or reverting its watch.
+TMDB redirects are rejected; Letterboxd redirects must stay on canonical
+film paths.
 Configure the official TMDB API, region, language and cache duration locally.
 
 - A page cross-link must agree with the film identity, title, year and typed
@@ -597,6 +605,13 @@ snapshot. Backfill/resume it with:
 .venv/bin/python scripts/enrich_anime.py --limit 2000
 ```
 
+The payload cache stays globally deduplicated, but this job publishes visibility
+per owner and title. New titles remain missing until verified by a normal
+backfill, even if a different owner already had the same title. Meanwhile,
+a new snapshot immediately revokes visibility for titles no longer on that list.
+The upgrade preserves existing catalogue coverage for each owner's latest
+snapshot only. If the list changes during a backfill, run the job again to
+process unpublished titles from the newer snapshot.
 Only public numeric MAL title IDs are sent to AniList's public catalogue API.
 No username, scores, progress, dates or XML are sent. Batches are limited to 40
 IDs and spaced at least 3.1 seconds apart, below its temporarily reduced rate
@@ -633,8 +648,8 @@ No-change checks advance last-success time without creating duplicate snapshots.
 MAL list sync does not update Letterboxd sources. XML-only priority and raw
 times-watched fields are unknown in API snapshots, not copied as fresh facts.
 
-Apply additive migrations through `20261003_0023` with the normal backup-first Alembic
-workflow before starting the updated API. Targeted checks are
+After a backup, pause API and Anime imports and apply additive migrations through
+`20261222_0026` before restarting the API and Anime worker. Targeted checks are
 `pytest backend/tests/test_anime_export.py`, `npm run test:unit`, and
 `CI=1 npm run test:e2e -- anime.spec.ts` from their respective project directories.
 

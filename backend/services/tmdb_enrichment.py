@@ -19,6 +19,7 @@ from services.catalogue_checkpoint import fingerprint, projection, refresh_check
 from services.film_identity import FilmLink, fetch_link, verify_link
 from services.film_verification import review_fields, verify_prepared
 from services.import_contracts import normalize_title
+from services.provider_http import ProviderResponseTooLarge
 from services.tmdb_client import TMDBClient, TMDBError, TMDBNotFoundError
 
 
@@ -1002,6 +1003,8 @@ def enrich_movies(
                                                        candidate.letterboxd_id)
                                 else:
                                     link = fetch_link(session, candidate.slug)
+                        except ProviderResponseTooLarge:
+                            raise TMDBError("Public film page exceeded the size limit") from None
                         except requests.RequestException as exc:
                             if exc.response is None or exc.response.status_code != 404:
                                 paused = True
