@@ -96,3 +96,43 @@ def test_owner_export_consent_is_recorded_in_sync_manifest():
     assert export.manifest["publication_consent"]["scope"] == "public_spyboxd_instance"
     assert export.manifest["publication_consent"]["policy_version"] == 1
     assert export.manifest["publication_consent"]["recorded_at"].endswith("Z")
+
+
+def test_identity_conflict_stops_before_profile_creation_or_ingestion():
+    bundle = SimpleNamespace(
+        username="attacker",
+        source_kind="full_html_upload",
+        manifest={},
+        profile_info={"Person_ID": 26275117},
+    )
+    uploaded = SimpleNamespace(filename="attacker.zip")
+    db = MagicMock()
+    profile_repo = MagicMock()
+    profile_repo.get_profile_by_username.return_value = None
+
+    with (
+        patch("backend.main.ProfileRepository", return_value=profile_repo),
+        patch("backend.main.extract_zip_file", return_value="/tmp/attacker"),
+        patch("backend.main.load_profile_data", return_value=bundle),
+        patch(
+            "backend.main.validate_profile_identity_binding",
+            side_effect=ValueError("identity conflict"),
+        ) as validate_identity,
+        patch("backend.main.unified_data_loader") as load_data,
+        pytest.raises(HTTPException) as raised,
+    ):
+        asyncio.run(
+            upload_files(
+                files=[uploaded],
+                publish_owner_data=False,
+                require_full_sync=False,
+                db=db,
+                _user=ClerkUser(user_id="admin", session_id=None, is_admin=True),
+            )
+        )
+
+    assert raised.value.status_code == 400
+    validate_identity.assert_called_once_with(bundle, None, db)
+    profile_repo.create_profile.assert_not_called()
+    profile_repo.rename_profile.assert_not_called()
+    load_data.assert_not_called()

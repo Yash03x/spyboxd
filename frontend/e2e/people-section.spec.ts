@@ -117,12 +117,12 @@ test('export-only panels say so rather than reading as empty', async ({ page }) 
   ).toBeVisible();
 });
 
-test('Reach reports a rename as a cost, not as a history it never kept', async ({ page }) => {
+test('Reach reports explicit rename validation, not a history it never kept', async ({ page }) => {
   await page.goto('/people?tab=reach&subject=alpha');
 
   const panel = page.locator('section', { hasText: 'SURVIVES A RENAME' }).first();
-  await expect(panel.getByText('Renamed in place, history kept').first()).toBeVisible();
-  await expect(panel.getByText('Would look like a new account')).toBeVisible();
+  await expect(panel.getByText('Can validate explicit rename').first()).toBeVisible();
+  await expect(panel.getByText('Needs identity review')).toBeVisible();
   await expect(
     panel.getByText('the row is updated, not versioned', { exact: false }),
   ).toBeVisible();

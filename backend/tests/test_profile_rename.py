@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest import TestCase
 
 from sqlalchemy import create_engine
@@ -16,7 +17,15 @@ from backend.database.models import (
     UserTrackedProfile,
 )
 from backend.database.repository import ProfileRepository
+from backend.services.ingestion import validate_profile_identity_binding
 from backend.services.profile_access import provision_app_user_identity
+
+
+def _bundle(username: str, person_id: int):
+    return SimpleNamespace(
+        username=username,
+        profile_info={"Person_ID": person_id},
+    )
 
 
 class ProfileRenameTests(TestCase):
@@ -128,3 +137,55 @@ class ProfileRenameTests(TestCase):
             repo.rename_profile(self.profile, "film-fan")
 
         self.assertEqual(self.profile.username, "gowri_sriya")
+
+    def test_unbound_bundle_cannot_claim_another_profiles_person_id(self):
+        self.profile.letterboxd_person_id = 26275117
+        self.db.commit()
+
+        with self.assertRaisesRegex(ValueError, "already bound to another profile"):
+            validate_profile_identity_binding(
+                _bundle("attacker", 26275117),
+                None,
+                self.db,
+            )
+
+        self.db.refresh(self.profile)
+        mirrored = self.db.query(AppUser).filter_by(clerk_user_id="user_1").one()
+        self.assertEqual(self.profile.username, "gowri_sriya")
+        self.assertEqual(mirrored.letterboxd_username, "gowri_sriya")
+
+    def test_existing_profile_rejects_a_different_person_id(self):
+        self.profile.letterboxd_person_id = 26275117
+        self.db.commit()
+
+        with self.assertRaisesRegex(ValueError, "does not match the target profile"):
+            validate_profile_identity_binding(
+                _bundle("gowri_sriya", 998877),
+                self.profile,
+                self.db,
+            )
+
+        self.db.refresh(self.profile)
+        self.assertEqual(self.profile.letterboxd_person_id, 26275117)
+
+    def test_unclaimed_person_id_remains_valid_for_a_new_profile(self):
+        validate_profile_identity_binding(
+            _bundle("new_viewer", 998877),
+            None,
+            self.db,
+        )
+
+    def test_explicit_rename_accepts_the_matching_identity(self):
+        self.profile.letterboxd_person_id = 26275117
+        self.db.commit()
+        repo = ProfileRepository(self.db)
+
+        repo.rename_profile(self.profile, "mnigsm")
+        validate_profile_identity_binding(
+            _bundle("mnigsm", 26275117),
+            self.profile,
+            self.db,
+        )
+
+        self.assertEqual(self.profile.username, "mnigsm")
+        self.assertEqual(self.profile.letterboxd_person_id, 26275117)

@@ -1472,6 +1472,58 @@ def _source_present(analyzer_profile, *names: str) -> bool:
     return any(name in source_files for name in names)
 
 
+def validate_profile_identity_binding(
+    analyzer_profile,
+    profile: Optional[Profile],
+    db: Session,
+) -> None:
+    """Reject bundle identity claims that do not match their import target.
+
+    A person id is useful only after it is bound to a username.  It must not
+    let an uploaded bundle select another stored profile: legitimate renames
+    happen through the explicit rename endpoint before the renamed bundle is
+    imported.
+    """
+    bundle_username = clean_text(
+        getattr(analyzer_profile, "username", None),
+        max_length=50,
+    )
+    if not bundle_username:
+        raise ValueError("Bundle username is required")
+    if (
+        profile is not None
+        and bundle_username.casefold() != profile.username.casefold()
+    ):
+        raise ValueError("Bundle username does not match the target profile")
+
+    info = getattr(analyzer_profile, "profile_info", {}) or {}
+    person_id = parse_integer(
+        first_value(info, ("Person_ID", "Person ID")),
+        minimum=1,
+    )
+    if person_id is None:
+        return
+
+    bound_profile = (
+        db.query(Profile)
+        .filter(Profile.letterboxd_person_id == person_id)
+        .one_or_none()
+    )
+    if bound_profile is not None and (
+        profile is None or bound_profile.id != profile.id
+    ):
+        raise ValueError(
+            "Bundle member identity is already bound to another profile; "
+            "use the explicit rename workflow before importing"
+        )
+    if (
+        profile is not None
+        and profile.letterboxd_person_id is not None
+        and profile.letterboxd_person_id != person_id
+    ):
+        raise ValueError("Bundle member identity does not match the target profile")
+
+
 def _frame_has_any_column(frame: pd.DataFrame, names: Sequence[str]) -> bool:
     return frame is not None and any(name in frame.columns for name in names)
 
@@ -1801,6 +1853,7 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         validate_import_bundle(analyzer_profile)
         lock_profile_ingestion(db, profile_id)
         profile = db.query(Profile).filter(Profile.id == profile_id).one()
+        validate_profile_identity_binding(analyzer_profile, profile, db)
         sync, was_completed = _get_or_create_sync(analyzer_profile, profile_id, db)
         if was_completed:
             stats = sync.stats if isinstance(sync.stats, dict) else {}

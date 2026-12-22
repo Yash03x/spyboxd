@@ -605,12 +605,12 @@ def build_pair_blind_spots(
 def build_rename_resilience(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     """Which profiles could survive a rename, and what a rename costs us.
 
-    Letterboxd's member id is stable across a username change, and the importer
-    uses it to rename a profile in place rather than create a second one. It
-    does not keep the old username: the row is updated, not versioned. So this
-    reports what a rename would and would not cost rather than listing renames
-    that were never recorded — an empty history table would read as "nobody has
-    ever renamed", which is a different and unearned claim.
+    Letterboxd's member id is stable across a username change, so an upload can
+    validate the identity selected by the explicit trusted rename workflow. A
+    rename does not keep the old username: the row is updated, not versioned.
+    This reports what can be identity-checked across a rename rather than
+    listing renames that were never recorded — an empty history table would
+    read as "nobody has ever renamed", which is a different and unearned claim.
     """
 
     resilient = [profile for profile in profiles if profile.letterboxd_person_id is not None]
@@ -629,9 +629,9 @@ def build_rename_resilience(db: Session, profiles: Sequence[Profile]) -> Dict[st
         "fragile": [profile.username for profile in fragile],
         "caveat": (
             f"{len(resilient)} of {len(profiles)} selected profiles carry the member id a rename "
-            "survives — those get renamed in place on the next read instead of duplicated as a new "
-            "account. The previous username is not retained: the row is updated, not versioned, so "
-            "this panel reports what a rename would cost rather than listing renames nobody recorded."
+            "can preserve for identity validation after an explicit trusted rename. The previous "
+            "username is not retained: the row is updated, not versioned, so this panel reports "
+            "rename resilience rather than listing renames nobody recorded."
         ),
     }
 
