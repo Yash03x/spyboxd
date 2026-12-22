@@ -1015,6 +1015,11 @@ def _upsert_member_comments(
     A member can comment repeatedly on one thread, so identity is a digest
     over (target URL, date, comment text).
     """
+    # A public residential upload carries no official-export comments and
+    # must not require read access to them.
+    comments = getattr(analyzer_profile, "comments", None)
+    if not authoritative and (comments is None or comments.empty):
+        return 0
     existing = {
         comment.comment_key: comment
         for comment in (
@@ -1024,7 +1029,7 @@ def _upsert_member_comments(
         )
     }
     seen = set()
-    for row in frame_records(getattr(analyzer_profile, "comments", pd.DataFrame())):
+    for row in frame_records(comments):
         target_url = clean_text(first_value(row, ("Content", "URL", "Link")), max_length=500)
         comment_html = clean_text(first_value(row, ("Comment", "Comment Text")))
         commented_date = parse_date(first_value(row, ("Date",)))

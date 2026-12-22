@@ -670,6 +670,11 @@ After a backup, pause API and Anime imports and apply additive migrations throug
 
 ## Production deployment
 
+For a new host, see [Mac → Hetzner data transfer](deploy/transfer/README.md).
+The one-time migration targets an empty staging DB. Routine SSH reconciliations
+skip recently checked profiles and send changed profile files only. Neither
+command is scheduled, enabled by a merge, or a replacement for server backups.
+
 The production deployment uses three hardened systemd services behind Nginx and TLS:
 
 - a Next.js frontend on a loopback-only port;

@@ -118,7 +118,19 @@ GHOST_SUBTYPES = {
 # A review is bound to the exact numeric Letterboxd identity AND the current
 # provider target (including its namespace). A relink invalidates it. If no TMDB
 # entry exists, only a specifically reviewed Letterboxd record is eligible.
-_REVIEW_PATH = Path(__file__).resolve().parents[2] / "data/catalogue/reviewed-themes.json"
+def _catalogue_directory(root: Path, *, installation: Path = Path("/opt/spyboxd")) -> Path:
+    # deploy/release.sh installs exactly this link. Resolve only that trusted
+    # parent; the catalogue itself and its registers must still reject symlinks.
+    data = root / "data"
+    if data.is_symlink() and root.parent == installation / "releases" and re.fullmatch(r"[a-f0-9]{40}", root.name):
+        shared = installation / "shared/data"
+        if data.readlink() != shared or shared.resolve(strict=True) != shared:
+            raise ValueError("Unexpected shared data directory")
+        data = shared
+    return data / "catalogue"
+
+
+_REVIEW_PATH = _catalogue_directory(Path(__file__).resolve().parents[2]) / "reviewed-themes.json"
 
 
 @dataclass(frozen=True)
