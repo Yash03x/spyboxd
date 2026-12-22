@@ -65,6 +65,7 @@ flowchart LR
 - Profile snapshots, lists, activity, analytics, requests, and management tools require a Clerk-authenticated session.
 - Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account.
 - Administrative mutations require a trusted boolean admin claim or a server-side Clerk user-ID allowlist; ingestion uses a separate upload token.
+- An official Letterboxd export may contain private activity. Publishing one to the shared workspace requires a signed-in administrator’s explicit consent for that upload. The residential token cannot grant consent. A manifest cannot grant it either. Use the residential path only for public HTML snapshots.
 - Clerk's stable user ID remains the authorization key. The signed Letterboxd username claim supplies the account's display handle and primary-profile link.
 
 ## Data integrity
@@ -72,11 +73,13 @@ flowchart LR
 Spyboxd is deliberately explicit about what its sources can and cannot establish.
 
 - Full residential snapshots are the reconciliation source for public profile state. RSS is an additions-only freshness layer and cannot prove deletions or complete watch, list, favorite, or watchlist history.
+- Letterboxd ZIP limits apply to **one upload request**, not to each file separately. Defaults are 20 archives, 100 MiB compressed, 1,000 entries, 512 MiB expanded and 100 MiB per entry. If the combined request is too large, send smaller batches. The residential runner already sends one profile at a time. The server checks the entire batch against these limits before importing any profile.
 - Repeat diary entries are stored as individual watch events instead of being collapsed into one film-level date.
 - Missing or private Letterboxd fields are reported through coverage metadata rather than inferred.
 - Timing views describe temporal association and follow patterns, not influence or causality.
 - Availability country means the country where streaming, rental, or purchase offers are checked; `Worldwide` means any supported country, not a film's origin or language.
 - Linking a Letterboxd username connects its public profile data; it is not independent proof that the registrant owns that Letterboxd account.
+- If an account changes its username, verify the member identity first. Use the trusted `POST /profiles/{username}/rename` workflow, update the ignored local sync manifest, then repeat the full import under the new name. A ZIP never moves an account automatically. A conflicting member ID stops that profile’s import; a missing ID does not erase the stored one.
 
 ## Run on localhost
 
