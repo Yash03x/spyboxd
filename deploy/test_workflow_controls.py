@@ -165,6 +165,43 @@ class WorkflowControlsTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.sha }}", deployment)
         self.assertIn("run-id: ${{ github.run_id }}", deployment)
 
+    def test_deployment_uses_private_authenticated_artifact_handoff(self) -> None:
+        ci = read_repo_file(".github/workflows/ci.yml")
+        deployment = ci.split("\n  deploy_production:\n", maxsplit=1)[1]
+
+        self.assertNotIn("REMOTE_BUNDLE: /tmp/spyboxd-release-", deployment)
+        self.assertNotIn("spyboxd-production:/tmp/", deployment)
+        self.assertIn(
+            'mktemp -d "/tmp/spyboxd-release-${release_sha}.XXXXXXXXXXXX"',
+            deployment,
+        )
+        self.assertIn(
+            '[ "${transfer_metadata}" = "$(id -u):700:directory" ]',
+            deployment,
+        )
+        self.assertIn(
+            "EXPECTED_BUNDLE_SHA256: ${{ steps.provenance.outputs.bundle_sha256 }}",
+            deployment,
+        )
+        self.assertIn(
+            'bundle_digest="$(sha256sum --binary "${bundle_path}")"',
+            deployment,
+        )
+        self.assertLess(
+            deployment.index('gh attestation verify "${bundle_path}"'),
+            deployment.index("printf 'bundle_sha256=%s\\n'"),
+        )
+        self.assertIn('nofollow = getattr(os, "O_NOFOLLOW", None)', deployment)
+        self.assertIn("directory_stat.st_uid != effective_uid", deployment)
+        self.assertIn("file_stat.st_nlink != 1", deployment)
+        self.assertIn("not stat.S_ISREG(file_stat.st_mode)", deployment)
+        self.assertIn("checksum_digest != expected_digest", deployment)
+        self.assertIn("digest.hexdigest() != expected_digest", deployment)
+        self.assertIn(
+            '"${release_runner}" "${RELEASE_SHA}" "${REMOTE_BUNDLE}"',
+            deployment,
+        )
+
     def test_authenticated_canary_separates_session_handoff_from_private_access(self) -> None:
         workflow = read_repo_file(".github/workflows/production-canary.yml")
         guardian = read_repo_file("deploy/run-production-auth-canary.py")
