@@ -16,6 +16,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Query, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartException
+from starlette.types import ASGIApp, Receive, Scope, Send
 from api.dependencies import get_active_upload_user
 from api.routes.activity import router as activity_router
 from api.routes.film_ratings import router as film_ratings_router
@@ -77,6 +80,7 @@ _DEFAULT_UPLOAD_MAX_COMPRESSED_BYTES = 100 * _MIB
 _DEFAULT_UPLOAD_MAX_MEMBERS = 1_000
 _DEFAULT_UPLOAD_MAX_UNCOMPRESSED_BYTES = 512 * _MIB
 _DEFAULT_UPLOAD_MAX_MEMBER_BYTES = 100 * _MIB
+_MULTIPART_ALLOWANCE_BYTES = 10 * _MIB
 
 _OWNER_EXPORT_CONSENT_ERROR = (
     "Owner-export publication consent is required because official exports "
@@ -478,6 +482,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+class _UploadBodyLimit:
+    """Bound the multipart stream before FastAPI spools files or resolves dependencies."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (scope["type"] != "http" or scope["method"] != "POST"
+                or scope["path"] not in ("/upload/", "/upload")):
+            await self.app(scope, receive, send)
+            return
+
+        maximum = _upload_limits().compressed_bytes + _MULTIPART_ALLOWANCE_BYTES
+        length = Headers(scope=scope).get("content-length")
+        if length is not None:
+            try:
+                declared = int(length)
+            except ValueError:
+                declared = -1
+            if not 0 <= declared <= maximum:
+                await JSONResponse({"detail": "Invalid upload size"}, status_code=413)(scope, receive, send)
+                return
+
+        remaining = maximum
+
+        async def bounded_receive():
+            nonlocal remaining
+            message = await receive()
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                # This exception makes Starlette close partially spooled files
+                # before its form parser returns the ordinary validation error.
+                raise MultiPartException("Upload body exceeds the allowed size")
+            return message
+
+        await self.app(scope, bounded_receive, send)
+
+
+app.add_middleware(_UploadBodyLimit)
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -682,10 +725,7 @@ def extract_zip_file(uploaded_file, temp_dir):
     # Isolate archives with the same client filename so a later bundle can
     # never inherit files from an earlier one.
     upload_root = tempfile.mkdtemp(prefix="upload-", dir=temp_dir)
-    extract_dir = os.path.join(
-        upload_root,
-        os.path.splitext(safe_filename)[0] or "archive",
-    )
+    extract_dir = os.path.join(upload_root, "archive")
     os.makedirs(extract_dir, exist_ok=True)
     extract_root = os.path.realpath(extract_dir)
     budget = {"members": 0, "uncompressed_bytes": 0}

@@ -12,8 +12,9 @@ from unittest.mock import MagicMock, patch
 import zipfile
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
-from main import _preflight_upload_batch, extract_zip_file, upload_files
+from main import app, _preflight_upload_batch, extract_zip_file, upload_files
 
 
 TEST_UPLOAD_LIMITS = {
@@ -62,6 +63,32 @@ def uploaded(filename: str, payload: BytesIO) -> SimpleNamespace:
 
 
 class UploadExtractionTests(unittest.TestCase):
+    def test_receipt_limits_declared_and_chunked_bodies_before_import(self):
+        client = TestClient(app)
+        with (
+            upload_limits(UPLOAD_MAX_COMPRESSED_BYTES="16"),
+            patch("main._MULTIPART_ALLOWANCE_BYTES", 96),
+            patch("main._preflight_upload_batch") as preflight,
+            patch("main.ProfileRepository") as repository,
+        ):
+            oversized = client.post("/upload/", files={"files": ("bundle.zip", b"x" * 113)})
+            self.assertEqual(oversized.status_code, 413)
+            parts = iter([
+                b'--part\r\nContent-Disposition: form-data; name="files"; filename="a.zip"\r\n\r\n',
+                b"x" * 100, b"\r\n--part--\r\n",
+            ])
+            response = client.post("/upload/", content=parts,
+                                   headers={"Content-Type": "multipart/form-data; boundary=part"})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("Upload body exceeds", response.json()["detail"])
+            preflight.assert_not_called()
+            repository.assert_not_called()
+
+    def test_ordinary_zip_reaches_authentication(self):
+        payload = archive_with("ratings.csv").getvalue()
+        response = TestClient(app).post("/upload/", files={"files": ("viewer.zip", payload)})
+        self.assertEqual(response.status_code, 401)
+
     def test_extracts_a_normal_letterboxd_archive(self) -> None:
         upload = SimpleNamespace(
             filename="profile.zip",
