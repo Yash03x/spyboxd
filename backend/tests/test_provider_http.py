@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import gzip
+import io
 from unittest.mock import Mock
 
 import pytest
 import requests
+from urllib3 import HTTPResponse
 
 from services.provider_http import (
     ProviderResponseDeadlineExceeded,
@@ -74,6 +77,24 @@ def test_declared_oversize_is_rejected_before_reading():
         read_limited_body(response, max_bytes=4, deadline=10, clock=lambda: 0)
 
     assert response.yielded == 0
+
+
+@pytest.mark.parametrize("size", [128, 129])
+def test_real_decoded_body_limit_is_inclusive(size):
+    data = b"x" * size
+    compressed = gzip.compress(data)
+    assert len(compressed) < 128
+    with requests.Response() as response:
+        response.headers.update({"Content-Length": str(len(compressed)), "Content-Encoding": "gzip"})
+        response.raw = HTTPResponse(
+            body=io.BytesIO(compressed), headers=response.headers, preload_content=False,
+        )
+        options = dict(max_bytes=128, deadline=10, clock=lambda: 0, timer_factory=PassiveTimer)
+        if size == 128:
+            assert read_limited_body(response, **options) == data
+        else:
+            with pytest.raises(ProviderResponseTooLarge):
+                read_limited_body(response, **options)
 
 
 def test_decompressed_chunks_cannot_cross_byte_limit():
