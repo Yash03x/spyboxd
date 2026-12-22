@@ -1166,6 +1166,20 @@ def test_profile_username_is_unique_case_insensitively(database):
     database.rollback()
 
 
+def test_profile_access_hides_whether_an_untracked_profile_exists(database):
+    database.add(_profile(1, "Imported"))
+    database.commit()
+    user = _legacy_user(database)
+
+    denials = []
+    for username in ("  iMpOrTeD  ", "missing"):
+        with pytest.raises(HTTPException) as raised:
+            require_profile_access(database, user, username)
+        denials.append((raised.value.status_code, raised.value.detail))
+
+    assert denials == [(404, "Profile not found"), (404, "Profile not found")]
+
+
 def test_profile_id_scope_prevents_case_variant_tenant_confusion(database):
     database.execute(text('DROP INDEX "uq_profiles_username_lower"'))
     tracked = _profile(1, "Alpha")

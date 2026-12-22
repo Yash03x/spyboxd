@@ -419,12 +419,9 @@ def require_profile_access(
         tracked_by_user_id=app_user.id,
     )
     if profile is None:
-        existing = _single_profile_by_normalized_username(db, normalized)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Profile not found")
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Track this profile before accessing its analytics.",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Profile not found",
         )
     return profile
 

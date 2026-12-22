@@ -29,18 +29,18 @@ RSS covers recent changes only. Check full-load timestamps separately. Compare t
 
 - For incremental activity, check the existing RSS service and respect leases and backoff. Do not start a duplicate worker. For a history reconciliation, deletions, lists, follows or watchlists use the full connector.
 - Before bulk uploads verify the database and API are the intended local targets, check readiness and the manifest's destination and output directory, and confirm a recoverable backup. Use an ignored local manifest or private temporary copy if the supplied settings do not match. Keep credentials, logs, exports and backups out of Git.
-- The manifest's `api_base_url` takes precedence over the environment. The example manifest is **not** a localhost target. The uploader resolves output relative to the manifest. For a private override use the ignored root `sync-profiles.json` with `output_root` set to `data/local-sync-cache` or omitted.
+- The manifest's `api_base_url` takes precedence over the environment. The example manifest is **not** a localhost target. The uploader resolves output relative to the manifest. Keep the private manifest at the ignored root `sync-profiles.json`, with `output_root` set to `data/local-sync-cache` or omitted. If it does not exist, copy `scripts/sync-profiles.example.json` there, then replace its invented names and production API URL before use.
 - Run the [read-only preflight](scripts/preflight.py) with the actual manifest and either `--all` or a non-empty `--only` list. It validates destination, output directory and exact names without reading credentials or contacting the network. A count alone does not establish membership: compare the names to the active profiles privately. Do not proceed on a mismatch.
 - Use the existing uploader with a verified manifest. Append `--only` followed by the requested configured usernames for a subset. Never pass an empty selection: that would run every configured profile.
 
 ```sh
-.venv/bin/python .agents/skills/spyboxd-profile-refresh/scripts/preflight.py --config scripts/sync-profiles.json --all
+.venv/bin/python .agents/skills/spyboxd-profile-refresh/scripts/preflight.py --config sync-profiles.json --all
 ```
 
 Only for an authorized **all-profile** upload after a successful check (the uploader has no `--all` flag):
 
 ```sh
-PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config scripts/sync-profiles.json
+PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config sync-profiles.json
 ```
 
 Retry only affected profiles after resolving a transient failure. Stop on repeated access denial. Never treat a private or unavailable dataset as an empty authoritative list. The optional skip flags preserve earlier values but produce partial coverage; disclose any skipped surfaces.

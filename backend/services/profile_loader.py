@@ -155,10 +155,39 @@ def _read_official_list_export(path: Path) -> Optional[Tuple[Dict[str, Any], pd.
     return metadata, items
 
 
-def _detect_source_kind(source_files: Dict[str, Dict[str, Any]]) -> str:
-    if "films_comprehensive.csv" in source_files:
+def _detect_source_kind(
+    source_files: Dict[str, Dict[str, Any]],
+    *,
+    profile_info: Dict[str, Any],
+    loaded: Dict[str, pd.DataFrame],
+    official_list: bool,
+    member_likes: Tuple[pd.DataFrame, pd.DataFrame],
+) -> str:
+    """Derive provenance from observed files instead of uploader metadata."""
+    source_names = set(source_files)
+    has_owner_export_file = bool(
+        source_names & {"watched.csv", "comments.csv", "likes/films.csv"}
+        or any(
+            name.startswith(("deleted/", "orphaned/"))
+            for name in source_names
+        )
+    )
+    has_owner_profile_field = any(
+        name in profile_info for name in ("Pronoun", "Pronouns")
+    )
+    # Publicly scraped likes have an empty Date column; exports can include
+    # the private date. Top-level likes.csv uses Date for a *watch* instead.
+    has_export_activity_date = (
+        any("Date" in loaded[name].columns for name in ("ratings", "diary", "reviews"))
+        or any("Date" in frame.columns and frame["Date"].notna().any() for frame in member_likes)
+        or any(column in loaded["watchlist"] and loaded["watchlist"][column].notna().any()
+               for column in ("Date", "Added Date", "Added_Date"))
+    )
+    if official_list or has_owner_export_file or has_owner_profile_field or has_export_activity_date:
+        return "letterboxd_export"
+    if "films_comprehensive.csv" in source_names:
         return "full_html_upload"
-    if "watched.csv" in source_files or "ratings.csv" in source_files:
+    if "ratings.csv" in source_names:
         return "letterboxd_export"
     return "uploaded_csv_bundle"
 
@@ -334,6 +363,7 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
     )
 
     lists: List[pd.DataFrame] = []
+    official_list = False
     lists_dir = resolved_profile_path / "lists"
     if lists_dir.is_dir():
         for entry_path in sorted(lists_dir.iterdir()):
@@ -342,6 +372,7 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
             relative_name = f"lists/{entry_path.name}"
             official = _read_official_list_export(entry_path)
             if official is not None:
+                official_list = True
                 metadata_row, list_df = official
                 info = _file_info(entry_path, len(list_df))
                 info["name"] = relative_name
@@ -416,7 +447,21 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
     # reject on the next request.
     effective_username = canonical_profile_username(effective_username)
 
-    source_kind = str(scrape_manifest.get("source_kind") or _detect_source_kind(source_files))
+    source_kind = _detect_source_kind(
+        source_files,
+        profile_info=profile_info,
+        loaded=loaded,
+        official_list=official_list,
+        member_likes=(liked_reviews, liked_lists),
+    )
+    claimed_source_kind = clean_text(scrape_manifest.get("source_kind"), max_length=50)
+    if strict_sources and claimed_source_kind and claimed_source_kind != source_kind:
+        raise ValueError(
+            f"Manifest source_kind {claimed_source_kind!r} does not match observed "
+            f"bundle provenance {source_kind!r}"
+        )
+    # Only the authenticated HTTP path may attest to publication.
+    scrape_manifest.pop("publication_consent", None)
     source_fingerprint = bundle_fingerprint(effective_username, source_files.values())
     manifest = {
         **scrape_manifest,
@@ -469,6 +514,8 @@ def validate_import_bundle(
     has_v2_manifest = schema_version is not None and schema_version >= 2
     if require_full_manifest and not has_v2_manifest:
         raise ValueError("A successful schema-v2 scraper manifest is required for local import")
+    if require_full_manifest and loaded.source_kind != "full_html_upload":
+        raise ValueError("Residential imports require a full_html_upload manifest")
     if not has_v2_manifest:
         return
 
