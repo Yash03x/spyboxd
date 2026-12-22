@@ -716,12 +716,12 @@ jobs:
             umask 077
             transfer_dir="$(mktemp -d "/tmp/spyboxd-release-${release_sha}.XXXXXXXXXXXX")"
             chmod 0700 -- "${transfer_dir}"
-            transfer_metadata="$(stat -c '%u:%a:%F' -- "${transfer_dir}")"
+            transfer_metadata="$(LC_ALL=C stat -c '%u:%a:%F' -- "${transfer_dir}")"
             [ "${transfer_metadata}" = "$(id -u):700:directory" ] || exit 1
 
             trap - EXIT
             printf '%s\n' "${transfer_dir}"
-            REMOTE
+          REMOTE
           )"
           transfer_prefix="/tmp/spyboxd-release-${RELEASE_SHA}."
           [[ "${remote_transfer_dir}" == "${transfer_prefix}"* ]]
@@ -866,8 +866,6 @@ jobs:
               rmdir -- "${REMOTE_TRANSFER_DIR}" 2>/dev/null || true
               exit "${exit_status}"
             }
-            trap cleanup_activation EXIT
-
             python3 - \
               "${REMOTE_TRANSFER_DIR}" \
               "$(basename "${REMOTE_BUNDLE}")" \
@@ -898,7 +896,6 @@ jobs:
                   not stat.S_ISDIR(directory_stat.st_mode)
                   or directory_stat.st_uid != effective_uid
                   or stat.S_IMODE(directory_stat.st_mode) != 0o700
-                  or directory_stat.st_nlink != 2
               ):
                   reject("remote artifact directory ownership or mode is unsafe")
               if sorted(os.listdir(directory_fd)) != sorted((bundle_name, checksum_name)):
@@ -907,7 +904,7 @@ jobs:
               def open_regular(name: str) -> int:
                   descriptor = os.open(
                       name,
-                      os.O_RDONLY | nofollow | getattr(os, "O_CLOEXEC", 0),
+                      os.O_RDONLY | os.O_NONBLOCK | nofollow | getattr(os, "O_CLOEXEC", 0),
                       dir_fd=directory_fd,
                   )
                   file_stat = os.fstat(descriptor)
@@ -942,6 +939,10 @@ jobs:
           finally:
               os.close(directory_fd)
           PY
+
+            # Only clean up by path after the private directory is verified.
+            # Earlier failures use the separate guarded cleanup step.
+            trap cleanup_activation EXIT
 
             if git --git-dir=/opt/spyboxd/repository rev-parse --is-bare-repository >/dev/null 2>&1; then
               repository_git() {
@@ -1837,7 +1838,7 @@ jobs:
             exit 0
           fi
           [ -d "${remote_transfer_dir}" ] && [ ! -L "${remote_transfer_dir}" ] || exit 1
-          transfer_metadata="$(stat -c '%u:%a:%F' -- "${remote_transfer_dir}")"
+          transfer_metadata="$(LC_ALL=C stat -c '%u:%a:%F' -- "${remote_transfer_dir}")"
           [ "${transfer_metadata}" = "$(id -u):700:directory" ] || exit 1
           remote_bundle="${remote_transfer_dir}/spyboxd-release-${release_sha}.tar.gz"
           remote_checksum="${remote_bundle}.sha256"
