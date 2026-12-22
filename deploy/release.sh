@@ -1109,12 +1109,10 @@ describe_health_failure() {
     for probe in \
         "local API|http://127.0.0.1:8000/health" \
         "local frontend|http://127.0.0.1:3000/sign-in"; do
-        local label="${probe%%|*}" url="${probe#*|}" status body
-        status="$(curl --silent --output /tmp/spyboxd-health-probe.$$ \
+        local label="${probe%%|*}" url="${probe#*|}" status
+        status="$(curl --silent --output /dev/null \
             --write-out '%{http_code} %{errormsg}' --max-time 8 "${url}" 2>&1 || true)"
-        body="$(head -c 300 /tmp/spyboxd-health-probe.$$ 2>/dev/null | tr -d '\0' | tr '\n' ' ')"
-        rm -f "/tmp/spyboxd-health-probe.$$"
-        log "DIAGNOSTIC ${label}: ${status}; body starts: ${body:-<empty>}" >&2
+        log "DIAGNOSTIC ${label}: ${status}" >&2
     done
     # Which start path the unit resolved to — the bundled runtime or the npm
     # fallback — is in the sudo allowlist already.
@@ -1126,14 +1124,13 @@ describe_health_failure() {
     # deterministic failure exactly.
     log "DIAGNOSTIC disk: $(df -h /opt /var /tmp 2>&1 | tr '\n' '; ' || true)" >&2
 
-    # The 500's actual stack goes to the service's stderr, which lands in a
-    # journal the deploy user is not allowed to read. So run the release's own
-    # frontend in the foreground for one probe and read the stderr directly.
-    # Env values are never echoed by Next; the grep drops any line that names
-    # one anyway.
-    local oneshot_log="/tmp/spyboxd-frontend-oneshot.$$"
+    # Run the release's own frontend for one bounded probe, but suppress its
+    # output: the process inherits production secrets and arbitrary stderr is
+    # not safe to copy into deployment logs. Report only fixed readiness states.
     if [[ -d "${FINAL_RELEASE}/frontend" ]]; then
-        (
+        local oneshot_result
+        if (
+            exec >/dev/null 2>&1
             cd "${FINAL_RELEASE}/frontend" || exit 1
             set -a
             # shellcheck disable=SC1091
@@ -1142,32 +1139,38 @@ describe_health_failure() {
             export NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
             local_node="./.runtime/node"
             [[ -x "${local_node}" && ! -L "${local_node}" ]] || local_node="node"
+            server_pid=""
+            cleanup_oneshot() {
+                if [[ -n "${server_pid}" ]]; then
+                    kill "${server_pid}" 2>/dev/null || true
+                    wait "${server_pid}" 2>/dev/null || true
+                fi
+            }
+            trap cleanup_oneshot EXIT
             timeout --signal=TERM --kill-after=5s 25s \
                 "${local_node}" node_modules/next/dist/bin/next start \
-                --hostname 127.0.0.1 --port 3999 >"${oneshot_log}" 2>&1 &
+                --hostname 127.0.0.1 --port 3999 >/dev/null 2>&1 &
             server_pid=$!
             for _ in $(seq 1 10); do
                 sleep 1
                 if curl --silent --output /dev/null --max-time 4 http://127.0.0.1:3999/sign-in; then
-                    break
+                    exit 0
+                fi
+                if ! kill -0 "${server_pid}" 2>/dev/null; then
+                    exit 2
                 fi
             done
-            curl --silent --output /dev/null --max-time 6 http://127.0.0.1:3999/sign-in || true
-            sleep 1
-            kill "${server_pid}" 2>/dev/null || true
-        ) || true
-        log "DIAGNOSTIC one-shot frontend output follows" >&2
-        # Redact secret VALUES but keep the lines: the first filter dropped any
-        # line containing "key", which is precisely the word a Clerk
-        # configuration error uses, so the diagnosis censored itself. Values
-        # have recognisable shapes; messages naming them are the evidence.
-        sed -E \
-            -e 's/(sk|pk)_(live|test)_[A-Za-z0-9+/=_-]+/\1_\2_REDACTED/g' \
-            -e 's/(Bearer )[A-Za-z0-9._~+/=-]+/\1REDACTED/g' \
-            "${oneshot_log}" 2>/dev/null \
-            | { head -n 30; echo '[...]'; tail -n 50; } \
-            | sed 's/^/[oneshot] /' >&2 || true
-        rm -f "${oneshot_log}"
+            exit 1
+        ); then
+            oneshot_result="answered the sign-in probe"
+        else
+            case "$?" in
+                1) oneshot_result="did not answer the sign-in probe" ;;
+                2) oneshot_result="exited before answering the sign-in probe" ;;
+                *) oneshot_result="could not complete the sign-in probe" ;;
+            esac
+        fi
+        log "DIAGNOSTIC one-shot frontend: ${oneshot_result}; process output suppressed" >&2
     fi
 }
 
