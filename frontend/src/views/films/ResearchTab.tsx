@@ -10,8 +10,8 @@ import { getResearch, type ResearchOptions, type ResearchRow } from '../../servi
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { toCsv } from '../../lib/csv';
 
-const CONTROL = 'min-w-0 max-w-full rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink';
-const BUTTON = 'rounded border border-term-rule px-3 py-2 text-t11 text-term-accent disabled:opacity-50';
+const CONTROL = 'min-w-0 max-w-full rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink';
+const BUTTON = 'min-h-11 rounded-lg border border-term-rule px-3 py-2 text-sm text-term-accent disabled:opacity-50';
 const rating = (value: number | null) => value === null ? '—' : `${value.toFixed(2)}★`;
 const signed = (value: number) => `${value > 0 ? '+' : ''}${value}`;
 
@@ -27,7 +27,7 @@ function ComparisonProfiles({ available, value, onChange }: { available: string[
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   }, []);
-  return <div className="flex flex-wrap gap-3">{available.map(name => <label key={name} className="flex items-center gap-1 text-t11"><input type="checkbox" aria-label={`Compare @${name}`} checked={selected.includes(name)} onChange={event => {
+  return <div className="flex flex-wrap gap-3">{available.map(name => <label key={name} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" aria-label={`Compare @${name}`} checked={selected.includes(name)} onChange={event => {
     const current = new Set(new URLSearchParams(window.location.search).getAll('compare_profiles').filter(p => available.includes(p)));
     if (event.target.checked) current.add(name); else current.delete(name);
     const next = [...current];
@@ -119,22 +119,22 @@ export default function ResearchTab({ profiles, available }: { profiles: string[
           <button type="button" className={BUTTON} onClick={() => update({ research_movie: null })}>Clear film filter</button>
         </p>
       )}
-      <form key={params.toString()} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+      <form key={params.toString()} className="spy-filter-grid spy-research-filters" onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         const values = Object.fromEntries(['from', 'to', 'basis', 'dimension', 'q', 'sort'].map((key) => [`research_${key}`, String(form.get(key) ?? '')]));
         update({ ...values, research_trait: values.research_dimension !== options.dimension ? null : options.trait });
       }}>
-        <label className="grid gap-1 text-t11">From<input className={CONTROL} aria-label="Research from" type="date" name="from" min="1900-01-01" max={today} defaultValue={options.from} required /></label>
-        <label className="grid gap-1 text-t11">Through (UTC today or earlier)<input className={CONTROL} aria-label="Research through" type="date" name="to" min="1900-01-01" max={today} defaultValue={options.to} required /></label>
-        <label className="grid gap-1 text-t11">Date basis<select className={CONTROL} name="basis" aria-label="Research date basis" defaultValue={options.basis}><option value="watched">Watch date</option><option value="logged">Log date, watch-date fallback</option></select></label>
-        <label className="grid gap-1 text-t11">Break down by<select className={CONTROL} name="dimension" aria-label="Research dimension" defaultValue={options.dimension}>{['genre', 'director', 'language', 'country', 'decade'].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label className="grid gap-1 text-t11">Find film or profile<input className={CONTROL} name="q" aria-label="Search research evidence" type="search" maxLength={200} defaultValue={options.q} /></label>
-        <label className="grid gap-1 text-t11">Order evidence<select className={CONTROL} name="sort" aria-label="Order research evidence" defaultValue={options.sort}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Film title</option><option value="rating">Highest rating</option></select></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">From<input className={CONTROL} aria-label="Research from" type="date" name="from" min="1900-01-01" max={today} defaultValue={options.from} required /></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">Through (UTC today or earlier)<input className={CONTROL} aria-label="Research through" type="date" name="to" min="1900-01-01" max={today} defaultValue={options.to} required /></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">Date basis<select className={CONTROL} name="basis" aria-label="Research date basis" defaultValue={options.basis}><option value="watched">Watch date</option><option value="logged">Log date, watch-date fallback</option></select></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">Break down by<select className={CONTROL} name="dimension" aria-label="Research dimension" defaultValue={options.dimension}>{['genre', 'director', 'language', 'country', 'decade'].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">Find film or profile<input className={CONTROL} name="q" aria-label="Search research evidence" type="search" maxLength={200} defaultValue={options.q} /></label>
+        <label className="grid min-w-0 gap-1 text-sm text-term-ink3">Order evidence<select className={CONTROL} name="sort" aria-label="Order research evidence" defaultValue={options.sort}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Film title</option><option value="rating">Highest rating</option></select></label>
         <button className={BUTTON} type="submit">Apply research filters</button>
       </form>
-      <details className="mt-3 border-y border-term-rule py-3">
-        <summary className="cursor-pointer text-t115 text-term-accent">Compare a second group · {options.compareProfiles.length} selected</summary>
+      <details className="mt-3 border-y border-term-rule">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm text-term-accent">Compare a second group · {options.compareProfiles.length} selected</summary>
         <p className="text-t11 text-term-muted">Group A is the profile selection above. Group B uses the same dates and filters; shared members are labelled, not treated as independent evidence.</p>
         <ComparisonProfiles key={options.compareProfiles.join(',')} available={available} value={options.compareProfiles} onChange={members => update({ compare_profiles: members })} />
         <button className={`${BUTTON} mt-3`} type="button" onClick={() => update({ compare_profiles: [] })}>Clear comparison group</button>

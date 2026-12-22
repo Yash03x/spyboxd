@@ -15,9 +15,9 @@ export default function Notes({ items }: { items: NoteDatum[] }) {
   return (
     <div>
       {items.map((item, index) => (
-        <div key={index} className="border-b border-term-rule2 px-[10px] py-[7px]">
-          <p className="m-0 font-term-sans text-t11 font-semibold text-term-ink">{item.label}</p>
-          <div className="m-0 mt-[3px] font-term-sans text-t105 text-term-ink3">{item.text}</div>
+        <div key={index} className="border-b border-term-rule2 px-[var(--panel-inset)] py-3">
+          <p className="m-0 font-term-sans text-sm font-semibold text-term-ink">{item.label}</p>
+          <div className="m-0 mt-1 font-term-sans text-sm text-term-ink3">{item.text}</div>
         </div>
       ))}
     </div>

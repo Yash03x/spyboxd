@@ -36,10 +36,9 @@ export default function Bars({ items, max }: BarsProps) {
       {items.map((item, index) => (
         <div
           key={`${item.name}-${index}`}
-          className="grid items-center gap-[9px] border-b border-term-rule2 px-[10px] py-[4.5px] hover:bg-term-panelhd"
-          style={{ gridTemplateColumns: 'minmax(96px,1.4fr) minmax(60px,2fr) auto' }}
+          className="grid items-center border-b border-term-rule2 hover:bg-term-panelhd"
         >
-          <span className="min-w-0 truncate font-term-sans text-t11 text-term-ink2">{item.name}</span>
+          <span className="min-w-0 font-term-sans text-sm text-term-ink2">{item.name}</span>
           <span className="relative block h-[8px] overflow-hidden rounded-sm bg-term-track">
             <span
               className="absolute inset-y-0 left-0"
@@ -50,9 +49,9 @@ export default function Bars({ items, max }: BarsProps) {
             />
           </span>
           <span className="flex items-baseline justify-end gap-2">
-            <span className="terminal-num text-t11 text-term-ink">{item.value}</span>
+            <span className="terminal-num text-sm text-term-ink">{item.value}</span>
             {item.sub !== undefined ? (
-              <span className="terminal-num min-w-[32px] text-right text-t10 text-term-muted">
+              <span className="terminal-num min-w-8 text-right text-xs text-term-muted">
                 {item.sub}
               </span>
             ) : null}

@@ -60,7 +60,7 @@ export function PanelEmpty({
   cta?: { label: string; href: string };
 }) {
   return (
-    <div className="px-[10px] py-[14px]">
+    <div className="px-[var(--panel-inset)] py-4">
       {/* A real heading: an empty state is the only thing on the panel, and it
           is what a screen reader should announce when the panel is reached. */}
       <h3 className="m-0 font-term-sans text-t115 font-semibold text-term-ink">{title}</h3>
@@ -68,7 +68,7 @@ export function PanelEmpty({
       {cta ? (
         <Link
           href={cta.href}
-          className="mt-[10px] inline-flex items-center gap-[6px] rounded-[3px] border border-term-rule px-[9px] py-1 text-t95 font-bold text-term-ink3 no-underline hover:border-term-accent hover:text-term-accent hover:no-underline"
+          className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-term-rule px-3 py-2 text-sm font-semibold text-term-ink3 no-underline hover:border-term-accent hover:text-term-accent hover:no-underline"
         >
           {cta.label}
         </Link>

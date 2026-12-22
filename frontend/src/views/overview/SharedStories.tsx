@@ -1,5 +1,6 @@
 'use client';
 
+import FilmShelf from '../../components/cinema/FilmShelf';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 
@@ -14,17 +15,15 @@ export default function SharedStories({ data }: { data: Discovery }) {
   const trends = new URLSearchParams({ tab: 'trends' });
   profiles.forEach(p => trends.append('profiles', p));
   return <div className="cinema-block" role="region" aria-label="Group highlights">
-    <div className="cinema-heading">
-      <h2>Shared obsessions</h2>
+    <FilmShelf title="Shared obsessions" action={
       <Link href={`/films?${trends}`}>Group trends <ArrowRight aria-hidden /></Link>
-    </div>
-    {shared.length ? <div className="cinema-shelf">
+    } empty={<p className="cinema-method">No film appears in two selected diaries in this period. Try a longer window or a different group.</p>}>
       {shared.map(f => <Link className="cinema-slide" href={evidenceUrl(data, f.movie_id)} key={f.movie_id} prefetch={false}>
         <Poster src={f.poster_url} title={f.title} year={f.year} />
         <strong>{f.title}</strong>
         <span className="cinema-method">{f.viewers} people · {count(f.watches, 'watch', 'watches')}</span>
       </Link>)}
-    </div> : <p className="cinema-method">No film appears in two selected diaries in this period. Try a longer window or a different group.</p>}
+    </FilmShelf>
     <div className="cinema-highlights">
       {rising && <div>
         <h3>Gaining ground</h3>

@@ -46,10 +46,7 @@ function ArchitectureMap() {
           </p>
         </header>
 
-        <div
-          className="mt-3 grid items-start gap-3 p-[14px]"
-          style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(min(400px,100%),1fr))' }}
-        >
+        <div className="spy-panels">
           <Panel
             title="ALL SECTIONS"
             src="components/terminal/sections.ts"
@@ -134,11 +131,9 @@ function ArchitectureMap() {
           </Panel>
         </div>
 
-        <div className="px-[14px] pb-[18px]">
-          <p className="m-0 max-w-[60rem] font-term-sans text-t10 text-term-dim">
-            <Link href="/overview">Back to Overview</Link>
-          </p>
-        </div>
+        <footer className="spy-footer">
+          <Link className="inline-flex min-h-11 items-center" href="/overview">Back to Overview</Link>
+        </footer>
       </div>
     </div>
   );

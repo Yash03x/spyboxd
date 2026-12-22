@@ -31,14 +31,14 @@ function RegionPicker({
 }) {
   if (regions.length < 2) return null;
   return (
-    <label className="flex max-w-full flex-wrap items-center gap-2 text-t9 tracking-tab text-term-muted2">
+    <label className="flex max-w-full flex-wrap items-center gap-2 text-xs tracking-tab text-term-muted">
       AVAILABILITY COUNTRY
       <select
         aria-label="Availability country"
         value={value}
         disabled={pending}
         onChange={(event) => onChange(event.target.value)}
-        className="min-w-0 max-w-full rounded-[3px] border border-term-rule bg-term-bg px-2 py-[3px] font-term text-t10 tracking-normal text-term-ink3 sm:max-w-[15rem]"
+        className="min-h-11 min-w-0 max-w-full rounded-lg border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-base tracking-normal text-term-ink sm:text-sm"
       >
         {regions.map((region) => (
           <option key={region} value={region}>

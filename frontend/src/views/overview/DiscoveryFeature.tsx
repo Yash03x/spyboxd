@@ -1,5 +1,6 @@
 'use client';
 
+import FilmShelf from '../../components/cinema/FilmShelf';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowRight, ArrowUpRight } from 'lucide-react';
@@ -26,11 +27,9 @@ export function RecentShelf({ data }: { data: Discovery }) {
   const profiles = useScopedProfiles();
   if (!data.recent.length) return null;
   return <div className="cinema-block" role="region" aria-label="Recently watched">
-    <div className="cinema-heading">
-      <h2>Recently watched</h2>
+    <FilmShelf title="Recently watched" action={
       <Link href={evidenceUrl(data)} prefetch={false}>View diary <ArrowRight aria-hidden /></Link>
-    </div>
-    <div className="cinema-shelf">
+    }>
       {data.recent.map(item => {
         const profile = profiles.data?.find(p => p.username === item.username);
         const description = `${item.title} · @${item.username} · ${dayLabel(item.date, true)}${item.rewatch ? ' · Rewatch' : ''}`;
@@ -44,13 +43,13 @@ export function RecentShelf({ data }: { data: Discovery }) {
             <Link href={personUrl(data.profiles, item.username)} prefetch={false}
               title={`Profile: @${item.username}`}>
               <Avatar name={item.username} src={profile?.profile_image_url || profile?.avatar_url} />
-              <span className="truncate">@{item.username}</span>
+              <span>@{item.username}</span>
             </Link>
             <Stars rating={item.rating} />
           </div>
         </div>;
       })}
-    </div>
+    </FilmShelf>
   </div>;
 }
 
@@ -77,7 +76,7 @@ export default function DiscoveryFeature() {
 
   return <div className="cinema" role="region" aria-label="Diary highlights">
     <div className="cinema-hero">
-      <Backdrop src={feature ? feature.backdrop_url || feature.poster_url : '/marquee.webp'} />
+      <Backdrop src={feature?.backdrop_url || feature?.poster_url || '/marquee.webp'} />
       <div className="cinema-controls">
         <DiaryFilters profiles={selected} available={available} days={days} apply={apply} />
         <Link href={wrapped}>{year} Wrapped <ArrowUpRight aria-hidden /></Link>
