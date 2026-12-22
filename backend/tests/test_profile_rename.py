@@ -41,13 +41,13 @@ class ProfileRenameTests(TestCase):
             table.create(self.engine, checkfirst=True)
         self.db = sessionmaker(bind=self.engine)()
 
-        self.profile = Profile(username="gowri_sriya", scraping_status="completed")
+        self.profile = Profile(username="viewer_before", scraping_status="completed")
         self.db.add(self.profile)
         self.db.flush()
         self.db.add(
             ProfileFeedState(
                 profile_id=self.profile.id,
-                feed_url="https://letterboxd.com/gowri_sriya/rss/",
+                feed_url="https://letterboxd.com/viewer_before/rss/",
                 activity_guids=[],
                 consecutive_failures=7,
                 last_error="HTTP 404",
@@ -57,7 +57,7 @@ class ProfileRenameTests(TestCase):
         self.db.add(
             AppUser(
                 clerk_user_id="user_1",
-                letterboxd_username="gowri_sriya",
+                letterboxd_username="viewer_before",
             )
         )
         self.db.add(
@@ -75,13 +75,13 @@ class ProfileRenameTests(TestCase):
     def test_rename_carries_profile_feed_and_app_user(self):
         repo = ProfileRepository(self.db)
 
-        feed_repointed = repo.rename_profile(self.profile, "mnigsm")
+        feed_repointed = repo.rename_profile(self.profile, "viewer_after")
 
         self.assertTrue(feed_repointed)
-        self.assertEqual(self.profile.username, "mnigsm")
+        self.assertEqual(self.profile.username, "viewer_after")
 
         feed = self.db.get(ProfileFeedState, self.profile.id)
-        self.assertEqual(feed.feed_url, "https://letterboxd.com/mnigsm/rss/")
+        self.assertEqual(feed.feed_url, "https://letterboxd.com/viewer_after/rss/")
         self.assertEqual(feed.consecutive_failures, 0)
         self.assertIsNone(feed.last_error)
         self.assertIsNone(feed.last_http_status)
@@ -93,12 +93,12 @@ class ProfileRenameTests(TestCase):
         untouched = (
             self.db.query(AppUser).filter(AppUser.clerk_user_id == "user_2").one()
         )
-        self.assertEqual(mirrored.letterboxd_username, "mnigsm")
+        self.assertEqual(mirrored.letterboxd_username, "viewer_after")
         self.assertEqual(untouched.letterboxd_username, "someone_else")
 
         # Old username no longer resolves; the new one does, case-insensitively.
-        self.assertIsNone(repo.get_profile_by_username("gowri_sriya"))
-        self.assertEqual(repo.get_profile_by_username("MNIGSM").id, self.profile.id)
+        self.assertIsNone(repo.get_profile_by_username("viewer_before"))
+        self.assertEqual(repo.get_profile_by_username("VIEWER_AFTER").id, self.profile.id)
 
     def test_rename_without_feed_state_reports_no_repoint(self):
         repo = ProfileRepository(self.db)
@@ -136,37 +136,37 @@ class ProfileRenameTests(TestCase):
         with self.assertRaisesRegex(ValueError, "2-15 characters"):
             repo.rename_profile(self.profile, "film-fan")
 
-        self.assertEqual(self.profile.username, "gowri_sriya")
+        self.assertEqual(self.profile.username, "viewer_before")
 
     def test_unbound_bundle_cannot_claim_another_profiles_person_id(self):
-        self.profile.letterboxd_person_id = 26275117
+        self.profile.letterboxd_person_id = 500001
         self.db.commit()
 
         with self.assertRaisesRegex(ValueError, "already bound to another profile"):
             validate_profile_identity_binding(
-                _bundle("attacker", 26275117),
+                _bundle("attacker", 500001),
                 None,
                 self.db,
             )
 
         self.db.refresh(self.profile)
         mirrored = self.db.query(AppUser).filter_by(clerk_user_id="user_1").one()
-        self.assertEqual(self.profile.username, "gowri_sriya")
-        self.assertEqual(mirrored.letterboxd_username, "gowri_sriya")
+        self.assertEqual(self.profile.username, "viewer_before")
+        self.assertEqual(mirrored.letterboxd_username, "viewer_before")
 
     def test_existing_profile_rejects_a_different_person_id(self):
-        self.profile.letterboxd_person_id = 26275117
+        self.profile.letterboxd_person_id = 500001
         self.db.commit()
 
         with self.assertRaisesRegex(ValueError, "does not match the target profile"):
             validate_profile_identity_binding(
-                _bundle("gowri_sriya", 998877),
+                _bundle("viewer_before", 998877),
                 self.profile,
                 self.db,
             )
 
         self.db.refresh(self.profile)
-        self.assertEqual(self.profile.letterboxd_person_id, 26275117)
+        self.assertEqual(self.profile.letterboxd_person_id, 500001)
 
     def test_unclaimed_person_id_remains_valid_for_a_new_profile(self):
         validate_profile_identity_binding(
@@ -175,17 +175,21 @@ class ProfileRenameTests(TestCase):
             self.db,
         )
 
+    def test_valid_literal_usernames_do_not_become_null_values(self):
+        for username in ("none", "null", "nan"):
+            validate_profile_identity_binding(_bundle(username, 500003), None, self.db)
+
     def test_explicit_rename_accepts_the_matching_identity(self):
-        self.profile.letterboxd_person_id = 26275117
+        self.profile.letterboxd_person_id = 500001
         self.db.commit()
         repo = ProfileRepository(self.db)
 
-        repo.rename_profile(self.profile, "mnigsm")
+        repo.rename_profile(self.profile, "viewer_after")
         validate_profile_identity_binding(
-            _bundle("mnigsm", 26275117),
+            _bundle("viewer_after", 500001),
             self.profile,
             self.db,
         )
 
-        self.assertEqual(self.profile.username, "mnigsm")
-        self.assertEqual(self.profile.letterboxd_person_id, 26275117)
+        self.assertEqual(self.profile.username, "viewer_after")
+        self.assertEqual(self.profile.letterboxd_person_id, 500001)

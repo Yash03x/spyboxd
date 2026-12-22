@@ -40,6 +40,7 @@ from services.data_coverage import (
     extract_data_coverage,
 )
 from services.ingestion import (
+    ProfileIdentityConflict,
     unified_data_loader,
     validate_profile_identity_binding,
 )
@@ -1257,6 +1258,11 @@ async def upload_files(
                     }
                 )
                 
+            except ProfileIdentityConflict:
+                errors.append(
+                    f"Failed to process {file.filename}: profile identity conflict. "
+                    "Verify the member ID and explicitly rename the profile if necessary."
+                )
             except _OwnerExportPublicationConsentRequired:
                 errors.append(
                     f"Failed to process {file.filename}: {_OWNER_EXPORT_CONSENT_ERROR}"

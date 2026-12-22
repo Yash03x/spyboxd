@@ -103,7 +103,7 @@ def test_identity_conflict_stops_before_profile_creation_or_ingestion():
         username="attacker",
         source_kind="full_html_upload",
         manifest={},
-        profile_info={"Person_ID": 26275117},
+        profile_info={"Person_ID": 500001},
     )
     uploaded = SimpleNamespace(filename="attacker.zip")
     db = MagicMock()

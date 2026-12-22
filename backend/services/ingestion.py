@@ -54,6 +54,7 @@ from services.profile_changes import (
 )
 from services.profile_loader import validate_import_bundle
 from services.profile_ingestion_lock import lock_profile_ingestion
+from services.profile_username import canonical_profile_username
 
 
 def _utcnow() -> datetime:
@@ -1472,6 +1473,10 @@ def _source_present(analyzer_profile, *names: str) -> bool:
     return any(name in source_files for name in names)
 
 
+class ProfileIdentityConflict(ValueError):
+    """Do not change a stored identity; a trusted operator must reconcile it."""
+
+
 def validate_profile_identity_binding(
     analyzer_profile,
     profile: Optional[Profile],
@@ -1484,17 +1489,12 @@ def validate_profile_identity_binding(
     happen through the explicit rename endpoint before the renamed bundle is
     imported.
     """
-    bundle_username = clean_text(
-        getattr(analyzer_profile, "username", None),
-        max_length=50,
-    )
-    if not bundle_username:
-        raise ValueError("Bundle username is required")
+    bundle_username = canonical_profile_username(getattr(analyzer_profile, "username", None))
     if (
         profile is not None
         and bundle_username.casefold() != profile.username.casefold()
     ):
-        raise ValueError("Bundle username does not match the target profile")
+        raise ProfileIdentityConflict("Bundle username does not match the target profile")
 
     info = getattr(analyzer_profile, "profile_info", {}) or {}
     person_id = parse_integer(
@@ -1512,7 +1512,7 @@ def validate_profile_identity_binding(
     if bound_profile is not None and (
         profile is None or bound_profile.id != profile.id
     ):
-        raise ValueError(
+        raise ProfileIdentityConflict(
             "Bundle member identity is already bound to another profile; "
             "use the explicit rename workflow before importing"
         )
@@ -1521,7 +1521,7 @@ def validate_profile_identity_binding(
         and profile.letterboxd_person_id is not None
         and profile.letterboxd_person_id != person_id
     ):
-        raise ValueError("Bundle member identity does not match the target profile")
+        raise ProfileIdentityConflict("Bundle member identity does not match the target profile")
 
 
 def _frame_has_any_column(frame: pd.DataFrame, names: Sequence[str]) -> bool:
@@ -1852,7 +1852,8 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
     try:
         validate_import_bundle(analyzer_profile)
         lock_profile_ingestion(db, profile_id)
-        profile = db.query(Profile).filter(Profile.id == profile_id).one()
+        profile = (db.query(Profile).filter(Profile.id == profile_id)
+                   .populate_existing().with_for_update().one())
         validate_profile_identity_binding(analyzer_profile, profile, db)
         sync, was_completed = _get_or_create_sync(analyzer_profile, profile_id, db)
         if was_completed:
