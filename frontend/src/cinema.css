@@ -137,7 +137,9 @@
 }
 .cinema-poster small { display: block; font: 500 .65em var(--font-sans), sans-serif; color: var(--accent2); margin-top: .75em; }
 .cinema-poster img, .cinema-avatar img { object-fit: cover; }
-.cinema-poster:has(img) > span { visibility: hidden; }
+/* Lazy and missing covers keep their title card until the image is usable. */
+.cinema-poster img:not([data-loaded]) { visibility: hidden; }
+.cinema-poster:has(img[data-loaded]) > span { visibility: hidden; }
 :is(a,button):is(:hover,:focus-visible) .cinema-poster::after {
   content: ''; position: absolute; inset: 0; border: 2px solid var(--accent);
 }

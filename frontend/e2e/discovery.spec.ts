@@ -144,6 +144,41 @@ test('a failed diary can recover without a reload, even with missing artwork or 
   expect(new URL(page.url()).searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
 });
 
+test('a poster keeps its title until artwork loads and after a failed request', async ({ page }) => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/discovery?**', route => {
+    const data = discoveryFixture(new URL(route.request().url()));
+    data.recent[0].poster_url = '/slow-cover.webp';
+    data.recent[1].poster_url = '/lost-cover.webp';
+    return route.fulfill({ json: data });
+  });
+  await page.route('**/slow-cover.webp', async route => {
+    await pending;
+    await route.fulfill({ path: 'public/marquee.webp', contentType: 'image/webp' });
+  });
+  await page.route('**/lost-cover.webp', async route => {
+    await pending;
+    await route.fulfill({ status: 404 });
+  });
+  await page.goto('/overview?profiles=alpha&profiles=bravo', { waitUntil: 'domcontentloaded' });
+  const shelf = page.getByRole('region', { name: 'Recently watched' });
+  const salt = shelf.getByRole('img', { name: 'Salt (2024)' });
+  const climb = shelf.getByRole('img', { name: 'The Climb (2024)' });
+  try {
+    await expect(salt.locator('img')).toHaveCount(1);
+    await expect(climb.locator('img')).toHaveCount(1);
+    await expect(salt.getByText('Salt')).toBeVisible();
+    await expect(climb.getByText('The Climb')).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(salt.locator('img')).toBeVisible();
+  await expect(salt.getByText('Salt')).toBeHidden();
+  await expect(climb.locator('img')).toHaveCount(0);
+  await expect(climb.getByText('The Climb')).toBeVisible();
+});
+
 test('a Tonight poster opens the matching explanation without losing the group', async ({ page }) => {
   await page.goto('/tonight?profiles=alpha&profiles=bravo&profiles=charlie');
   const poster = page.getByRole('link', { name: 'Explain pick 2: Seen By One Fixture' });

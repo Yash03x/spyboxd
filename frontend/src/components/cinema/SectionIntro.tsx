@@ -12,7 +12,7 @@ export default function SectionIntro({ section, src, children }: {
 }) {
   return <div className="cinema cinema-intro">
     <div className="cinema-hero">
-      <Backdrop src={src || '/marquee.webp'} />
+      <Backdrop src={src} fallback="/marquee.webp" />
       <div className="cinema-story">
         <h1 className="cinema-title">{section.name}</h1>
         <p>{children || section.question}</p>
