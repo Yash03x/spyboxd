@@ -95,7 +95,8 @@ function CatalogueNotice({ data }: { data: WrappedReport }) {
       <p>These watches count, but their themes and microgenres need review before they can rank.</p>
       <ul className={styles.list}>
         {[...films.values()].filter(f => f.pair_status === 'pending' || f.pair_status === 'changed').map(f =>
-          <li key={f.movie_id}><span>{title(f)}<small>{f.pair_status === 'changed' ? 'Evidence changed' : 'Awaiting review'}</small></span></li>)}
+          <li key={f.movie_id}><span>{title(f)}<small>{f.pair_status === 'changed' ? 'Evidence changed'
+            : f.pair_method === 'inconclusive' ? 'No clear pairing in the synopsis' : 'Awaiting review'}</small></span></li>)}
       </ul>
     </details>}
     {intake.length > 0 && <details className={styles.detail}>

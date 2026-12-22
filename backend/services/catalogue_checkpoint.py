@@ -56,6 +56,8 @@ def projection(film):
     if original is not None:
         fields["pairings"] = [film["_pair_basis"], film["pair_status"],
                               traits["microgenres"], film["theme_sources"]]
+        if "pair_method" in film:
+            fields["pairings"].append(film["pair_method"])
     notes = film.get("credit_notes", {})
     if "origin" in notes:
         fields["countries"].append(notes["origin"])

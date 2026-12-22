@@ -394,7 +394,7 @@ decisions, not how exhaustive or objectively correct they are.
    Check positive and negative examples across the same category: a ghost
    story may qualify even if the haunting is disputed; a ghost writer does
    not. Apply one canonical spelling and at most one genre per subject on
-   a film. If uncertain, leave it pending. No new film is auto-approved.
+   a film. If uncertain, leave it pending. Automatic review is opt-in below.
 3. Use a register shaped like the **invented**, nonfunctional example below.
    Replace the placeholder with the candidate's actual basis. Supply
    `sources` entries for any subject needing a separate HTTPS citation;
@@ -419,6 +419,58 @@ decisions, not how exhaustive or objectively correct they are.
    (comma-separated for multiple editions). Restart the API and existing RSS
    service. This setting also prevents silently losing reviews if the whole
    directory disappears. A checksum is not an independent fact-check.
+
+### Automatic microgenre review on localhost
+
+Opt in **after** activating a reviewed edition. Set
+`SPYBOXD_AUTO_REVIEW_PAIRS=true` and `OPENAI_API_KEY` in the ignored root
+`.env` (never use `NEXT_PUBLIC_`, a frontend file or Git). Keep
+`SPYBOXD_REVIEWED_WRAPPED_YEARS` set and automatic film verification enabled.
+Restart the API and existing RSS service; no extra worker or migration.
+To rotate the key change it locally and restart the RSS service. To pause
+paid calls set the flag to false and restart that worker. Already reviewed
+editions still read their saved decisions. The flag is off by default.
+
+After each unrestricted continuous sweep the worker looks for a **diary**
+film with no pinned decision in either year. This covers full imports,
+RSS and a former watchlist-only title; an unlogged watchlist item is not
+a reason for a paid request. The latest required register carries forward
+into a new year when enabled until that year gets its own register. It
+does not silently create a new baseline. A carried register cannot be
+frozen as a new edition. An existing pinned decision always takes priority,
+even when changed evidence has invalidated it.
+
+- Only matched film identities with a corroborated, credited genre and
+  public TMDB synopsis qualify. Unchanged checkpointed legacy titles are
+  eligible. A confirmed match missing only theme/combination tags can be
+  reviewed separately. Missing provider fields remain visible; automatic
+  reviews never change credits, provider tags, diaries or pinned files.
+- The worker sends **only** the public synopsis and genre names to the
+  [OpenAI Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses).
+  A second stateless request also includes one candidate pairing, not
+  the first verdict's evidence. No title, IDs, account data, diary, ratings,
+  local tags or private register are sent. Requests use `store: false`; see
+  [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
+  for provider retention. These are billable requests.
+- Both passes cite a sentence by number. Check the credited genre, canonical
+  label, supporting phrase or corroborating tag, and unchanged evidence
+  locally. Unsupported, ambiguous or refused results stay out of rankings
+  until the evidence changes or an explicit review is installed. A review
+  is not proof of semantic correctness. The film inspector and private
+  exports distinguish automatic decisions from inconclusive ones.
+- One attempt per sweep, at most **10 attempts per UTC day**, each with
+  **at most two calls**. Retries consume that same allowance. Temporary
+  provider failures pause work and retry with backoff; repeated watches
+  reuse one decision across profiles. An input fingerprint covers the
+  review policy, model, identity and evidence. Keep the checksum-checked
+  `data/catalogue/automatic-pairs.json` private and backed up alongside
+  the catalogue; it stores decisions, evidence offsets and retry/budget
+  state, not the synopsis or raw response. Do not remove it to clear a
+  warning. A checksum detects accidental changes, not malicious tampering.
+- Run `.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --audit
+  --strict --require-pairs` for aggregate coverage. The separate `--check`
+  will still flag new watches or films versus the baseline; never auto-freeze
+  a baseline just to clear that warning.
 
 ### Reproducible Wrapped checks
 

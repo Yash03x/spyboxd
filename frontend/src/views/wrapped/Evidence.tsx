@@ -249,8 +249,10 @@ function FilmRow({ data, year, film, target }: {
       {notes?.episode_seconds && <p>Season 1 · {notes.episode_seconds.length} episodes, rounded after summing:{' '}
         {notes.episode_seconds.map(n => Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0')).join(' + ')}.</p>}
       {film.pair_status && (film.pair_status === 'reviewed'
-        ? <p><strong>Ranked:</strong> {traits.microgenres?.join(' / ')}</p>
-        : <p>{film.pair_status === 'changed' ? 'Evidence changed.' : 'Awaiting review.'} Not ranked; the watch still counts.</p>)}
+        ? <p><strong>Ranked:</strong> {traits.microgenres?.join(' / ')}
+          {film.pair_method === 'automatic' && ' · AI-reviewed against the TMDB synopsis'}</p>
+        : <p>{film.pair_status === 'changed' ? 'Evidence changed.' : film.pair_method === 'inconclusive'
+          ? 'Automatic review found no clear pairing.' : 'Awaiting review.'} Not ranked; the watch still counts.</p>)}
       <p>{source && (source.kind === 'reviewed' ? 'Reviewed theme · ' : source.kind === 'alias' ? 'Also tagged as ' : 'From tag: ')}
         {source?.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.source}</a> : source?.source}
         {sourceLinks.map(({ href, label }, i) => <span key={label}>

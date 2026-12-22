@@ -83,7 +83,7 @@ function catalogueCsv(data: WrappedReport) {
     'Watches', 'First watch', 'Last watch', 'Rating', 'Minutes', ...keys.map(traitName), 'Origin source', 'Genre source', 'Language source', 'Runtime source', 'No spoken language', 'Theme evidence',
     'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years', 'Runtime basis', 'Catalogue status', 'Incomplete film checks',
     'Pairing review', 'Provider keywords', 'Original themes', 'Original combinations', 'Original theme evidence',
-    'Alternative runtime (minutes)', 'Alternative runtime source', 'Episode durations (seconds)', 'Alternative origin codes', 'Alternative origin source'],
+    'Alternative runtime (minutes)', 'Alternative runtime source', 'Episode durations (seconds)', 'Alternative origin codes', 'Alternative origin source', 'Pairing source'],
   years.flatMap((y, index) => y.evidence.map(f => [
     data.group.length ? data.group.join(' / ') : data.subject, y.year, f.title, f.year, f.letterboxd_id,
     f.tmdb_url, f.watches, f.first, f.last, f.rating, f.minutes,
@@ -109,6 +109,7 @@ function catalogueCsv(data: WrappedReport) {
     Object.entries(f.catalogue_tags?.theme_sources ?? {}).map(([label, s]) => [label, s.kind, s.source, s.url].filter(Boolean).join(': ')).join(' | '),
     f.credit_notes?.runtime?.minutes, f.credit_notes?.runtime?.url,
     f.credit_notes?.episode_seconds?.join(' | '), f.credit_notes?.origin?.codes.join(' | '), f.credit_notes?.origin?.url,
+    f.pair_method ?? (f.pair_status === 'reviewed' ? 'register' : ''),
   ])));
 }
 

@@ -53,7 +53,9 @@ export function Microgenres({ data, print }: Props) {
     <div className={styles.sheet}>
       <h2>Behind the tags</h2>
       {review && <p><strong>{count(review.reviewed)} of {count(review.reviewed + review.pending + review.changed)} distinct films reviewed</strong> across both years.
-        {' '}{count(review.pairs)} pairings selected with AI assistance. This measures review coverage, not every possible interpretation.</p>}
+        {' '}{count(review.pairs)} pairings selected with AI assistance.
+        {review.automatic ? ' ' + count(review.automatic) + (review.automatic === 1 ? ' film was' : ' films were') + ' reviewed automatically against the TMDB synopsis.' : null}
+        {' '}This measures review coverage, not every possible interpretation.</p>}
       <div className={styles.tagTools}>
         <Inspect field="themes" prominent>Search {themes.distinct.toLocaleString('en-US')} themes</Inspect>
         <Inspect field="microgenres" prominent>Browse all microgenres</Inspect>

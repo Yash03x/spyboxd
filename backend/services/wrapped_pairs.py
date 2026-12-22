@@ -123,7 +123,7 @@ def review_basis(film, overview, original):
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def _status(film, decision):
+def _status(film, decision, *, automatic=False):
     if not decision:
         return "pending"
     _, movie, show, episode, *_ = film["_identity"]
@@ -131,17 +131,23 @@ def _status(film, decision):
     if (target != decision.target or decision.evidence != film["_pair_basis"]
             or any(g not in film["traits"]["genres"] for g, _ in decision.pairs)):
         return "changed"
-    if film["_intake"] not in (None, "verified"):
+    if film["_intake"] not in (None, "verified") and not (automatic and film["_tag_gap_only"]):
         return "pending"
     return "reviewed"
 
 
-def select_pairs(films, register):
+def select_pairs(films, register, *, automatic=None):
     """Replace the ranking inputs once, before both periods, preserving inspectable candidates."""
     counts = {"reviewed": 0, "pending": 0, "changed": 0, "pairs": 0}
     for film in films.values():
         decision = register.decisions.get(film["letterboxd_id"])
-        status = _status(film, decision)
+        auto = not decision and bool(automatic)
+        if auto:
+            decision = automatic.get(film["letterboxd_id"])
+        status = _status(film, decision, automatic=auto)
+        if auto and status == "reviewed":
+            film["pair_method"] = "automatic"
+            counts["automatic"] = counts.get("automatic", 0) + 1
         counts[status] += 1
         traits = film["traits"]
         film["catalogue_tags"] = {

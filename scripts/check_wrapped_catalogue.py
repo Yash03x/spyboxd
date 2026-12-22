@@ -28,6 +28,7 @@ from services.content_traits import FILM_REVIEWS, REVIEW_STATUS, THEME_RULES, _R
 from services.film_intake import in_scope
 from database.models import Movie
 from services.wrapped import _films
+from services.automatic_pairs import decisions, edition as pairing_edition
 from services.wrapped_pairs import read_register, select_pairs
 
 from services.catalogue_checkpoint import (
@@ -96,12 +97,16 @@ def gather(db, year, today, *, pair_candidates=False):
         Movie.intake_status.isnot(None), Movie.intake_status != "verified", in_scope(scope),
     ).count()
     records, gaps, issues = {}, Counter(), Counter()
-    register = read_register(DIRECTORY, year)
+    own = read_register(DIRECTORY, year)
+    register, baseline, entries = pairing_edition(year, own)
+    if register and not own:
+        failures["carried_pair_register"] = 1  # Cannot freeze a borrowed register as the new edition.
     review_counts = Counter()
     candidates = []
     seen = set()
     for start in range(0, len(titles), 500):
         films = _films(db, titles[start:start + 500])
+        extra = decisions({i: f for i, f in films.items() if i in edition}, register, baseline, entries)
         for row in metadata[start:start + 500]:
             i = row["id"]
             film = films[i]
@@ -110,7 +115,8 @@ def gather(db, year, today, *, pair_candidates=False):
                 # Check the catalogue's original inputs independently of the
                 # reviewed ranking. Neither set can conceal gaps in the other.
                 traits = traits.copy()
-                review_counts.update({k: n for k, n in select_pairs({i: film}, register).items() if k != "rules"})
+                selection = select_pairs({i: film}, register, automatic=extra)
+                review_counts.update({k: n for k, n in selection.items() if k != "rules"})
             if pair_candidates and i in edition and film.get("pair_status") != "reviewed":
                 candidates.append(pair_candidate(i, film))
             records[str(i)] = film_record(film)
@@ -323,7 +329,7 @@ def main():
         result = run(args, snapshot, DIRECTORY)
     except FileExistsError:
         parser.error("Checkpoint or active pointer already exists. Review it before changing editions.")
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         parser.error("Cannot verify the catalogue or checkpoint. Check the private register, file paths and baseline.")
     print(json.dumps(result, indent=2, sort_keys=True))
     return 1 if result["issues"] else 0

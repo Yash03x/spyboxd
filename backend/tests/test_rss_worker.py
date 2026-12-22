@@ -23,7 +23,7 @@ def test_rss_reconnects_once_without_retrying_http_blocks_or_writes():
 
 
 @pytest.mark.parametrize(("args", "summary", "expected"), [
-    ([], {}, 1), (["--only", "viewer"], {}, 0), (["--once"], {}, 0),
+    ([], {}, 1), (["--only", "viewer"], {}, 0), (["--only"], {}, 0), (["--once"], {}, 0),
     ([], {"metadata_paused": 1}, 0),
 ])
 def test_intake_only_after_an_unrestricted_continuous_sweep(monkeypatch, args, summary, expected):
@@ -37,6 +37,9 @@ def test_intake_only_after_an_unrestricted_continuous_sweep(monkeypatch, args, s
     monkeypatch.setattr(worker, "run_cycle", Mock(return_value={"failed": 0, **summary}))
     verify = Mock()
     monkeypatch.setattr(worker, "run_intake", verify)
+    review = Mock()
+    monkeypatch.setattr(worker, "run_reviews", review)
     monkeypatch.setattr(worker.time, "sleep", lambda _: worker._request_stop(None, None))
     assert worker.main() == 0
     assert verify.call_count == expected
+    assert review.call_count == expected

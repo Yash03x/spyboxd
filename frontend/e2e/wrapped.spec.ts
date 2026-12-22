@@ -522,11 +522,13 @@ test('only reviewed pairings rank; source tags, references and exclusions stay i
       year.taste.themes.known_films = 5;
       for (const [i, f] of year.evidence.entries()) {
         f.pair_status = i < 5 ? 'reviewed' : i === 5 ? 'pending' : 'changed';
+        if (i === 5) f.pair_method = 'inconclusive';
         f.catalogue_tags = {
           keywords: i ? [] : ['sequel', 'island'], themes: [...f.traits.themes ?? []],
           microgenres: i ? [] : ['Comedy · ghost'], theme_sources: {},
         };
         if (i === 0) {
+          f.pair_method = 'automatic';
           f.runtime_basis = 'Streaming cut';
           f.credit_notes = {
             runtime: { minutes: 101, url: 'https://example.org/cut' },
@@ -537,7 +539,7 @@ test('only reviewed pairings rank; source tags, references and exclusions stay i
       }
     }
     return route.fulfill({ json: { ...data, catalogue: {
-      reviews: 'pinned', rules: 'example', pair_review: { reviewed: 5, pending: 1, changed: 1, pairs: 6, rules: 'example' },
+      reviews: 'pinned', rules: 'example', pair_review: { reviewed: 5, automatic: 1, pending: 1, changed: 1, pairs: 6, rules: 'example' },
     } } });
   });
   await page.goto(wrapped + '&subject=alpha&chapter=microgenres');
@@ -545,10 +547,13 @@ test('only reviewed pairings rank; source tags, references and exclusions stay i
   await view.getByText('Excluded from tag rankings · 2 films').click();
   await expect(view.getByText('Evidence changed', { exact: true })).toBeVisible();
   await expect(view).toContainText('5 of 7 distinct films reviewed');
+  await expect(view.getByText('No clear pairing in the synopsis')).toBeVisible();
+  await expect(view).toContainText('1 film was reviewed automatically against the TMDB synopsis');
   await view.getByRole('button', { name: 'Search original tags' }).click();
   const dialog = page.getByRole('dialog', { name: 'Films behind the numbers' });
   await dialog.getByLabel('Find a label').fill('sequel');
   await dialog.getByRole('button', { name: /^sequel/ }).click();
+  await expect(dialog).toContainText('AI-reviewed against the TMDB synopsis');
   await expect(dialog.getByRole('link', { name: 'alternate cut runs 101 min' })).toHaveAttribute('href', 'https://example.org/cut');
   await expect(dialog.getByRole('link', { name: 'GB', exact: true })).toHaveAttribute('href', 'https://example.org/other');
   await dialog.getByText('Pairing sources and original tags').click();
@@ -562,6 +567,7 @@ test('only reviewed pairings rank; source tags, references and exclusions stay i
   await dialog.getByRole('button', { name: /Awaiting pairing review/ }).click();
   await expect(dialog.getByRole('article')).toHaveCount(2);
   await expect(dialog).toContainText('Not ranked; the watch still counts.');
+  await expect(dialog).toContainText('Automatic review found no clear pairing.');
   expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.keyboard.press('Escape');
   const csv = (await download(page, /Contributing films/, /^spyboxd-wrapped-2026-films\.csv$/)).toString();
@@ -569,6 +575,10 @@ test('only reviewed pairings rank; source tags, references and exclusions stay i
     'https://example.org/cut', 'https://example.org/other', 'Pairing review', '"changed"']) expect(csv).toContain(label);
   const json = JSON.parse((await download(page, /JSON/)).toString());
   expect(json.catalogue.pair_review.reviewed).toBe(5);
+  expect(json.previous.evidence[0].pair_method).toBe('automatic');
+  expect(csv).toContain('"automatic"');
+  expect(csv).toContain('"inconclusive"');
+  expect(csv).toContain('"register"');
   expect(json.previous.evidence[0].catalogue_tags.microgenres).toEqual(['Comedy · ghost']);
   expect(json.previous.evidence[0].traits.microgenres).not.toContain('Comedy · ghost');
 });

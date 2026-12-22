@@ -22,6 +22,7 @@ from database import SessionLocal
 from database.models import Profile
 from database.repository import AnalyticsRepository
 from services.film_intake import run_intake
+from services.pair_review_worker import run_reviews
 from services.rss_incremental import (
     acquire_profile_feed_lease,
     due_profiles,
@@ -219,8 +220,9 @@ def main() -> int:
         deadline = time.monotonic() + sweep_seconds
         if summary.get("metadata_paused"):
             metadata_after = time.monotonic() + 3600
-        if not args.only and time.monotonic() >= metadata_after:
+        if args.only is None and time.monotonic() >= metadata_after:
             run_intake(SessionLocal, stop=lambda: STOP_REQUESTED)
+            run_reviews(SessionLocal, stop=lambda: STOP_REQUESTED or time.monotonic() >= deadline)
         while not STOP_REQUESTED and time.monotonic() < deadline:
             time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
