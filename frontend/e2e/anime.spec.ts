@@ -75,7 +75,7 @@ test('library paginates, searches and exports every matching row safely', async 
 test('a new private workspace can import a file and recover from a rejected one', async ({ page }) => {
   let imported = false;
   await page.route('**/api/anime?*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(imported ? animeFixture : { snapshot: null }) }));
-  await page.route('**/api/anime/import?*', async route => { imported = true; await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...animeFixture, created: true, message: 'Anime export imported privately.' }) }); });
+  await page.route('**/api/anime/import?*', async route => { imported = true; await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ created: true, imported_snapshot_id: 72, message: 'Anime export imported privately.' }) }); });
   await page.goto('/anime');
   await expect(page.getByRole('heading', { name: 'Bring your anime list into focus' }).first()).toBeVisible();
   await page.getByLabel('MAL export file').setInputFiles({ name: 'wrong.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong') });

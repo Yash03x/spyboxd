@@ -135,6 +135,20 @@ class WorkflowControlsTests(unittest.TestCase):
                     location.group(1),
                 )
 
+    def test_anime_import_uses_the_expensive_upload_rate_limit(self) -> None:
+        nginx = read_repo_file("deploy/nginx/spyboxd.conf")
+        location = re.search(
+            r"(?ms)^    location = /api/anime/import \{\n(.*?)^    \}",
+            nginx,
+        )
+
+        self.assertIsNotNone(location, "missing exact Anime import location")
+        self.assertIn(
+            "limit_req zone=spyboxd_upload_per_ip burst=2 nodelay;",
+            location.group(1),
+        )
+        self.assertIn("client_max_body_size 5m;", location.group(1))
+
     def test_privileged_jobs_start_with_pinned_harden_runner(self) -> None:
         ci = read_repo_file(".github/workflows/ci.yml")
         release_bundle = ci.split("\n  release_bundle:\n", maxsplit=1)[1]

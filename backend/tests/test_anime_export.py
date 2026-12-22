@@ -21,6 +21,7 @@ from services.anime_export import (
     AnimeImportError, MAX_UPLOAD_BYTES, MAX_XML_BYTES, import_snapshot, parse_export,
     snapshot_response, summarize,
 )
+from services import anime_export
 from services.anime_metadata import publish_metadata_batch
 
 
@@ -135,7 +136,12 @@ def test_imports_are_private_idempotent_and_preserve_history(db):
     owner = db.get(AppUser, 1)
     first, created = import_snapshot(db, owner, xml_export(), '../../anime.xml')
     assert created and first.filename == 'anime.xml'
+    first.source_hash = '0' * 64  # Simulate a pre-canonical raw XML digest.
+    db.commit()
     same, created = import_snapshot(db, owner, gzip.compress(xml_export()), 'anime.xml.gz')
+    assert not created and same.id == first.id
+    formatted = xml_export().replace(b'<myanimelist>', b'<myanimelist>\n<!-- formatting only -->\n')
+    same, created = import_snapshot(db, owner, formatted, 'formatted.xml')
     assert not created and same.id == first.id
     second, _ = import_snapshot(db, owner, xml_export([{'my_score': '9'}]), 'new.xml')
     assert snapshot_response(db, 1)['entries'][0]['score'] == 9
@@ -151,6 +157,57 @@ def test_imports_are_private_idempotent_and_preserve_history(db):
     with pytest.raises(AnimeImportError):
         import_snapshot(db, owner, xml_export(user_total_anime='9'), 'truncated.xml')
     assert db.query(PersonalAnimeImport).count() == 2
+
+
+def test_semantically_identical_entry_order_uses_one_canonical_snapshot(db):
+    owner = db.get(AppUser, 1)
+    rows = [
+        {'series_animedb_id': '2', 'series_title': 'Second'},
+        {'series_animedb_id': '1', 'series_title': 'First'},
+    ]
+    first, created = import_snapshot(db, owner, xml_export(rows), 'ordered.xml')
+    assert created
+    same, created = import_snapshot(db, owner, xml_export(list(reversed(rows))), 'reordered.xml')
+    assert not created and same.id == first.id
+    assert db.query(PersonalAnimeImport).count() == 1
+
+
+def test_snapshot_retention_enforces_count_and_encoded_byte_budgets(db, monkeypatch):
+    owner = db.get(AppUser, 1)
+    monkeypatch.setattr(anime_export, 'MAX_SNAPSHOTS_PER_OWNER', 3)
+    snapshots = [
+        import_snapshot(db, owner, xml_export([{'my_score': str(score)}]), f'{score}.xml')[0]
+        for score in range(1, 5)
+    ]
+    assert [row.id for row in db.query(PersonalAnimeImport).order_by(PersonalAnimeImport.id)] == [
+        row.id for row in snapshots[1:]
+    ]
+
+    next_parsed = parse_export(xml_export([{'my_score': '5'}]))
+    next_payload = {key: value for key, value in next_parsed.items() if key != 'source_hash'}
+    monkeypatch.setattr(
+        anime_export,
+        'MAX_STORED_BYTES_PER_OWNER',
+        len(anime_export._canonical_json(next_payload)) + 1,
+    )
+    latest, created = import_snapshot(db, owner, xml_export([{'my_score': '5'}]), '5.xml')
+    assert created and latest.id > snapshots[-1].id
+    assert db.query(PersonalAnimeImport).count() == 1
+
+    oversized = parse_export(xml_export([{'my_score': '6'}]))
+    oversized_payload = {key: value for key, value in oversized.items() if key != 'source_hash'}
+    monkeypatch.setattr(
+        anime_export,
+        'MAX_STORED_BYTES_PER_OWNER',
+        len(anime_export._canonical_json(oversized_payload)) - 1,
+    )
+    with pytest.raises(AnimeImportError, match='storage budget'):
+        import_snapshot(db, owner, xml_export([{'my_score': '6'}]), '6.xml')
+    db.rollback()
+    latest_snapshot = db.query(PersonalAnimeImport).order_by(PersonalAnimeImport.id.desc()).first()
+    assert latest_snapshot is not None
+    assert latest_snapshot.id == latest.id
+    assert db.query(PersonalAnimeImport).count() == 1
 
 
 def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db):
@@ -235,7 +292,8 @@ def test_routes_enforce_auth_owner_scope_even_for_admin_and_disabled_users(db):
         result = client.post('/api/anime/import', files={'file': ('a.xml.gz', gzip.compress(xml_export()))})
         assert result.status_code == 200, result.text
         assert result.headers['cache-control'] == 'private, no-store'
-        snapshot_id = result.json()['snapshot']['id']
+        assert set(result.json()) == {'created', 'imported_snapshot_id', 'message'}
+        snapshot_id = result.json()['imported_snapshot_id']
         assert client.get('/api/anime').json()['summary']['total'] == 1
         app.dependency_overrides[get_current_user] = lambda: ClerkUser('other', 'session', is_admin=True)
         assert client.get('/api/anime').json() == {'snapshot': None}

@@ -101,7 +101,7 @@ def post_anime_import(
 ):
     owner = ensure_app_user(db, user)
     response.headers["Cache-Control"] = "private, no-store"
-    today = _today(timezone)
+    _today(timezone)  # Preserve validation of the existing import API parameter.
     try:
         content = file.file.read(MAX_UPLOAD_BYTES + 1)
         snapshot, created = import_snapshot(db, owner, content, file.filename or "animelist.xml")
@@ -111,5 +111,4 @@ def post_anime_import(
     finally:
         file.file.close()
     return {"created": created, "imported_snapshot_id": snapshot.id,
-            "message": "Anime export imported privately." if created else "This export was already imported; no duplicate data was added.",
-            **add_metadata(db, snapshot_response(db, owner.id, today=today), owner_id=owner.id)}
+            "message": "Anime export imported privately." if created else "This export was already imported; no duplicate data was added."}

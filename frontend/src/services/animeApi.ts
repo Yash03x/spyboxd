@@ -60,7 +60,8 @@ export type AnimeResponse = AnimeData | { snapshot: null };
 export async function getAnime(snapshotId?: number): Promise<AnimeResponse> {
   return (await api.get('/api/anime', { params: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(snapshotId ? { snapshot_id: snapshotId } : {}) } })).data;
 }
-export async function importAnime(file: File): Promise<AnimeData & { created: boolean; message: string }> {
+export interface AnimeImportResult { created: boolean; imported_snapshot_id: number; message: string }
+export async function importAnime(file: File): Promise<AnimeImportResult> {
   const form = new FormData();
   form.append('file', file);
   return (await api.post('/api/anime/import', form, { headers: { 'Content-Type': 'multipart/form-data' }, params: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } })).data;

@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REVISION = "20260313_0001"
 FOUNDATION_REVISION = "20260728_0002"
 BACKFILL_REVISION = "20260728_0003"
-HEAD_REVISION = "20261222_0026"
+HEAD_REVISION = "20261222_0027"
 TEST_DATABASE_NAME_PATTERN = re.compile(r"(?:^|[_-])(?:ci|test|testing)(?:$|[_-])")
 TEST_SCHEMA_NAME_PATTERN = re.compile(r"^spyboxd_migration_test_[0-9a-f]{24}$")
 
@@ -104,7 +104,10 @@ class AdditiveMigrationContractTests(unittest.TestCase):
         script = ScriptDirectory.from_config(config)
 
         self.assertEqual(script.get_heads(), [HEAD_REVISION])
-        self.assertEqual(script.get_revision(HEAD_REVISION).down_revision, "20261222_0025")
+        self.assertEqual(script.get_revision(HEAD_REVISION).down_revision, "20261222_0026")
+        self.assertEqual(
+            script.get_revision("20261222_0026").down_revision, "20261222_0025"
+        )
         self.assertEqual(
             script.get_revision("20261222_0025").down_revision, "20261221_0024"
         )
@@ -169,6 +172,16 @@ class AdditiveMigrationContractTests(unittest.TestCase):
         self.assertEqual(
             script.get_revision(FOUNDATION_REVISION).down_revision, LEGACY_REVISION
         )
+
+    def test_anime_retention_migration_bounds_existing_owner_history(self) -> None:
+        source = (
+            REPO_ROOT / "alembic/versions/20261222_0027_bound_anime_snapshots.py"
+        ).read_text()
+
+        self.assertIn("row_number() OVER", source)
+        self.assertIn("sum(octet_length(payload::text)) OVER", source)
+        self.assertIn("ranked.snapshot_rank > 20", source)
+        self.assertIn("ranked.retained_bytes > 268435456", source)
 
     def test_model_metadata_exposes_the_foundation_contract(self) -> None:
         expected_tables = {

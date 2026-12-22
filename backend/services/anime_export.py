@@ -11,6 +11,7 @@ from datetime import date, datetime, timezone
 import gzip
 import hashlib
 import io
+import json
 import re
 from statistics import mean, median
 import xml.etree.ElementTree as ET
@@ -25,6 +26,8 @@ from services.anime_metadata import prune_owner_metadata_publications
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_XML_BYTES = 12 * 1024 * 1024
 MAX_ENTRIES = 20000
+MAX_SNAPSHOTS_PER_OWNER = 20
+MAX_STORED_BYTES_PER_OWNER = 256 * 1024 * 1024
 STATUS_LABELS = {
     "watching": "Watching", "completed": "Completed", "on_hold": "On hold",
     "dropped": "Dropped", "plan_to_watch": "Plan to watch",
@@ -42,6 +45,21 @@ HEADER_COUNTS = {
 
 class AnimeImportError(ValueError):
     pass
+
+
+def _canonical_json(value) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _semantic_source_hash(payload: dict) -> str:
+    """Identify validated list content, independent of XML representation or order."""
+    canonical = {
+        **payload,
+        "entries": sorted(payload["entries"], key=lambda entry: entry["mal_id"]),
+    }
+    return hashlib.sha256(_canonical_json(canonical)).hexdigest()
 
 
 class _SafeTreeBuilder(ET.TreeBuilder):
@@ -169,11 +187,15 @@ def parse_export(content: bytes) -> dict:
         value = info.findtext(key)
         if value is not None and _integer(value.strip(), key, maximum=MAX_ENTRIES) != counts[status]:
             raise AnimeImportError("Header status counts do not match the entries; nothing was imported.")
-    return {"version": 1, "username": username, "mal_user_id": user_id,
-            "entries": entries, "source_hash": hashlib.sha256(raw).hexdigest()}
+    payload = {"version": 1, "username": username, "mal_user_id": user_id,
+               "entries": entries}
+    return {**payload, "source_hash": _semantic_source_hash(payload)}
 
 
 def import_snapshot(db: Session, owner: AppUser, content: bytes, filename: str) -> tuple[PersonalAnimeImport, bool]:
+    # Serialize expensive decompression and parsing per owner as well as the
+    # eventual publication. save_snapshot repeats this lock for non-XML callers.
+    db.query(AppUser).filter(AppUser.id == owner.id).with_for_update().one()
     parsed = parse_export(content)  # Validate the entire export before any write.
     return save_snapshot(db, owner, parsed, filename)
 
@@ -186,16 +208,49 @@ def save_snapshot(db: Session, owner: AppUser, parsed: dict, filename: str, *, c
     latest = latest_snapshot(db, owner.id)
     if latest and latest.mal_user_id != parsed["mal_user_id"]:
         raise AnimeImportError("This workspace already belongs to another MAL account. Use the same account's export.")
-    existing = db.query(PersonalAnimeImport).filter_by(user_id=owner.id, source_hash=parsed["source_hash"]).first()
+    owner_snapshots = db.query(PersonalAnimeImport).filter_by(user_id=owner.id)
+    payload = {key: value for key, value in parsed.items() if key != "source_hash"}
+    payload_bytes = len(_canonical_json(payload))
+    if payload_bytes > MAX_STORED_BYTES_PER_OWNER:
+        raise AnimeImportError(
+            "The validated snapshot exceeds the private Anime storage budget; nothing was imported."
+        )
+    existing = owner_snapshots.filter_by(source_hash=parsed["source_hash"]).first()
+    # Legacy XML rows used a digest of the original bytes. Match their validated
+    # payload as well so an encoding, comment, or whitespace change cannot add a
+    # second copy after the canonical digest is deployed. API reversions remain
+    # distinct snapshots because they intentionally describe a later list state.
+    if existing is None and parsed.get("source") is None:
+        existing = owner_snapshots.filter(PersonalAnimeImport.payload == payload).first()
     if existing:
         if commit:
             db.rollback()
         return existing, False
+
+    # Keep a bounded, newest-first history under the same owner lock used for
+    # publication. Only the retained payloads are loaded; all older rows are
+    # removed by one owner-scoped statement before the new row is inserted.
+    retained = owner_snapshots.with_entities(
+        PersonalAnimeImport.id, PersonalAnimeImport.payload
+    ).order_by(PersonalAnimeImport.id.desc()).limit(MAX_SNAPSHOTS_PER_OWNER - 1).all()
+    retained_ids = []
+    retained_bytes = payload_bytes
+    for snapshot_id, previous_payload in retained:
+        previous_bytes = len(_canonical_json(previous_payload))
+        if retained_bytes + previous_bytes > MAX_STORED_BYTES_PER_OWNER:
+            break
+        retained_ids.append(snapshot_id)
+        retained_bytes += previous_bytes
+    stale = owner_snapshots
+    if retained_ids:
+        stale = stale.filter(PersonalAnimeImport.id.notin_(retained_ids))
+    stale.delete(synchronize_session=False)
+
     snapshot = PersonalAnimeImport(
         user_id=owner.id, source_hash=parsed["source_hash"],
         filename=re.split(r"[/\\]", filename)[-1][:255] or "animelist.xml",
         mal_username=parsed["username"], mal_user_id=parsed["mal_user_id"],
-        payload={key: value for key, value in parsed.items() if key != "source_hash"},
+        payload=payload,
     )
     db.add(snapshot)
     try:
