@@ -80,12 +80,12 @@ test('Overview opens a scoped recap; chapters never reload the stats', async ({ 
   expect(errors).toEqual([]);
 });
 
-async function download(page: Page, name: RegExp) {
+async function download(page: Page, name: RegExp, filename = /^spyboxd-wrapped-2026\./) {
   await report(page).getByRole('button', { name: 'Export', exact: true }).click();
   const file = page.waitForEvent('download');
   await page.getByRole('dialog').getByRole('button', { name }).click();
   const result = await file;
-  expect(result.suggestedFilename()).toMatch(/^spyboxd-wrapped-2026\./);
+  expect(result.suggestedFilename()).toMatch(filename);
   return readFile(await result.path());
 }
 
@@ -511,4 +511,64 @@ test('pending film checks are visible before export even without a checkpoint', 
   expect(csv).toContain('Incomplete film checks');
   expect(csv).toContain('"pending"');
   expect(csv).toContain('"review"');
+});
+
+test('only reviewed pairings rank; source tags, references and exclusions stay inspectable', async ({ page }) => {
+  await installApiMocks(page);
+  await page.route('**/api/wrapped?**', route => {
+    const data = wrappedFixture(new URL(route.request().url()));
+    for (const year of [data.current, data.previous]) {
+      year.films = year.evidence.length;
+      year.taste.themes.known_films = 5;
+      for (const [i, f] of year.evidence.entries()) {
+        f.pair_status = i < 5 ? 'reviewed' : i === 5 ? 'pending' : 'changed';
+        f.catalogue_tags = {
+          keywords: i ? [] : ['sequel', 'island'], themes: [...f.traits.themes ?? []],
+          microgenres: i ? [] : ['Comedy · ghost'], theme_sources: {},
+        };
+        if (i === 0) {
+          f.runtime_basis = 'Streaming cut';
+          f.credit_notes = {
+            runtime: { minutes: 101, url: 'https://example.org/cut' },
+            origin: { codes: ['GB'], url: 'https://example.org/other' },
+          };
+        }
+        f.traits.themes = i === 0 ? ['ghost', 'island'] : i < 5 ? ['island'] : [];
+      }
+    }
+    return route.fulfill({ json: { ...data, catalogue: {
+      reviews: 'pinned', rules: 'example', pair_review: { reviewed: 5, pending: 1, changed: 1, pairs: 6, rules: 'example' },
+    } } });
+  });
+  await page.goto(wrapped + '&subject=alpha&chapter=microgenres');
+  const view = report(page);
+  await view.getByText('Excluded from tag rankings · 2 films').click();
+  await expect(view.getByText('Evidence changed', { exact: true })).toBeVisible();
+  await expect(view).toContainText('5 of 7 distinct films reviewed');
+  await view.getByRole('button', { name: 'Search original tags' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Films behind the numbers' });
+  await dialog.getByLabel('Find a label').fill('sequel');
+  await dialog.getByRole('button', { name: /^sequel/ }).click();
+  await expect(dialog.getByRole('link', { name: 'alternate cut runs 101 min' })).toHaveAttribute('href', 'https://example.org/cut');
+  await expect(dialog.getByRole('link', { name: 'GB', exact: true })).toHaveAttribute('href', 'https://example.org/other');
+  await dialog.getByText('Pairing sources and original tags').click();
+  await expect(dialog.getByText('Provider keywords: sequel, island')).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'Example review' })).toBeVisible();
+  await dialog.getByLabel('Film statistic').selectOption('microgenres');
+  await expect(dialog.getByRole('button', { name: /Comedy · ghost/ })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Ranked in Wrapped' }).click();
+  await expect(dialog.getByRole('button', { name: /Comedy · ghost/ })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /Drama · ghost/ })).toBeVisible();
+  await dialog.getByRole('button', { name: /Awaiting pairing review/ }).click();
+  await expect(dialog.getByRole('article')).toHaveCount(2);
+  await expect(dialog).toContainText('Not ranked; the watch still counts.');
+  expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  const csv = (await download(page, /Contributing films/, /^spyboxd-wrapped-2026-films\.csv$/)).toString();
+  for (const label of ['Provider keywords', 'sequel | island', 'Drama · ghost', 'Comedy · ghost',
+    'https://example.org/cut', 'https://example.org/other', 'Pairing review', '"changed"']) expect(csv).toContain(label);
+  const json = JSON.parse((await download(page, /JSON/)).toString());
+  expect(json.catalogue.pair_review.reviewed).toBe(5);
+  expect(json.previous.evidence[0].catalogue_tags.microgenres).toEqual(['Comedy · ghost']);
+  expect(json.previous.evidence[0].traits.microgenres).not.toContain('Comedy · ghost');
 });

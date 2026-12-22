@@ -734,7 +734,10 @@ def _persist_prepared(
     if check:
         from services.wrapped import _films
 
-        before = projection(_films(db, [movie.id])[movie.id])
+        initial = _films(db, [movie.id])[movie.id]
+        before = projection(initial)
+        if "pairings" in checkpoint:
+            before["pair_basis"] = initial["_pair_basis"]
     tv = prepared.media_type == "tv"
     episode = prepared.media_type == "episode"
     target = tuple(prepared.tmdb_id if prepared.media_type == kind else None
@@ -864,7 +867,10 @@ def _persist_prepared(
     if check:
         # Still inside the per-film savepoint: compare the exact projection
         # Wrapped would read BEFORE commit. No write can update the baseline.
-        after = projection(_films(db, [movie.id])[movie.id])
+        refreshed = _films(db, [movie.id])[movie.id]
+        after = projection(refreshed)
+        if "pairings" in checkpoint:
+            after["pair_basis"] = refreshed["_pair_basis"]
         # A reversion to the original checkpoint can itself undo an approved fix.
         changed = sorted(k for k in after if before[k] != after[k])
         if changed:

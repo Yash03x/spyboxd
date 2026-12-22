@@ -85,10 +85,20 @@ function usePrintMode() {
 
 function CatalogueNotice({ data }: { data: WrappedReport }) {
   const intake = Object.entries(data.catalogue?.intake ?? {});
-  if (!intake.length) return <CheckpointNotice data={data} />;
+  const review = data.catalogue?.pair_review;
+  const pending = review ? review.pending + review.changed : 0;
+  if (!intake.length && !pending) return <CheckpointNotice data={data} />;
   const films = new Map([...data.previous.evidence, ...data.current.evidence].map(f => [f.movie_id, f]));
   return <>
-    <details className={styles.detail}>
+    {pending > 0 && <details className={styles.detail}>
+      <summary>Excluded from tag rankings · {count(pending)} {pending === 1 ? 'film' : 'films'}</summary>
+      <p>These watches count, but their themes and microgenres need review before they can rank.</p>
+      <ul className={styles.list}>
+        {[...films.values()].filter(f => f.pair_status === 'pending' || f.pair_status === 'changed').map(f =>
+          <li key={f.movie_id}><span>{title(f)}<small>{f.pair_status === 'changed' ? 'Evidence changed' : 'Awaiting review'}</small></span></li>)}
+      </ul>
+    </details>}
+    {intake.length > 0 && <details className={styles.detail}>
       <summary>Incomplete film checks · {count(intake.length)}</summary>
       <p>Watches count even when some credits or themes are unknown. Check these titles before sharing.</p>
       <ul className={styles.list}>
@@ -97,7 +107,7 @@ function CatalogueNotice({ data }: { data: WrappedReport }) {
           return film ? <li key={id}><span>{title(film)}<small>{state === 'review' ? 'Needs review' : 'Verification pending'}</small></span></li> : null;
         })}
       </ul>
-    </details>
+    </details>}
     <CheckpointNotice data={data} />
   </>;
 }

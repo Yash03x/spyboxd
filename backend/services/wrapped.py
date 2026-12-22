@@ -9,7 +9,7 @@ from statistics import mean, median
 from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
-from services.catalogue_checkpoint import scoped_checkpoint
+from services.catalogue_checkpoint import pairing_register, scoped_checkpoint
 from services.content_traits import REVIEW_STATUS, THEME_RULES, catalogue_labels, film_review, microgenres, theme_evidence
 from services.countries import COUNTRY_TRAITS, country_traits
 from services.film_artwork import backdrop_url, film_poster_url
@@ -17,6 +17,7 @@ from services.insights import InsightRequestError, InsightsService
 from services.wrapped_activity import activity_query, summarize_activity, unseen_query
 from services.wrapped_details import cinema, credit_traits, evolution, habits, releases
 from services.wrapped_social import MIN_SHARED, film_title as _title, label, social
+from services.wrapped_pairs import review_basis, select_pairs
 
 
 def _tmdb_url(row):
@@ -56,7 +57,8 @@ def _films(db, ids):
         db.query(
             Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
             Movie.intake_status, Movie.imdb_id, meta.raw_payload["details"]["id"].as_string().label("details_id"),
-            meta.runtime_minutes, meta.genres,
+            meta.runtime_minutes, meta.genres, meta.overview,
+            meta.raw_payload["details"]["overview"].as_string().label("source_overview"),
             meta.raw_payload["_spyboxd"]["film_link"].label("film_link"),
             meta.raw_payload["_spyboxd"]["season_runtime"].label("season_runtime"),
             func.coalesce(meta.origin_countries, meta.raw_payload["details"]["origin_country"]).label("origins"),
@@ -78,6 +80,15 @@ def _films(db, ids):
         origins, origin_source = review.origin_for(row.origins)
         language, language_source = review.language_for(row.original_language)
         minutes, runtime_source = review.runtime_for(row.runtime_minutes)
+        notes = {}
+        if origin_source and review.origin and review.origin.alternate_url:
+            notes["origin"] = {"codes": sorted(review.origin.previous), "url": review.origin.alternate_url}
+        if runtime_source and review.alternate_runtime:
+            other, link = review.alternate_runtime
+            notes["runtime"] = {"minutes": other, "url": link}
+        if runtime_source and review.episode_seconds:
+            notes["episode_seconds"] = list(review.episode_seconds)
+        basis = review.runtime_basis if runtime_source else None
         runtime_source, runtime_basis = _runtime_evidence(row, minutes, runtime_source)
         country_labels, codes = country_traits(origins, row.production_countries)
         films[row.id] = {
@@ -85,11 +96,12 @@ def _films(db, ids):
             "_identity": [row.letterboxd_id, row.tmdb_id, row.tmdb_tv_id, row.tmdb_episode_id,
                           row.imdb_id, str(row.details_id) if row.details_id is not None else None],
             "title": row.title, "year": row.release_year, "minutes": minutes, "runtime_source": runtime_source,
-            "runtime_basis": runtime_basis,
+            "runtime_basis": basis or runtime_basis, "credit_notes": notes,
             "poster_url": film_poster_url(row, row), "backdrop_url": backdrop_url(row.backdrop_path),
             "release": row.release_date, "audience": row.letterboxd_rating_count,
             "crowd": row.letterboxd_average_rating or None,
             "country_codes": codes, "theme_sources": sources,
+            "_keywords": catalogue_labels(row.keywords),
             "letterboxd_id": row.letterboxd_id, "tmdb_url": _tmdb_url(row) or review.episode_url,
             "language_source": language_source, "no_spoken_language": language == "xx",
             "origin_source": origin_source, "genre_source": review.genres_url if not catalogue_labels(row.genres) else None,
@@ -103,6 +115,8 @@ def _films(db, ids):
                 "microgenres": microgenres(genres, themes),
             },
         }
+        film = films[row.id]
+        film["_pair_basis"] = review_basis(film, row.overview, row.source_overview)
     return films
 
 
@@ -176,9 +190,10 @@ def _catalogue_evidence(watches, films, latest, first_dates, last_dates, contrib
         "first": first_dates[key], "last": last_dates[key],
         "contributions": dict(contributions[key]),
         "rating": round(latest[key], 4) if key in latest else None,
+        **{field: films[key][field] for field in ("catalogue_tags", "pair_status") if field in films[key]},
         **{field: films[key][field] for field in (
             "minutes", "poster_url", "letterboxd_id", "tmdb_url", "genre_source", "origin_source",
-            "runtime_source", "runtime_basis", "language_source", "no_spoken_language", "traits", "theme_sources",
+            "runtime_source", "runtime_basis", "credit_notes", "language_source", "no_spoken_language", "traits", "theme_sources",
         )},
     } for key, n in watches.items()]
 
@@ -341,6 +356,12 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     records = list(records)
     selected = [r for r in records if group or r.profile_id == person.id]
     films = _films(service.db, {row.movie_id for row in selected})
+    try:
+        register = pairing_register(year)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise InsightRequestError("Reviewed pairings could not be verified.", status_code=503) from None
+    pair_review = select_pairs(films, register) if register else None
+    checkpoint = scoped_checkpoint(year, films)
     ids = list(names) if group else [person.id]
     activity = service.db.execute(activity_query(ids, end)).all()
     unseen = [dict(row) for row in service.db.execute(unseen_query(ids, year)).mappings()]
@@ -360,7 +381,8 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     current, previous = summarize(end, now), summarize(previous_end, before)
     return {
         "catalogue": {
-            "rules": THEME_RULES, "reviews": REVIEW_STATUS, "checkpoint": scoped_checkpoint(year, films),
+            "rules": THEME_RULES, "reviews": REVIEW_STATUS, "checkpoint": checkpoint,
+            **({"pair_review": pair_review} if pair_review else {}),
             # Only selected diary titles; no worker errors, timestamps, or peer-only IDs.
             "intake": {str(i): ("review" if f["_intake"] == "review" else "pending")
                        for i, f in films.items() if f["_intake"] not in (None, "verified")},

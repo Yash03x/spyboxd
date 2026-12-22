@@ -308,9 +308,16 @@ without a TMDB ID. Do not copy parent series metadata onto individual episodes.
 - `runtime` includes positive integer `minutes` and an HTTPS `url` for the
   specific edition. This fills only missing/zero provider runtimes. Leave
   unresolved cuts unmeasured rather than averaging disagreeing sources.
+  A documented reference cut may include `basis` (`streaming_cut` or
+  `feature_cut`) and a separately cited `alternate_minutes` / `alternate_url`.
+  This credits a catalogue duration, not proof of the cut a viewer saw.
+  For `season_one` on TV records, supply ordered positive `episode_seconds`;
+  round once after summing and check against the reported minutes.
 - `origin` includes ISO code lists `previous` and `countries`, and the HTTPS
   evidence `url`. A changed provider set invalidates this correction. Use empty
-  `countries` for conflicting evidence, not an arbitrary first country.
+  `countries` for unresolved evidence. When an explicit classification record
+  resolves a conflicting attribution, cite the alternate claim separately
+  with `alternate_url`. It is not a co-production credit.
 
 Keep profile names, personal tags and review text out of these records.
 Back up separately from the database. Keep a `reviewed-themes.sha256`
@@ -348,8 +355,8 @@ Configure the official TMDB API, region, language and cache duration locally.
   for review without writing it. A similarly named search result is never
   an acceptable substitute. Alternate editions may require manual research.
 - Missing fields on a matched film are listed for review. A synopsis hint
-  cannot generate a theme. Microgenres are combinations of known genres
-  and themes, not proof of comprehensive coverage.
+  cannot generate a theme. An automatic check is not an editorial approval
+  for ranking a combination in a reviewed edition of Wrapped.
 - **Data → What's missing → New film checks** is admin-only and follows the
   selected profiles. Open a film to compare evidence. After upstream repair,
   queue another check for a still-unmatched film. This cannot approve or
@@ -362,6 +369,56 @@ Configure the official TMDB API, region, language and cache duration locally.
   Watches still count. Inspect the contributing-films CSV or JSON before
   sharing. A new baseline is not created while intake remains unresolved.
   Automatic checks establish agreement between sources, not editorial truth.
+
+### Reviewed Wrapped themes and microgenres
+
+The optional private file `data/catalogue/reviewed-pairs-YEAR.json` covers the
+union of distinct films in YEAR and the full year before it. This is separate
+from the catalogue corrections above. Without a review register a fresh
+installation labels its combinations as generated. For a reviewed edition,
+only explicitly selected pairs feed personal and group rankings, comparisons
+and exports. The film inspector and private files retain the catalogue themes,
+provider keywords and original generated combinations. A missing, changed
+or unverified title counts as watched but is omitted from both tag rankings.
+An empty result does not prove a theme was absent. Review coverage measures
+decisions, not how exhaustive or objectively correct they are.
+
+1. In a private staging copy, run `.venv/bin/python scripts/check_wrapped_catalogue.py
+   --year 2026 --audit --pair-candidates --require-pairs`. This intentionally
+   fails for missing decisions. Do not publish the output. Check each local
+   movie's exact Letterboxd identity and typed TMDB link, release, credited
+   genres and synopsis. A null basis requires fixing the inputs first.
+2. Select a credited genre and a specific, central subject supported by the
+   synopsis and tags or an independent source. No substring matches, inferred
+   sentiment, incidental appearances or mechanical genre × theme products.
+   Check positive and negative examples across the same category: a ghost
+   story may qualify even if the haunting is disputed; a ghost writer does
+   not. Apply one canonical spelling and at most one genre per subject on
+   a film. If uncertain, leave it pending. No new film is auto-approved.
+3. Use a register shaped like the **invented**, nonfunctional example below.
+   Replace the placeholder with the candidate's actual basis. Supply
+   `sources` entries for any subject needing a separate HTTPS citation;
+   the default is that film's TMDB synopsis and, where applicable, tags.
+   Never copy plots, diaries, user names or personal notes into the register.
+
+```json
+{"rules":"reviewed-pairs-v1","year":2026,"films":[
+  {"letterboxd_id":"123","type":"movie","tmdb_id":42,"basis":"<64 lowercase hex characters>",
+   "pairs":[["Mystery","disappearance"]],"sources":{"disappearance":{"source":"Example journal","url":"https://example.org/article"}}}
+]}
+```
+
+4. Review the diff, then store its hexadecimal SHA-256 digest alone in the
+   companion `reviewed-pairs-YEAR.sha256`. Keep both files private. The basis
+   binds identities, title, year, synopsis, genres, original themes and sources.
+   Use `--strict --require-pairs` for audit, freeze, preview, activation and
+   verification below. Stage and install the register, pins and checkpoint
+   together; an activated reviewed edition rejects a missing or different
+   register. Back up the entire old directory for rollback. After activation,
+   set `SPYBOXD_REVIEWED_WRAPPED_YEARS=2026` in the local backend environment
+   (comma-separated for multiple editions). Restart the API and existing RSS
+   service. This setting also prevents silently losing reviews if the whole
+   directory disappears. A checksum is not an independent fact-check.
 
 ### Reproducible Wrapped checks
 

@@ -49,6 +49,7 @@ export function headline({ group, current: now, previous: before }: WrappedRepor
 }
 
 export type InspectTarget = {
+  original?: boolean;
   frequency?: 'recurring' | 'singletons';
   contribution?: string; metric?: string; byWatch?: boolean;
   field: TraitKey | 'films'; label?: string; past?: boolean; rated?: boolean; missing?: boolean; all?: boolean;
@@ -198,8 +199,13 @@ export function stats(data: WrappedReport): Row[] {
   row('No spoken language · films', y => y.no_spoken_language, 'no_spoken_language');
   row('Language unknown · films', y => y.unknown_language, 'unknown_language');
   row('Films without a verified origin', unknownOrigins, { field: 'origins', missing: true });
-  row('Films without recorded themes', y => y.films - y.taste.themes.known_films, { field: 'themes', missing: true });
-  row('Films without recorded microgenres', y => y.films - y.taste.microgenres.known_films, { field: 'microgenres', missing: true });
+  if (data.catalogue?.pair_review) {
+    row('Films with reviewed pairings', y => y.taste.microgenres.known_films, { field: 'microgenres', all: true });
+    row('Films awaiting pairing review', y => y.films - y.taste.microgenres.known_films, { field: 'microgenres', missing: true });
+  } else {
+    row('Films without recorded themes', y => y.films - y.taste.themes.known_films, { field: 'themes', missing: true });
+    row('Films without recorded microgenres', y => y.films - y.taste.microgenres.known_films, { field: 'microgenres', missing: true });
+  }
   for (const key of countryKeys) {
     const names = new Set(years.flatMap(y => y.taste[key].locations.map(c => c.label)));
     for (const name of [...names].sort()) {

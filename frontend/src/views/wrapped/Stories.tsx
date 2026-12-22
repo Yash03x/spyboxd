@@ -22,6 +22,7 @@ export function Microgenres({ data, print }: Props) {
   const { themes, microgenres: tags } = y.taste;
   const lead = tags.top[0];
   const shift = evolution.traits.microgenres;
+  const review = data.catalogue?.pair_review;
   const params = new URLSearchParams({ tab: 'microgenres' });
   (data.group.length ? data.group : [data.subject]).forEach(name => params.append('profiles', name));
   return <>
@@ -35,7 +36,9 @@ export function Microgenres({ data, print }: Props) {
           <Inspect field="microgenres" frequency="recurring">{count(tags.recurring)} on multiple films</Inspect>
           {' · '}<Inspect field="microgenres" frequency="singletons">{count(tags.singletons)} on one film</Inspect>
         </p>}
-        <p className={styles.note}>Spyboxd pairs each genre with each recorded theme on a film. These combinations can overlap. They are not separate viewing habits or official Nanocrowd genres.</p>
+        <p className={styles.note}>{review
+          ? 'Only genre and theme pairs selected film by film from synopses or cited sources count here. One film can support more than one pairing.'
+          : 'These are generated combinations of each genre and recorded theme, not individually reviewed pairings or official Nanocrowd genres.'}</p>
       </div>
       <div>
         <h2>Highest rated microgenre</h2>
@@ -49,21 +52,25 @@ export function Microgenres({ data, print }: Props) {
     </div>
     <div className={styles.sheet}>
       <h2>Behind the tags</h2>
+      {review && <p><strong>{count(review.reviewed)} of {count(review.reviewed + review.pending + review.changed)} distinct films reviewed</strong> across both years.
+        {' '}{count(review.pairs)} pairings selected with AI assistance. This measures review coverage, not every possible interpretation.</p>}
       <div className={styles.tagTools}>
         <Inspect field="themes" prominent>Search {themes.distinct.toLocaleString('en-US')} themes</Inspect>
         <Inspect field="microgenres" prominent>Browse all microgenres</Inspect>
+        {review && <Inspect field="themes" original prominent>Search original tags</Inspect>}
         {!print && y.films > themes.known_films && <Inspect field="themes" missing>
-          {y.films - themes.known_films} films without themes
+          {y.films - themes.known_films} {review ? 'awaiting review' : 'films without themes'}
         </Inspect>}
       </div>
-      <small>Theme coverage: {count(themes.known_films)} of {count(y.films)} films in {y.year} · {count(before.taste.themes.known_films)} of {count(before.films)} in {before.year}. Filtered keywords and reviewed additions can still miss a theme.</small>
+      <small>Theme coverage: {count(themes.known_films)} of {count(y.films)} films in {y.year} · {count(before.taste.themes.known_films)} of {count(before.films)} in {before.year}.
+        {' '}{review ? 'Original tags are kept for reference, not ranked automatically.' : 'Filtered keywords and reviewed additions can still miss a theme.'}</small>
       <p>Up to 20 per ranking and five example films per tag. Each film counts once. Averages need three rated films and use the last rating per person per film, averaged across viewers.</p>
       <TagList trait={tags} field="microgenres" />
       {([['Highest rated microgenres', tags, true], ['Most watched themes', themes, false], ['Highest rated themes', themes, true]] as const).map(([name, trait, rated]) =>
         <details key={name} className={styles.detail} open={print}>
           <summary>{name}</summary><TagList trait={trait} field={trait === tags ? 'microgenres' : 'themes'} rated={rated} />
         </details>)}
-      <p><Link href={'/films?' + params}>Explore microgenres across the full library</Link></p>
+      <p><Link href={'/films?' + params}>Explore microgenres across the full library</Link>{review && ' · Includes generated combinations'}</p>
     </div>
   </>;
 }
@@ -198,7 +205,7 @@ export function Changes({ data, print }: Props) {
         return <details key={key} className={styles.detail} open>
           <summary>{traitName(key)} · {shift ? shift.new_count + ' only in ' + y.year + ' / ' + shift.gone_count + ' only in ' + p.year : 'not recorded in both years'}</summary>
           {(key === 'themes' || key === 'microgenres') && <small>
-            Films tagged: {y.taste[key].known_films}/{y.films} in {y.year} · {p.taste[key].known_films}/{p.films} in {p.year}.
+            {data.catalogue?.pair_review ? 'Reviewed films' : 'Films tagged'}: {y.taste[key].known_films}/{y.films} in {y.year} · {p.taste[key].known_films}/{p.films} in {p.year}.
           </small>}
           {shift && [shift.new, shift.gone].map((labels, side) =>
             <div key={side} className={styles.shifts}>
