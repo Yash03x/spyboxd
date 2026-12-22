@@ -324,6 +324,54 @@ same-title replacements that remove existing genres, keywords, countries or
 all named cast or crew, or change recorded origin, runtime or primary language.
 Review the provider response and edition before reconciling such conflicts.
 
+### Reproducible Wrapped checks
+
+For a private, checksum-pinned installation, run from the project root.
+Pause imports and metadata edits during review. Take a database backup and
+back up the private catalogue directory separately. These commands use a
+read-only database transaction. Only freeze and activation write local files.
+
+```sh
+.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --audit
+# Only after inspecting the catalogue and outstanding gaps:
+.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --freeze
+.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --activate
+.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --check
+.venv/bin/python scripts/check_wrapped_catalogue.py --year 2026 --check --strict
+```
+
+The check compares **every film** and the active profiles' entire dated watch
+history, not just totals or the two years on screen. Even a legitimate new
+watch or changed rating is a difference. Use `--check --show-films` to see
+affected local movie IDs and fields. `--strict` additionally fails on missing
+diary runtimes, origins or language credits. Passing checks do not prove
+that a provider labelled every theme correctly. Keep all output private.
+
+Wrapped compares just the distinct films in the authorized two-year report,
+including the effective sources and rules for reviewed labels. This is a
+metadata check, not a freshness indicator or a frozen copy of the app.
+Posters, streaming availability and crowd votes may change independently.
+New and changed titles are flagged for review in the report and film CSV.
+The newest activated year protects subsequent TMDB enrichment. If a
+checkpoint is missing its pointer or cannot be verified, investigate before
+refreshing. Sites without a checkpoint can still run normally.
+
+Enrichment rolls back each changed protected film before returning a
+`catalogue_reviews` proposal. Check the stored and proposed fields against
+the source, then accept an eligible change for **one** movie only with
+`.venv/bin/python scripts/enrich_tmdb.py --refresh --movie-id NUMBER --reviewed-change KEY`.
+The key binds that movie, checkpoint record and exact before/after fields.
+It cannot approve a different response, bypass identity or removal checks,
+or update the baseline. A dry run only counts candidates.
+
+To adopt reviewed changes, freeze under a **new** `--edition revised-2`,
+preview with `--check --edition revised-2`, then use
+`--activate --edition revised-2 --replace-active first` (same year). The
+previous edition must be the one currently active. This replaces only the
+pointer; the original checkpoint stays readable. Never regenerate a
+checkpoint automatically to clear a warning. A checkpoint detects drift;
+it does not restore lost data or replace a backup.
+
 For release checks, run backend tests against a **separate disposable database**
 using `SPYBOXD_TEST_DATABASE_URL`; never point that variable at the live database.
 `SPYBOXD_PREVIOUS_APP_REVISION` accepts a verified full ancestor commit for schema

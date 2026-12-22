@@ -1088,6 +1088,48 @@ def _identity_failures(db):
     )}
 
 
+def test_catalogue_checkpoint_detects_changed_diary_and_credits(postgres_rss, monkeypatch, tmp_path):
+    from backend.database.models import MovieEnrichment
+    from scripts import check_wrapped_catalogue as checker
+
+    db = postgres_rss
+    _seed_authoritative_baseline(db)
+    film = db.get(Movie, 10)
+    film.tmdb_id, film.letterboxd_id = 123, "444"
+    meta = MovieEnrichment(movie_id=10, genres=["Drama"], keywords=["rain", "snow"],
+                           raw_payload={"details": {"id": 123}})
+    db.add(meta)
+    db.flush()
+    path = tmp_path / "reviews.json"
+    path.with_suffix(".sha256").write_text("test")
+    monkeypatch.setattr(checker, "_REVIEW_PATH", path)
+    monkeypatch.setattr(checker, "REVIEW_STATUS", "pinned")
+    monkeypatch.setattr(checker, "FILM_REVIEWS", {})
+
+    def read():
+        return checker.gather(db, 2026, date(2026, 12, 31))
+
+    old, issues, counts = read()
+    assert not issues and counts["watches"] == counts["edition_titles"] == 1
+    assert old["gaps"]["edition_runtime"] == 1
+    meta.keywords = ["snow", "rain"]
+    db.flush()
+    assert read()[0] == old
+    meta.keywords = ["snow", "storm"]
+    db.get(WatchEvent, 10).rating = 2.5
+    db.flush()
+    new, issues, _ = read()
+    assert not issues
+    changes, review = checker.differences(old, new)
+    assert changes["diaries"]["2026"]["changed"] == 1
+    assert review == {"10": ["microgenres", "themes"]}
+    meta.keywords = []
+    db.flush()
+    assert read()[1]["missing_diary_themes"] == 1
+    monkeypatch.setattr(checker, "REVIEW_STATUS", "invalid")
+    assert read()[1]["unpinned_register"] == 1
+
+
 def test_catalogue_audit_flags_provider_drift_not_sparse_tags(postgres_rss):
     from backend.database.models import MovieEnrichment
     from scripts.audit_data_quality import catalogue_audit

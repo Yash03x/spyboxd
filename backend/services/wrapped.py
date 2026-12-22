@@ -9,6 +9,7 @@ from statistics import mean, median
 from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
+from services.catalogue_checkpoint import scoped_checkpoint
 from services.content_traits import REVIEW_STATUS, THEME_RULES, catalogue_labels, film_review, microgenres, theme_evidence
 from services.countries import COUNTRY_TRAITS, country_traits
 from services.film_artwork import backdrop_url, film_poster_url
@@ -54,6 +55,7 @@ def _films(db, ids):
     rows = (
         db.query(
             Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
+            Movie.imdb_id, meta.raw_payload["details"]["id"].as_string().label("details_id"),
             meta.runtime_minutes, meta.genres,
             meta.raw_payload["_spyboxd"]["film_link"].label("film_link"),
             meta.raw_payload["_spyboxd"]["season_runtime"].label("season_runtime"),
@@ -79,6 +81,8 @@ def _films(db, ids):
         runtime_source, runtime_basis = _runtime_evidence(row, minutes, runtime_source)
         country_labels, codes = country_traits(origins, row.production_countries)
         films[row.id] = {
+            "_identity": [row.letterboxd_id, row.tmdb_id, row.tmdb_tv_id, row.tmdb_episode_id,
+                          row.imdb_id, str(row.details_id) if row.details_id is not None else None],
             "title": row.title, "year": row.release_year, "minutes": minutes, "runtime_source": runtime_source,
             "runtime_basis": runtime_basis,
             "poster_url": film_poster_url(row, row), "backdrop_url": backdrop_url(row.backdrop_path),
@@ -354,7 +358,7 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     before = [r for r in selected if r.watched_date.year == year - 1]
     current, previous = summarize(end, now), summarize(previous_end, before)
     return {
-        "catalogue": {"rules": THEME_RULES, "reviews": REVIEW_STATUS},
+        "catalogue": {"rules": THEME_RULES, "reviews": REVIEW_STATUS, "checkpoint": scoped_checkpoint(year, films)},
         "subject": name or "Group", "minimum_shared": MIN_SHARED,
         "unseen": unseen,
         "group": list(names.values()) if group else [],

@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -9,7 +10,10 @@ from sqlalchemy.orm import Session
 from database.models import Base, Movie, MovieEnrichment, MovieWatchProvider
 from services.film_identity import FilmLink, fetch_link, film_url, read_link, verify_link
 from services.tmdb_client import TMDBClient, TMDBError, TMDBNotFoundError, select_best_movie_match
-from services.tmdb_enrichment import EnrichmentCandidate, _persist_prepared, _prepare_candidate, _select_candidates
+from services.tmdb_enrichment import (
+    CatalogueReviewRequired, EnrichmentCandidate, _persist_prepared, _prepare_candidate,
+    _select_candidates, enrich_movies,
+)
 
 PAGE = """
 <meta property="og:url" content="https://letterboxd.com/film/the-stairs/">
@@ -73,7 +77,7 @@ def test_namesakes_not_resolved_by_popularity_or_wider_search():
     assert client.search_movies.call_count == 2
 
 
-def test_verified_tv_replacement_clears_old_metadata_and_keeps_stable_key():
+def test_verified_tv_replacement_clears_old_metadata_and_keeps_stable_key(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     event.listen(engine, "connect", lambda conn, _: conn.create_function("char_length", 1, len))
     Base.metadata.create_all(engine, tables=[m.__table__ for m in (Movie, MovieEnrichment, MovieWatchProvider)])
@@ -114,7 +118,53 @@ def test_verified_tv_replacement_clears_old_metadata_and_keeps_stable_key():
         assert meta.keywords == [{"name": "steps"}]
         assert meta.raw_payload["details"]["keywords"]["results"] == meta.keywords
         _persist_prepared(db, refreshed, **kwargs)
+        from services.catalogue_checkpoint import film_record
+        from services.wrapped import _films
+        checked = film_record(_films(db, [1])[1])
+        extra = {**refreshed.details, "keywords": {"results": [{"name": "steps"}, {"name": "sea"}]}}
+        with pytest.raises(CatalogueReviewRequired, match="review required: themes") as pending, db.begin_nested():
+            _persist_prepared(db, replace(refreshed, details=extra), checkpoint=checked, **kwargs)
+        assert meta.keywords == [{"name": "steps"}]
+        with db.begin_nested():
+            _persist_prepared(db, refreshed, checkpoint=checked, **kwargs)
+        assert film_record(_films(db, [1])[1]) == checked
+        review = pending.value.review
+        key = review["review_key"]
+        assert review["changes"]["themes"]["proposed"][0] == ["sea", "steps"]
+        db.commit()
+        monkeypatch.setattr("services.tmdb_enrichment.refresh_checkpoint", lambda: {"1": checked})
+        options = dict(region="DE", movie_ids=[1], refresh=True)
+        client.get_tv_details.return_value = extra
+        stats = enrich_movies(db, client, **options)
+        assert stats.failed == 1 and stats.enriched == 0
+        assert json.loads(json.dumps(stats.to_dict()))["catalogue_reviews"] == [review]
+        assert meta.keywords == [{"name": "steps"}]
+        client.get_tv_details.return_value = {
+            **extra, "keywords": {"results": [{"name": "steps"}, {"name": "ocean"}]},
+        }
+        stats = enrich_movies(db, client, reviewed_change=key, **options)
+        assert stats.failed == 1 and stats.catalogue_reviews[0]["review_key"] != key
+        assert meta.keywords == [{"name": "steps"}]
+        client.get_tv_details.return_value = extra
+        stats = enrich_movies(db, client, reviewed_change=key, **options)
+        assert stats.enriched == 1 and not stats.failed
+        assert meta.keywords == extra["keywords"]["results"]
+        assert film_record(_films(db, [1])[1]) != checked
+        stats = enrich_movies(db, client, reviewed_change=key, **options)
+        assert stats.failed == 1 and stats.enriched == 0
+        with pytest.raises(ValueError, match="No matching movie"):
+            enrich_movies(db, client, refresh=True, movie_ids=[999], reviewed_change=key)
     engine.dispose()
+
+
+@pytest.mark.parametrize("ids,refresh,dry_run,key", [
+    (None, True, False, "a" * 64), ([1, 2], True, False, "a" * 64),
+    ([1], True, True, "a" * 64), ([1], False, False, "a" * 64), ([1], True, False, "bogus"),
+])
+def test_no_blanket_review(ids, refresh, dry_run, key):
+    with pytest.raises(ValueError, match="review key"):
+        enrich_movies(Mock(), Mock(), region="DE", movie_ids=ids, refresh=refresh,
+                      dry_run=dry_run, reviewed_change=key)
 
 
 @pytest.mark.parametrize("change", [

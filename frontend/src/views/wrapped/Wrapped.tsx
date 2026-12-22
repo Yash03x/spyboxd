@@ -20,7 +20,7 @@ import { YearLead } from './YearLead';
 import type { ChapterId } from './chapterStory';
 import { FilmInspector } from './Evidence';
 import { ExportMenu } from './ExportMenu';
-import { date } from './summary';
+import { count, date, title } from './summary';
 import styles from './Wrapped.module.css';
 
 const chaptersFor = (group: boolean) => [
@@ -81,6 +81,26 @@ function usePrintMode() {
     };
   }, []);
   return printing;
+}
+
+function CatalogueNotice({ data }: { data: WrappedReport }) {
+  const check = data.catalogue?.checkpoint;
+  if (check?.status === 'unavailable') {
+    return <p role="alert" className={styles.sheet}>The catalogue checkpoint could not be verified. Review the metadata before sharing.</p>;
+  }
+  if (check?.status !== 'changed' || !check.changes) return null;
+  const films = new Map([...data.previous.evidence, ...data.current.evidence].map(f => [f.movie_id, f]));
+  return <details className={styles.detail}>
+    <summary>Review catalogue changes before sharing · {count(Object.keys(check.changes).length)}</summary>
+    <p>These titles are new or have changed since the saved catalogue. Current credits are shown.</p>
+    <ul className={styles.list}>
+      {Object.entries(check.changes).map(([id, fields]) => {
+        const film = films.get(Number(id));
+        if (!film) return null;
+        return <li key={id}><span>{title(film)}<small>{fields[0] === 'new' ? 'New to the catalogue' : 'Changed: ' + fields.join(', ')}</small></span></li>;
+      })}
+    </ul>
+  </details>;
 }
 
 export default function Wrapped() {
@@ -171,6 +191,7 @@ export default function Wrapped() {
           {data.catalogue.reviews === 'provider_only' ? 'Provider metadata only. Local corrections are not loaded.'
             : 'Local catalogue corrections have no verified checksum.'}
         </p>}
+        <CatalogueNotice data={data} />
         <div className={styles.program}>
           <ChapterIndex chapters={chapters} index={index} href={href} through={data.current.through} />
           <div className={styles.content}>
@@ -196,11 +217,15 @@ export default function Wrapped() {
         <footer className={styles.footer}>
           <div>
             <p>Diary dates · {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. {data.current.rated} rated of {data.current.watches} watches.</p>
+            {data.catalogue?.checkpoint?.status === 'unchanged' && <p>
+              Catalogue unchanged · {count(data.catalogue.checkpoint.checked ?? 0)} distinct films across both years. Missing credits can still exist.
+            </p>}
             <p>Compared with all of {year - 1}. Undated films excluded. <Link href="/data?tab=refreshes">Check coverage</Link></p>
           </div>
         </footer>
         {printing && <div className={styles.print}>
           <p>Diary dates for {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. Compared with all of {year - 1}. Undated films excluded.</p>
+          <CatalogueNotice data={data} />
           {chapters.map(c => data.current.watches || c.id === 'stats'
             ? <div key={c.id}><h2>{c.label}</h2><c.View data={data} print /></div> : null)}
         </div>}

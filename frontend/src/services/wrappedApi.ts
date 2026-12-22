@@ -127,7 +127,11 @@ export interface WrappedYear {
 }
 
 export interface WrappedReport {
-  catalogue?: { rules: string; reviews: 'pinned' | 'provider_only' | 'unverified' };
+  catalogue?: {
+    rules: string; reviews: 'pinned' | 'provider_only' | 'unverified';
+    checkpoint?: { status: 'not_configured' | 'unavailable' | 'changed' | 'unchanged';
+      checked?: number; changes?: Record<string, string[]> };
+  };
   subject: string;
   unseen: Array<Film & { rating: number; ratings: number | null }>;
   group: string[];

@@ -528,3 +528,46 @@ def test_invalid_catalogue_stops_wrapped_after_scope_check(diary, monkeypatch):
     with pytest.raises(InsightRequestError) as err:
         run(service, profiles=["bravo"])
     assert err.value.status_code == 403
+
+
+def test_catalogue_checkpoint_compares_only_subject_titles_and_hides_fingerprints(diary, tmp_path, monkeypatch):
+    from services import catalogue_checkpoint as checks
+    from services.wrapped import _films
+    from scripts.check_wrapped_catalogue import save_new
+    from hashlib import sha256
+    import json
+
+    service, add = diary
+    monkeypatch.setattr(checks, "DIRECTORY", tmp_path.resolve())
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "pinned")
+    add(1, 1, 3.5)
+    add(1, 1, 4.5, "2025-12-31")
+    add(2, 2, 4)
+    assert run(service)["catalogue"]["checkpoint"]["status"] == "not_configured"
+    files = _films(service.db, [1, 2])
+    path = checks.checkpoint_path(tmp_path, 2026, "first")
+    payload = {"version": checks.VERSION, "year": 2026, "rules": checks.THEME_RULES,
+               "films": {str(i): checks.film_record(f) for i, f in files.items()}}
+    save_new(path, payload)
+    pointer = tmp_path / "wrapped-2026.active"
+    save_new(pointer, {"edition": "first", "digest": sha256(path.read_bytes()).hexdigest()})
+    service.db.add(MovieEnrichment(movie_id=2, keywords=["rain"]))
+    service.db.flush()
+    result = run(service)
+    assert result["catalogue"]["checkpoint"] == {"status": "unchanged", "checked": 1, "changes": {}}
+    assert "_identity" not in repr(result) and "digest" not in repr(result)
+    group = run(service, group=True, profiles=["alpha", "bravo"])
+    assert group["catalogue"]["checkpoint"]["changes"] == {"2": ["themes"]}
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "unverified")
+    assert run(service)["catalogue"]["checkpoint"]["status"] == "unavailable"
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "pinned")
+    add(1, 3, 5)
+    assert run(service)["catalogue"]["checkpoint"]["changes"] == {"3": ["new"]}
+    path.unlink()
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    save_new(path, {"films": {}})
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    pointer.unlink()
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+    pointer.write_text(json.dumps({"edition": "../unsafe", "digest": "0" * 64}))
+    assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}

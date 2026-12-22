@@ -454,3 +454,36 @@ test('group table opens the actual country contributors, unknown origins and all
   await expect(dialog.getByRole('article')).toHaveCount(1);
   await expect(dialog).toContainText('=Uncatalogued');
 });
+
+
+test('catalogue changes show once per title, follow exports and clear on a verified reload', async ({ page }) => {
+  await installApiMocks(page);
+  let mode: 'changed' | 'unavailable' | 'unchanged' = 'changed';
+  await page.route('**/api/wrapped?**', route => {
+    const data = wrappedFixture(new URL(route.request().url()));
+    return route.fulfill({ json: { ...data, catalogue: {
+      reviews: 'pinned', rules: 'example',
+      checkpoint: { status: mode, checked: 7, changes: mode === 'changed' ? { 1: ['identity', 'runtime'], 2: ['new'] } : {} },
+    } } });
+  });
+  await page.goto(wrapped + '&subject=alpha&chapter=microgenres');
+  const view = report(page);
+  await view.getByText('Review catalogue changes before sharing · 2').click();
+  await expect(view.getByText('Changed: identity, runtime')).toBeVisible();
+  await expect(view.getByText('New to the catalogue')).toHaveCount(1);
+  await view.getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Export 2026 Wrapped' });
+  await expect(dialog.getByRole('alert')).toContainText('before sharing');
+  const pending = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: /Contributing films/ }).click();
+  const csv = await readFile(await (await pending).path(), 'utf8');
+  expect(csv).toContain('Catalogue status');
+  expect(csv).toContain('identity | runtime');
+  mode = 'unavailable';
+  await page.reload();
+  await expect(view.getByRole('alert')).toContainText('could not be verified');
+  mode = 'unchanged';
+  await page.reload();
+  await expect(view.getByText(/Catalogue unchanged · 7 distinct films/)).toBeVisible();
+  await expect(view.getByText(/Review catalogue changes/)).toHaveCount(0);
+});

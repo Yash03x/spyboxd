@@ -78,6 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Restrict to one canonical movie ID; repeat for multiple IDs.",
     )
     parser.add_argument(
+        "--reviewed-change",
+        help="Accept one exact reviewed proposal for --movie-id with --refresh. Does not change the checkpoint.",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="Refresh selected movies even when their cache is still fresh.",
@@ -121,6 +125,7 @@ def main() -> int:
                 limit=args.limit,
                 movie_ids=args.movie_id,
                 refresh=args.refresh,
+                reviewed_change=args.reviewed_change,
                 dry_run=args.dry_run,
                 progress=None if args.dry_run else print_progress,
             )

@@ -15,6 +15,7 @@ from sqlalchemy import select, union
 from sqlalchemy.orm import Session
 
 from database.models import Movie, MovieEnrichment, MovieWatchProvider, ProfileFilm, WatchEvent, WatchlistItem
+from services.catalogue_checkpoint import fingerprint, projection, refresh_checkpoint
 from services.film_identity import FilmLink, fetch_link, verify_link
 from services.import_contracts import normalize_title
 from services.tmdb_client import TMDBClient, TMDBError, TMDBNotFoundError
@@ -72,6 +73,7 @@ class EnrichmentStats:
     dry_run: bool = False
     identity_conflict_details: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
+    catalogue_reviews: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -674,6 +676,18 @@ def _guard_catalogue_refresh(previous: MovieEnrichment, values: Mapping[str, Any
         raise ValueError("Catalogue review required: " + ", ".join(changed))
 
 
+class CatalogueReviewRequired(ValueError):
+    """Report only the changed catalogue fields, never a provider response."""
+
+    def __init__(self, movie_id, checkpoint, before, after, changed):
+        super().__init__("Catalogue checkpoint review required: " + ", ".join(changed))
+        self.review = {
+            "movie_id": movie_id,
+            "changes": {k: {"stored": before[k], "proposed": after[k]} for k in changed},
+            "review_key": fingerprint([movie_id, checkpoint, before, after]),
+        }
+
+
 def _persist_prepared(
     db: Session,
     prepared: PreparedEnrichment,
@@ -681,6 +695,8 @@ def _persist_prepared(
     region: str,
     fetched_at: datetime,
     expires_at: datetime,
+    checkpoint: dict | None = None,
+    reviewed_change: str | None = None,
 ) -> int:
     candidate = prepared.candidate
     movie = db.get(Movie, candidate.movie_id, with_for_update=True, populate_existing=True)
@@ -691,6 +707,13 @@ def _persist_prepared(
             candidate.tmdb_id, candidate.tv_id, candidate.episode_id, candidate.letterboxd_id,
             candidate.slug, candidate.imdb_id):
         raise ValueError("Movie identity changed during lookup")
+    check = checkpoint is not None and prepared.details is not None
+    if reviewed_change and not check:
+        raise ValueError("No matching checkpoint for this change")
+    if check:
+        from services.wrapped import _films
+
+        before = projection(_films(db, [movie.id])[movie.id])
     tv = prepared.media_type == "tv"
     episode = prepared.media_type == "episode"
     target = tuple(prepared.tmdb_id if prepared.media_type == kind else None
@@ -817,6 +840,18 @@ def _persist_prepared(
 
     enrichment.raw_payload = raw_payload
     db.flush()
+    if check:
+        # Still inside the per-film savepoint: compare the exact projection
+        # Wrapped would read BEFORE commit. No write can update the baseline.
+        after = projection(_films(db, [movie.id])[movie.id])
+        # A reversion to the original checkpoint can itself undo an approved fix.
+        changed = sorted(k for k in after if before[k] != after[k])
+        if changed:
+            review = CatalogueReviewRequired(movie.id, checkpoint, before, after, changed)
+            if reviewed_change != review.review["review_key"]:
+                raise review
+        elif reviewed_change:
+            raise ValueError("The reviewed change is no longer applicable")
     return inserted_provider_rows
 
 
@@ -857,6 +892,7 @@ def enrich_movies(
     movie_ids: Optional[Sequence[int]] = None,
     refresh: bool = False,
     dry_run: bool = False,
+    reviewed_change: str | None = None,
     progress: Optional[Callable[[int, int, EnrichmentCandidate], None]] = None,
 ) -> EnrichmentStats:
     """Enrich selected canonical movies using a dedicated, caller-owned session.
@@ -865,6 +901,9 @@ def enrich_movies(
     closes that read transaction, performs HTTP requests without holding database
     locks, and persists each prepared batch atomically with per-movie savepoints.
     """
+    if reviewed_change is not None and (not refresh or dry_run or not movie_ids or len(movie_ids) != 1
+            or len(reviewed_change) != 64 or any(c not in "abcdef0123456789" for c in reviewed_change)):
+        raise ValueError("A reviewed change requires --refresh, one movie ID and its exact review key")
     normalized_region = region.strip().upper()
     if len(normalized_region) != 2 or not normalized_region.isalpha():
         raise ValueError("region must be a two-letter country code")
@@ -889,11 +928,16 @@ def enrich_movies(
     db.rollback()
 
     stats = EnrichmentStats(selected=len(candidates), dry_run=dry_run)
+    if reviewed_change and (len(candidates) != 1 or candidates[0].movie_id != movie_ids[0]):
+        raise ValueError("No matching movie selected for this change")
     if dry_run or not candidates:
         return stats
     if client is None:
         raise ValueError("client is required unless dry_run is enabled")
 
+    protected = refresh_checkpoint()
+    if reviewed_change and str(movie_ids[0]) not in protected:
+        raise ValueError("No matching checkpoint for this change")
     completed = 0
     last_lookup = None
     paused = False
@@ -978,6 +1022,15 @@ def enrich_movies(
             tmdb_owners[prepared.tmdb_id] = (candidate.movie_id, candidate.title)
             writable_batch.append(prepared)
 
+        if reviewed_change and not writable_batch:
+            # An approval must not become a negative-cache write after a lookup
+            # miss or identity conflict. Only a successful exact match counts.
+            if not stats.failed:
+                stats.failed += 1
+                stats.errors.append({"movie_id": movie_ids[0], "error": "Reviewed change unavailable"})
+            db.rollback()
+            return stats
+
         for candidate in missed_batch:
             try:
                 with db.begin_nested():
@@ -1047,9 +1100,14 @@ def enrich_movies(
                         region=normalized_region,
                         fetched_at=fetched_at,
                         expires_at=expires_at,
+                        checkpoint=protected.get(str(prepared.candidate.movie_id)),
+                        reviewed_change=reviewed_change,
                     )
                 successful_writes += 1
                 successful_provider_rows += provider_count
+            except CatalogueReviewRequired as exc:
+                stats.failed += 1
+                stats.catalogue_reviews.append(exc.review)
             except Exception as exc:
                 stats.failed += 1
                 stats.errors.append(
