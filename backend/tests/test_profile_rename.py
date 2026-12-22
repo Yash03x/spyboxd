@@ -168,6 +168,26 @@ class ProfileRenameTests(TestCase):
         self.db.refresh(self.profile)
         self.assertEqual(self.profile.letterboxd_person_id, 500001)
 
+    def test_large_member_ids_are_not_rounded_during_binding(self):
+        self.profile.letterboxd_person_id = 9007199254740993
+        self.db.commit()
+        validate_profile_identity_binding(
+            _bundle("viewer_before", 9007199254740993), self.profile, self.db,
+        )
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            validate_profile_identity_binding(
+                _bundle("viewer_before", 9007199254740992), self.profile, self.db,
+            )
+
+    def test_malformed_or_conflicting_member_ids_do_not_become_unknown(self):
+        for value in ("0", "1e2", "1.5", "001", "9" * 19, "null", True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "Invalid profile member ID"):
+                validate_profile_identity_binding(_bundle("viewer_before", value), self.profile, self.db)
+        bundle = _bundle("viewer_before", 12345)
+        bundle.profile_info["Person ID"] = 54321
+        with self.assertRaisesRegex(ValueError, "Conflicting profile member IDs"):
+            validate_profile_identity_binding(bundle, self.profile, self.db)
+
     def test_unclaimed_person_id_remains_valid_for_a_new_profile(self):
         validate_profile_identity_binding(
             _bundle("new_viewer", 998877),

@@ -77,7 +77,10 @@ class LoadedProfileData:
 
 def _safe_read_csv(path: str, label: str, *, strict: bool = False) -> pd.DataFrame:
     try:
-        frame = pd.read_csv(path)
+        # A member ID is an identifier, not a measured quantity. Keep its
+        # original digits so inference cannot round or expand a value.
+        converters = {"Person_ID": str, "Person ID": str} if label == "profile.csv" else None
+        frame = pd.read_csv(path, converters=converters)
         print(f"Loaded {label}: {len(frame)} entries")
         return frame
     except Exception as exc:

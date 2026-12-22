@@ -1477,6 +1477,25 @@ class ProfileIdentityConflict(ValueError):
     """Do not change a stored identity; a trusted operator must reconcile it."""
 
 
+def _member_id(info: Mapping[str, Any]) -> Optional[int]:
+    """Use exactly the same lossless member ID for validation and storage."""
+    identifiers = set()
+    for field in ("Person_ID", "Person ID"):
+        raw = info.get(field)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        if not isinstance(raw, str) and is_missing(raw):
+            continue
+        value = str(raw).strip()
+        if (not value.isascii() or not value.isdigit() or value.startswith("0")
+                or len(value) > 18):
+            raise ProfileIdentityConflict("Invalid profile member ID")
+        identifiers.add(int(value))
+    if len(identifiers) > 1:
+        raise ProfileIdentityConflict("Conflicting profile member IDs")
+    return next(iter(identifiers), None)
+
+
 def validate_profile_identity_binding(
     analyzer_profile,
     profile: Optional[Profile],
@@ -1497,10 +1516,7 @@ def validate_profile_identity_binding(
         raise ProfileIdentityConflict("Bundle username does not match the target profile")
 
     info = getattr(analyzer_profile, "profile_info", {}) or {}
-    person_id = parse_integer(
-        first_value(info, ("Person_ID", "Person ID")),
-        minimum=1,
-    )
+    person_id = _member_id(info)
     if person_id is None:
         return
 
@@ -1558,7 +1574,7 @@ def _update_profile_metadata(profile: Profile, analyzer_profile, sync: ProfileSy
         "reported_total_reviews": parse_integer(first_value(info, ("Total_Reviews", "Total Reviews")), minimum=0),
         "reported_total_lists": parse_integer(first_value(info, ("Total_Lists", "Total Lists")), minimum=0),
         "reported_watchlist_count": parse_integer(first_value(info, ("Watchlist_Count", "Watchlist Count")), minimum=0),
-        "letterboxd_person_id": parse_integer(first_value(info, ("Person_ID", "Person ID")), minimum=1),
+        "letterboxd_person_id": _member_id(info),
     }
     for attribute, value in integer_fields.items():
         if value is not None:
