@@ -1230,10 +1230,6 @@ async def upload_files(
                 analyzer_profile = load_profile_data(profile_path, username)
                 if require_full_sync:
                     validate_import_bundle(analyzer_profile, require_full_manifest=True)
-                    if analyzer_profile.source_kind != "full_html_upload":
-                        raise ValueError(
-                            "Residential imports require a full_html_upload manifest"
-                        )
                 # Official Letterboxd exports carry the authoritative account
                 # username in profile.csv. Schema-v2 full-sync bundles retain
                 # their strict manifest identity inside load_profile_data.

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from backend.auth import ClerkUser
 from backend.main import _record_owner_export_publication_consent, upload_files
-from backend.services.profile_loader import load_profile_data
+from backend.services.profile_loader import load_profile_data, validate_import_bundle
 
 
 ADMIN_USER = ClerkUser(user_id="clerk-admin", session_id="session-1", is_admin=True)
@@ -191,7 +191,7 @@ def test_manifest_source_kind_cannot_relabel_owner_export(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "manifest.json").write_text(
-        json.dumps({"source_kind": "full_html_upload"}),
+        json.dumps({"source_kind": "full_html_upload", "publication_consent": {"granted": True}}),
         encoding="utf-8",
     )
 
@@ -199,3 +199,28 @@ def test_manifest_source_kind_cannot_relabel_owner_export(tmp_path):
 
     assert loaded.source_kind == "letterboxd_export"
     assert loaded.manifest["source_kind"] == "letterboxd_export"
+    assert "publication_consent" not in loaded.manifest
+
+
+@pytest.mark.parametrize("filename,contents", [
+    ("lists/list.csv", "Letterboxd list export v7\nDate,Name\n2026-01-01,Fixture\n\nPosition,Name,Year\n1,Fixture,2025\n"),
+    ("likes/reviews.csv", "Date,Content\n2026-01-01,fixture\n"),
+    ("watchlist.csv", "Date,Name\n2026-01-01,Fixture\n"),
+])
+def test_residential_import_cannot_publish_private_surfaces(tmp_path, filename, contents):
+    path = tmp_path / filename
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    (tmp_path / "films_comprehensive.csv").write_text("Title,Year\nFixture,2025\n")
+    (tmp_path / "manifest.json").write_text(json.dumps({"schema_version": 3, "username": "viewer"}))
+    loaded = load_profile_data(str(tmp_path), "viewer")
+    assert loaded.source_kind == "letterboxd_export"
+    with pytest.raises(ValueError, match="Residential imports"):
+        validate_import_bundle(loaded, require_full_manifest=True)
+
+
+def test_public_like_without_private_date_stays_public(tmp_path):
+    (tmp_path / "likes").mkdir()
+    (tmp_path / "likes/reviews.csv").write_text("Date,Content\n,fixture\n")
+    (tmp_path / "films_comprehensive.csv").write_text("Title,Year\nFixture,2025\n")
+    assert load_profile_data(str(tmp_path), "viewer").source_kind == "full_html_upload"
