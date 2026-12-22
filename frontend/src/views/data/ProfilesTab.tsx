@@ -712,17 +712,13 @@ export default function ProfilesTab({
         wide
         blurb="Every profile this instance manages, with what its last read achieved. The roster above is freshness; this is depth."
       >
-        <div className="flex flex-wrap items-center gap-[6px] border-b border-term-rule2 px-[10px] py-[5px]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-term-rule2 px-[var(--panel-inset)] py-2">
           {LIBRARY_STATES.map((state) => (
             <Link
               key={state}
               href={libraryStateHref(state)}
               aria-current={libraryState === state ? 'true' : undefined}
-              className={`rounded-[3px] border px-[7px] py-[2px] text-t9 font-bold uppercase tracking-tab no-underline hover:no-underline ${
-                libraryState === state
-                  ? 'border-term-accent text-term-accent'
-                  : 'border-term-rule text-term-ink3 hover:border-term-accent hover:text-term-accent'
-              }`}
+              className="spy-choice min-w-11 font-semibold capitalize"
             >
               {state === 'pending' ? 'awaiting sync' : state}
             </Link>
@@ -766,11 +762,6 @@ export default function ProfilesTab({
                     : 'Use ASK FOR SOMEONE NEW below to start building the set your product reads.',
                 },
         }) ?? (
-          // Nine columns cannot compress into a phone viewport; the table
-          // keeps its geometry and scrolls sideways instead of overflowing
-          // into the neighbouring panels.
-          <div className="overflow-x-auto">
-            <div className="min-w-[880px]">
           <Rows
             columns="minmax(0,1.1fr) 58px 58px 48px 62px 78px 92px minmax(0,1.2fr) 118px"
             head={[
@@ -876,8 +867,6 @@ export default function ProfilesTab({
               };
             })}
           />
-            </div>
-          </div>
         )}
         <OutcomeLine outcome={libraryOutcome} />
       </Panel>
@@ -1250,17 +1239,17 @@ export default function ProfilesTab({
               {(adminQueueQuery.data ?? []).map((request) => (
                 <div
                   key={request.id}
-                  className="border-b border-term-rule2 px-[10px] py-[7px]"
+                  className="border-b border-term-rule2 px-[var(--panel-inset)] py-2"
                 >
-                  <div className="flex items-baseline justify-between gap-[9px]">
-                    <span className="terminal-num min-w-0 truncate text-t11 text-term-ink">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <span className="terminal-num min-w-0 break-words text-sm font-medium text-term-ink">
                       @{request.requested_username}
                     </span>
                     {/* The Letterboxd name when we hold one. Falling back to
                         the Clerk id is deliberate: a grandfathered account has
                         no linked username, and showing nothing would hide who
                         asked. */}
-                    <span className="terminal-num shrink-0 text-t10 text-term-muted">
+                    <span className="terminal-num min-w-0 break-words text-xs text-term-muted">
                       asked by{' '}
                       {request.requester_letterboxd_username
                         ? `@${request.requester_letterboxd_username}`
@@ -1276,7 +1265,7 @@ export default function ProfilesTab({
                     </span>
                   </div>
                   {request.status === 'pending' ? (
-                    <div className="mt-[6px] flex items-center gap-[6px]">
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <input
                         value={adminNotes[request.id] ?? ''}
                         onChange={(event) =>
@@ -1379,6 +1368,7 @@ export default function ProfilesTab({
       {isAdmin ? (
         <Panel
           title="ADMIN · OWNER EXPORT INTAKE"
+          wide
           src="POST /upload/ · publish_owner_data"
           blurb="A profile owner can opt in by sharing their official Letterboxd export ZIP. It adds export-only history, tags, private account data, and deleted records a public page cannot expose."
           caveat="Export activity dates keep Letterboxd-export provenance and are never relabeled as confirmed viewing dates. The ZIP comes from letterboxd.com/user/exportdata/."

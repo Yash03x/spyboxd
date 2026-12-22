@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ArrowUpRight, ChevronDown } from 'lucide-react';
 
 import { Avatar, Backdrop, Poster, Stars } from '../../components/cinema/Artwork';
+import FilmShelf from '../../components/cinema/FilmShelf';
 import { count, dayLabel } from '../../components/cinema/format';
 import { ScopeSwitch } from '../../components/terminal/StatusBar';
 import { useDiscovery } from '../../hooks/useDiscovery';
@@ -80,16 +81,17 @@ export default function ProfileFeature({ subject, available, subjectHref, compar
     </div>
     {subject && <>
       <div className="cinema-favourites">
-        <h2>{films.length === 4 ? 'Four favourites' : 'Favourites'}</h2>
-        {films.length ? <div className="cinema-shelf">
+        <FilmShelf title={films.length === 4 ? 'Four favourites' : 'Favourites'} empty={
+          <p>{favourites.isLoading ? 'Loading favourites…' : favourites.isError ?
+            <button onClick={() => favourites.refetch()}>Retry favourites</button> : 'No favourites recorded for this profile.'}</p>
+        }>
           {films.map(f => {
             const cover = <Poster src={f.poster_url} title={f.title} year={f.year} />;
             return f.letterboxd_url?.startsWith('https://letterboxd.com/film/')
               ? <a key={f.position} href={f.letterboxd_url} target="_blank" rel="noreferrer">{cover}</a>
               : <a key={f.position} href="#insight-their-four-favourites-1">{cover}</a>;
           })}
-        </div> : <p>{favourites.isLoading ? 'Loading favourites…' : favourites.isError ?
-          <button onClick={() => favourites.refetch()}>Retry favourites</button> : 'No favourites recorded for this profile.'}</p>}
+        </FilmShelf>
       </div>
       <nav className="cinema-links" aria-label="Profile shortcuts">
         <a href="#snapshot">Snapshot</a>

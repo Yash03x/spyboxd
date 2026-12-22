@@ -59,33 +59,33 @@ export default function GroupTrendsTab({ profiles }: { profiles: string[] }) {
     <Panel title="THE GROUP OVER TIME" src="watch_events · dated observations" wide
       blurb="Compare the selected group's watching volume, rating habits and rewatches year by year. A watch is one person's diary entry; the same film watched by two people is two watches."
       caveat={`${dateBasis}. ${timeline.data?.summary.undated_known_watches ?? 0} known watches have no usable date and cannot appear here. Years without recorded entries are omitted, not proven inactive. Up to the latest 30 recorded years are shown; a current year is incomplete. ${timeline.data?.coverage.blockers.join(' ') ?? ''}`}>
-      <p className="m-0 px-[10px] py-2 font-term-sans text-t105 text-term-muted sm:hidden">Swipe a wide table sideways to see every column.</p>
+      <p className="m-0 px-[var(--panel-inset)] py-2 font-term-sans text-xs text-term-muted sm:hidden">Swipe a wide table sideways to see every column.</p>
       {panelState({ isLoading: timeline.isLoading, error: timeline.error, isEmpty: !yearly.length, onRetry: () => timeline.refetch(), empty: { title: 'No dated history for this selection', body: 'Select profiles with imported diary dates to explore trends.' } }) ?? <Rows columns="72px repeat(4,minmax(62px,1fr))" head={['YEAR', 'WATCHES', 'FILMS', 'RATED / AVG', 'REWATCHES']} rows={yearly.map((point) => ({ cells: [
         cell(`${point.year}${point.year === currentYear ? ' YTD' : ''}`), cell(point.watch_events.toLocaleString()), cell(point.unique_films.toLocaleString()), cell(`${point.rated_events} / ${point.average_rating === null ? '—' : `${point.average_rating.toFixed(2)}★`}`, { wrap: true }), cell(point.rewatch_count.toLocaleString()),
       ] }))} />}
     </Panel>
-    <Panel title="WHO CONTRIBUTES TO THE GROUP TREND" src="same dated events · per profile"
+    <Panel span="support" title="WHO CONTRIBUTES TO THE GROUP TREND" src="same dated events · per profile"
       blurb="Inspect individual contributions before reading a group total as a shared habit. Ratings average only the rated events, not every watch."
       caveat={`${dateBasis}; each row uses the same selected year. Missing dates or late imports can change the apparent pattern.`}>
-      <label className="flex flex-wrap items-center gap-2 px-[10px] py-3 font-term-sans text-t11 text-term-ink3">Year to inspect
-        <select aria-label="Year to inspect" disabled={!yearly.length} value={selectedYear?.year ?? ''} onChange={(event) => update('trend_year', event.target.value)} className="rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink disabled:opacity-60">
+      <label className="flex flex-wrap items-center gap-2 px-[var(--panel-inset)] py-3 font-term-sans text-sm text-term-ink3">Year to inspect
+        <select aria-label="Year to inspect" disabled={!yearly.length} value={selectedYear?.year ?? ''} onChange={(event) => update('trend_year', event.target.value)} className="min-h-11 rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink disabled:opacity-60">
           {!yearly.length ? <option value="">No recorded years</option> : null}
           {yearly.map((point) => <option key={point.year} value={point.year}>{point.year}{point.year === currentYear ? ' (year to date)' : ''}</option>)}
         </select>
       </label>
       {panelState({ isLoading: timeline.isLoading, error: timeline.error, isEmpty: !selectedYear, onRetry: () => timeline.refetch(), empty: { title: 'No period to compare', body: 'Imported diary dates are needed for a year-by-year comparison.' } }) ?? <Rows columns="minmax(0,1fr) 62px 70px 72px" head={['PROFILE', 'WATCHES', 'RATED', 'AVG']} rows={(selectedYear?.per_profile ?? []).map((point) => ({ cells: [cell(`@${point.username}`, { wrap: true }), cell(String(point.watch_events)), cell(String(point.rated_events)), cell(point.average_rating === null ? '—' : `${point.average_rating.toFixed(2)}★`)] }))} />}
     </Panel>
-    <Panel title="THE GROUP'S TASTE, WITH SAMPLE SIZES" src="profile_films × movie_enrichments"
+    <Panel span="primary" title="THE GROUP'S TASTE, WITH SAMPLE SIZES" src="profile_films × movie_enrichments"
       blurb="Explore genres, plot themes, microgenres, directors, languages, countries and decades across the selected library. This all-history view is independent of the year selector above."
       caveat={`Up to ${TRAIT_LIMIT} traits per dimension, ordered by ${sort === 'watched' ? 'most watched profile-film pairs' : 'taste alignment, not viewing volume'}. Sample counts profile-film pairs, not unique films. Rated is the sample behind the average; prolific raters have more weight in that average. A film can have several traits, so rows overlap. ${[...(taste.data?.coverage.blockers ?? []), ...(taste.data?.coverage.warnings ?? [])].join(' ')}`}>
-      <div className="flex flex-wrap gap-3 px-[10px] py-3 font-term-sans text-t11 text-term-ink3">
+      <div className="flex flex-wrap gap-3 px-[var(--panel-inset)] py-3 font-term-sans text-sm text-term-ink3">
         <label className="flex flex-wrap items-center gap-2">Taste dimension
-          <select aria-label="Taste dimension" value={dimension} onChange={(event) => update('trait', event.target.value)} className="rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink">
+          <select aria-label="Taste dimension" value={dimension} onChange={(event) => update('trait', event.target.value)} className="min-h-11 rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink">
             {DIMENSIONS.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
           </select>
         </label>
         <label className="flex flex-wrap items-center gap-2">Order traits
-          <select aria-label="Order traits" value={sort} onChange={(event) => update('trait_order', event.target.value)} className="rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink">
+          <select aria-label="Order traits" value={sort} onChange={(event) => update('trait_order', event.target.value)} className="min-h-11 rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink">
             <option value="watched">Most watched</option>
             <option value="alignment">Taste alignment</option>
           </select>
@@ -99,7 +99,7 @@ export default function GroupTrendsTab({ profiles }: { profiles: string[] }) {
         empty: { title: 'No metadata for this dimension', body: 'The selected films need matching metadata before this can be measured.' },
       }) ?? <>
         <Rows
-          columns="minmax(140px,1.4fr) 94px 60px minmax(180px,1fr)"
+          columns="minmax(140px,1.4fr) 110px 60px minmax(180px,1fr)"
           head={['TRAIT', 'SAMPLE / RATED', 'AVG', 'WHO WATCHED']}
           rows={shownTraits.map((trait) => ({ cells: [
             cell(traitLabel(trait.label, dimension), { wrap: true }),
@@ -112,7 +112,7 @@ export default function GroupTrendsTab({ profiles }: { profiles: string[] }) {
         {traits.length > 12 ? <button
           type="button"
           onClick={() => update('trait_rows', showAll ? '12' : 'all')}
-          className="m-2 rounded border border-term-rule px-3 py-2 font-term-sans text-t11 text-term-accent disabled:opacity-60"
+          className="mx-[var(--panel-inset)] my-2 min-h-11 rounded border border-term-rule px-3 py-2 font-term-sans text-sm text-term-accent disabled:opacity-60"
         >{showAll ? 'Show the first 12 traits' : `Show all ${traits.length} returned traits`}</button> : null}
       </>}
     </Panel>

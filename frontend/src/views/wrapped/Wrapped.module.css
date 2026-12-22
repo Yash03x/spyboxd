@@ -86,7 +86,7 @@
   flex-direction: column;
   align-self: start;
   position: sticky;
-  top: calc(var(--toolbar-height) + 56px);
+  top: calc(var(--toolbar-height) + var(--tabs-height) + var(--space-4));
   min-height: min(57cqw, 70vh);
 }
 .chapters button { display: none; }
@@ -260,7 +260,7 @@
 .find > :last-child { margin-left: auto; }
 @media screen {
   .comparisons thead th {
-    position: sticky; top: calc(var(--toolbar-height) + 41px); z-index: 1;
+    position: sticky; top: calc(var(--toolbar-height) + var(--tabs-height) + 1px); z-index: 1;
     background: var(--panelhd); box-shadow: inset 0 -1px var(--rule3);
   }
   .comparisons tbody tr:hover { background: var(--panel); }

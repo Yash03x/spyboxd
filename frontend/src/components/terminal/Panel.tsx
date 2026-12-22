@@ -32,6 +32,8 @@ export interface PanelProps {
   isNew?: boolean;
   /** Take the full width of the panel grid. */
   wide?: boolean;
+  /** A pair of complementary panels can split a wide row 10:14. */
+  span?: 'support' | 'primary';
   children?: React.ReactNode;
 }
 
@@ -49,18 +51,19 @@ export default function Panel({
   caveat,
   isNew = false,
   wide = false,
+  span,
   children,
 }: PanelProps) {
   return (
     <section
       id={panelId}
       data-placement={placement}
+      data-span={span}
       aria-label={title}
       tabIndex={panelId ? -1 : undefined}
       className={`spy-panel min-w-0 ${isNew ? 'border border-term-accent' : ''} ${
         wide ? 'col-span-full' : ''
       }`}
-      style={{ ...(wide ? { gridColumn: '1 / -1' } : {}), scrollMarginTop: '8rem' }}
     >
       <header
         className="spy-panel-header"

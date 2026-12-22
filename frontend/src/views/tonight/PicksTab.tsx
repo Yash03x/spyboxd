@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { Poster } from '../../components/cinema/Artwork';
+import FilmShelf from '../../components/cinema/FilmShelf';
 import SectionIntro from '../../components/cinema/SectionIntro';
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -108,8 +109,7 @@ export default function PicksTab({
   return (
     <>
       {candidates.length > 0 && <div className="cinema cinema-rail" role="region" aria-label="Top picks">
-        <div className="cinema-heading"><h2>Top picks</h2><a href="#pick-reason">Why this pick? →</a></div>
-        <div className="cinema-shelf">
+        <FilmShelf title="Top picks" action={<a href="#pick-reason">Why this pick? →</a>}>
           {candidates.slice(0, 7).map((candidate, i) => <Link
             key={candidate.movie.movie_id ?? i} className="cinema-slide" prefetch={false}
             aria-label={`Explain pick ${i + 1}: ${candidate.movie.title}`}
@@ -119,7 +119,7 @@ export default function PicksTab({
             <strong>{i + 1}. {candidate.movie.title}</strong>
             <span className="cinema-method">{candidate.watched_by.length ? candidate.watched_by.length === 1 ? '1 has seen it' : `${candidate.watched_by.length} have seen it` : 'No recorded watches'}</span>
           </Link>)}
-        </div>
+        </FilmShelf>
       </div>}
       <Panel
         title="TONIGHT'S SHORTLIST"

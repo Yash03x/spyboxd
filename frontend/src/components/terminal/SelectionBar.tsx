@@ -4,15 +4,6 @@ import Link from 'next/link';
 import React from 'react';
 import { SaveGroup } from './SavedWorkspace';
 
-const CHIP_BASE = 'spy-choice inline-flex min-h-10 items-center rounded-md px-2.5 py-1 text-sm no-underline hover:no-underline hover:underline-offset-4 focus-visible:outline-offset-2';
-
-function chipStyle(active: boolean): React.CSSProperties {
-  return {
-    background: active ? 'color-mix(in srgb, var(--accent) 11%, transparent)' : 'transparent',
-    color: active ? 'var(--accent)' : 'var(--muted)',
-  };
-}
-
 export interface SelectionBarProps {
   label?: string;
   profiles: string[];
@@ -50,19 +41,19 @@ export default function SelectionBar({
   const visibleProfiles = profiles.filter((username) => username.toLowerCase().includes(query));
 
   return (
-    <div className="spy-selection flex flex-wrap items-center gap-x-3 gap-y-2 px-[var(--gutter)] py-3">
-      <span className="text-xs tracking-tab text-term-muted">{label} · {selected.length} selected</span>
+    <div className="spy-selection">
+      <span className="spy-selection-label">{label} · {selected.length} selected</span>
       {profiles.length > 8 ? (
         <input
           type="search"
           aria-label="Find a profile to select"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder={`Find among ${profiles.length} profiles`}
-          className="max-w-full rounded-lg border border-term-rule bg-term-bg px-3 py-1.5 font-term-sans text-base text-term-ink sm:text-sm"
+          placeholder={`Find in ${profiles.length} profiles`}
+          className="rounded-lg border border-term-rule bg-term-bg px-3 font-term-sans text-base text-term-ink sm:text-sm"
         />
       ) : null}
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="spy-profile-options">
         {visibleProfiles.map((username) => {
           const active = chosen.has(username.toLowerCase());
           const locked = isLocked?.(username) ?? false;
@@ -70,9 +61,10 @@ export default function SelectionBar({
             return (
               <span
                 key={username}
-                className={`${CHIP_BASE} cursor-not-allowed`}
+                className="spy-choice cursor-not-allowed"
                 title="At least this many profiles are needed here"
-                style={chipStyle(active)}
+                aria-disabled="true"
+                aria-current={active ? 'true' : undefined}
               >
                 @{username}
               </span>
@@ -85,16 +77,15 @@ export default function SelectionBar({
               href={hrefFor(username)}
               scroll={false}
               aria-current={active ? 'true' : undefined}
-              className={CHIP_BASE}
-              style={chipStyle(active)}
+              className="spy-choice"
             >
               @{username}
             </Link>
           );
         })}
       </div>
-      {query ? <p role="status" className="m-0 font-term-sans text-t105 text-term-muted">{visibleProfiles.length} matching profiles. Searching does not change your selected group.</p> : null}
-      {children ? <div className="ml-auto flex max-w-full flex-wrap items-center gap-3">{children}</div> : null}
+      {query ? <p role="status" className="m-0 w-full font-term-sans text-sm text-term-muted">{visibleProfiles.length} matching profiles. Searching does not change your selected group.</p> : null}
+      {children ? <div className="spy-selection-filters">{children}</div> : null}
       {groupHrefFor ? <SaveGroup selected={selected} available={profiles} hrefFor={groupHrefFor} /> : null}
     </div>
   );
@@ -118,17 +109,16 @@ export const CLOSENESS_TIERS: Array<{ label: string; gapDays: number }> = [
 
 export function ClosenessPicker({ value, hrefFor }: ClosenessPickerProps) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-t9 tracking-tab text-term-muted2">HOW CLOSE</span>
-      <div className="flex items-center gap-1">
+    <div className="spy-closeness">
+      <span className="spy-selection-label">How close</span>
+      <div role="group" aria-label="How close">
         {CLOSENESS_TIERS.map((tier) => (
           <Link
             key={tier.gapDays}
             href={hrefFor(tier.gapDays)}
             scroll={false}
             aria-current={tier.gapDays === value ? 'true' : undefined}
-            className={CHIP_BASE}
-            style={chipStyle(tier.gapDays === value)}
+            className="spy-choice"
           >
             {tier.label}
           </Link>

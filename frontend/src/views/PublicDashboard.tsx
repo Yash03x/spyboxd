@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, LogOut } from 'lucide-react';
 import { Backdrop } from '../components/cinema/Artwork';
 import { Wordmark } from '../components/terminal/Rail';
 import Panel from '../components/terminal/Panel';
@@ -234,10 +234,10 @@ export default function PublicDashboard() {
             },
           ]}
         />
-        <div className="flex flex-wrap items-center gap-3 border-t border-term-rule2 px-[10px] py-[9px]">
+        <div className="flex flex-wrap items-center gap-3 border-t border-term-rule2 px-[var(--panel-inset)] py-3">
           <Link
             href={isSignedIn ? '/data?tab=profiles' : '/sign-in?redirect_url=%2Fdata%3Ftab%3Dprofiles'}
-            className="rounded-[3px] border border-term-accent bg-term-accent px-3 py-[5px] text-t105 font-bold text-term-onaccent no-underline hover:no-underline"
+            className="inline-flex min-h-11 items-center rounded-lg bg-term-accent px-4 py-2 text-sm font-semibold text-term-onaccent no-underline hover:underline"
           >
             {isSignedIn ? 'Choose monitored profiles' : 'Sign in for private tools'}
           </Link>
@@ -259,16 +259,21 @@ function PublicHeader({ isSignedIn }: { isSignedIn: boolean | undefined }) {
           <>
             <Link
               href="/overview"
+              aria-label="Open My Dashboard"
               className="rounded-[3px] border border-term-accent px-2 py-[3px] text-term-accent no-underline hover:no-underline"
             >
-              Open My Dashboard
+              <span className="sm:hidden">Dashboard</span>
+              <span className="hidden sm:inline">Open My Dashboard</span>
             </Link>
             <SignOutButton redirectUrl="/">
               <button
                 type="button"
-                className="rounded-[3px] border border-term-rule px-2 py-[3px] hover:border-term-accent hover:text-term-accent"
+                aria-label="Sign out"
+                title="Sign out"
+                className="rounded-lg px-2 py-1 hover:text-term-accent"
               >
-                Sign out
+                <LogOut size={20} className="sm:hidden" aria-hidden />
+                <span className="hidden sm:inline">Sign out</span>
               </button>
             </SignOutButton>
             <UserButton />

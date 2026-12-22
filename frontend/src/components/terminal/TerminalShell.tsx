@@ -33,7 +33,7 @@ export default function TerminalShell({ section, tabId, controls, feature, child
   const tab = getTab(section, tabId);
 
   return (
-    <div className="terminal-root spy-shell min-h-screen" data-feature={feature ? true : undefined} data-section={section.id}>
+    <div className="terminal-root spy-shell min-h-screen" data-feature={feature ? true : undefined} data-section={section.id} data-tab={tab.id}>
       <a href={feature ? "#feature" : "#main-content"} className="sr-only z-[100] rounded bg-term-bg px-4 py-3 text-term-accent focus:not-sr-only focus:fixed focus:left-2 focus:top-2">Skip to insights</a>
       <StatusBar section={section} />
       <main>

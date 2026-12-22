@@ -1178,6 +1178,11 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
     });
   }
   if (path === '/profiles' && method === 'GET') return json(route, { profiles: state.profiles });
+  const snapshotMatch = path.match(/^\/public\/profile\/([^/]+)$/);
+  if (snapshotMatch && method === 'GET') {
+    const profile = state.profiles.find(row => row.username === snapshotMatch[1]);
+    return profile ? json(route, profile) : route.fulfill({ status: 404, body: '' });
+  }
   if (path === '/profiles/tracked' && method === 'GET') return json(route, { profiles: state.profiles });
   const analysisMatch = path.match(/^\/profiles\/([^/]+)\/analysis$/);
   if (analysisMatch && method === 'GET') {

@@ -41,13 +41,11 @@ function signed(value: number): string {
  */
 export default function Diverge({ items, label, axis, max, labelWidth = '64px' }: DivergeProps) {
   const ceiling = max ?? Math.max(...items.map((item) => Math.abs(item.value)), 0.01);
-  const grid = `${labelWidth} minmax(0,1fr) 62px 42px`;
 
   return (
-    <div>
+    <div className="spy-diverge" style={{ '--axis-name': labelWidth } as React.CSSProperties}>
       <div
-        className="grid gap-[9px] border-b border-term-rule2 px-[10px] py-[5px] text-t9 tracking-tab text-term-muted2"
-        style={{ gridTemplateColumns: grid }}
+        className="grid gap-2 border-b border-term-rule2 px-[var(--panel-inset)] py-2 text-xs text-term-muted"
       >
         <span>{label}</span>
         <span>{axis}</span>
@@ -64,10 +62,9 @@ export default function Diverge({ items, label, axis, max, labelWidth = '64px' }
         return (
           <div
             key={`${item.name}-${index}`}
-            className="grid items-center gap-[9px] border-b border-term-rule2 px-[10px] py-[5px] hover:bg-term-panelhd"
-            style={{ gridTemplateColumns: grid }}
+            className="grid items-center gap-2 border-b border-term-rule2 px-[var(--panel-inset)] py-2 hover:bg-term-panelhd"
           >
-            <span className="terminal-num truncate text-t11 text-term-ink2">{item.name}</span>
+            <span className="terminal-num min-w-0 text-sm text-term-ink2">{item.name}</span>
             <span className="relative block h-[9px] bg-term-track">
               <span className="absolute -top-[2px] -bottom-[2px] left-1/2 w-px bg-term-rule3" />
               <span
@@ -79,10 +76,10 @@ export default function Diverge({ items, label, axis, max, labelWidth = '64px' }
                 }}
               />
             </span>
-            <span className="terminal-num text-right text-t11" style={{ color: tone }}>
+            <span className="terminal-num text-right text-sm" style={{ color: tone }}>
               {item.display ?? signed(item.value)}
             </span>
-            <span className="terminal-num text-right text-t10 text-term-muted">{item.n ?? ''}</span>
+            <span className="terminal-num text-right text-xs text-term-muted">{item.n ?? ''}</span>
           </div>
         );
       })}

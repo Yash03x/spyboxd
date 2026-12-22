@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { Poster } from '../../components/cinema/Artwork';
+import FilmShelf from '../../components/cinema/FilmShelf';
 import { dayLabel } from '../../components/cinema/format';
 import { evidenceUrl } from '../../services/discoveryApi';
 import SectionIntro from '../../components/cinema/SectionIntro';
@@ -159,8 +160,7 @@ export default function TogetherTab({
   return (
     <>
       {events.some(event => event.movie_id) && <div className="cinema cinema-rail" role="region" aria-label="Recent overlaps">
-        <div className="cinema-heading"><h2>Recent overlaps</h2></div>
-        <div className="cinema-shelf">
+        <FilmShelf title="Recent overlaps">
           {events.slice(0, 7).map((event, i) => <Link className="cinema-slide" key={i} prefetch={false}
             aria-label={`Inspect ${event.title}, ${event.start_date} to ${event.end_date}`}
             href={evidenceUrl({ profiles: event.profiles, from: event.start_date, to: event.end_date }, event.movie_id ?? undefined)}>
@@ -168,7 +168,7 @@ export default function TogetherTab({
             <strong>{event.title}</strong>
             <span className="cinema-method">{dayLabel(event.start_date)} · {closenessLabel(eventGap(event)).label}</span>
           </Link>)}
-        </div>
+        </FilmShelf>
         <p className="cinema-method">Select a film to check the diary. Profiles without a full diary may only have a dated rating.</p>
       </div>}
       <Panel

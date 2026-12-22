@@ -38,24 +38,24 @@ export default function PickFilters({ value, onChange, resetHref, pending }: {
     { key: 'availability', label: 'Watch options', selected: value.availability ?? '', options: [['', 'Any availability'], ['flatrate', 'Subscription streaming'], ['rent', 'Rent'], ['buy', 'Buy']] },
   ];
   return (
-    <div aria-label="Recommendation filters" className="flex flex-wrap items-end gap-3 border-b border-term-rule2 px-[var(--gutter)] py-3">
+    <div aria-label="Recommendation filters" className="spy-filter-grid spy-pick-filters border-b border-term-rule2 px-[var(--gutter)] py-3">
       {fields.map((field) => (
-        <label key={field.key} className="flex min-w-0 flex-col gap-1 font-term-sans text-t11 text-term-ink3">
+        <label key={field.key} className="flex min-w-0 flex-col gap-1 font-term-sans text-sm text-term-ink3">
           {field.label}
           <select
             aria-label={field.label}
             value={field.selected}
             disabled={pending}
             onChange={(event) => onChange(field.key, event.target.value)}
-            className="max-w-full rounded-md border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-t115 text-term-ink"
+            className="min-w-0 max-w-full rounded-md border border-term-rule bg-term-bg px-2 py-2 font-term-sans text-sm text-term-ink"
           >
             {field.options.map(([option, label]) => <option key={option} value={option}>{label}</option>)}
           </select>
         </label>
       ))}
-      <Link href={resetHref} scroll={false} aria-disabled={pending} onClick={(event) => { if (pending) event.preventDefault(); }} className="px-2 py-2 font-term-sans text-t11 text-term-accent">Clear filters</Link>
+      <Link href={resetHref} scroll={false} aria-disabled={pending} onClick={(event) => { if (pending) event.preventDefault(); }} className="inline-flex min-h-11 items-center font-term-sans text-sm text-term-accent">Clear filters</Link>
       {pending ? <span role="status" className="font-term-sans text-t11 text-term-muted">Updating filters…</span> : null}
-      <p className="m-0 w-full font-term-sans text-t105 text-term-muted">Filters apply to the shortlist. Missing runtime or genre data cannot satisfy a filter; availability reflects the last recorded offers.</p>
+      <p className="col-span-full m-0 font-term-sans text-xs text-term-muted">Filters apply to the shortlist. Missing runtime or genre data cannot satisfy a filter; availability reflects the last recorded offers.</p>
     </div>
   );
 }

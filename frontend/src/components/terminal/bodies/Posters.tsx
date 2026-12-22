@@ -58,12 +58,12 @@ export default function Posters({ items }: { items: PosterDatum[] }) {
       {items.map((item, index) => (
         <div
           key={`${item.title}-${index}`}
-          className="grid items-center gap-[9px] border-b border-term-rule2 px-[10px] py-[5px] hover:bg-term-panelhd"
-          style={{ gridTemplateColumns: '34px minmax(0,1fr) auto', opacity: item.dim ? 0.55 : 1 }}
+          className="grid items-center gap-3 border-b border-term-rule2 px-[var(--panel-inset)] py-2 hover:bg-term-panelhd"
+          style={{ gridTemplateColumns: '32px minmax(0,1fr) fit-content(36%)', opacity: item.dim ? 0.55 : 1 }}
         >
           <PosterSlot url={item.posterUrl} alt={item.title} />
           <span className="min-w-0">
-            <span className="block truncate font-term-sans text-t115 text-term-ink">
+            <span className="block font-term-sans text-sm font-medium text-term-ink">
               {item.href ? (
                 <a href={item.href} target="_blank" rel="noreferrer">
                   {item.title}
@@ -73,20 +73,20 @@ export default function Posters({ items }: { items: PosterDatum[] }) {
               )}
             </span>
             {item.sub !== undefined ? (
-              <span className="mt-[2px] block truncate text-t10 text-term-muted">{item.sub}</span>
+              <span className="mt-[2px] block text-xs text-term-muted">{item.sub}</span>
             ) : null}
           </span>
           <span className="text-right">
             {item.right !== undefined ? (
               <span
-                className="terminal-num block text-t11"
+                className="terminal-num block text-sm"
                 style={{ color: item.tone ?? 'var(--ink)' }}
               >
                 {item.right}
               </span>
             ) : null}
             {item.rightCaption !== undefined ? (
-              <span className="mt-[2px] block text-t95 text-term-dim">{item.rightCaption}</span>
+              <span className="mt-[2px] block text-xs text-term-muted">{item.rightCaption}</span>
             ) : null}
           </span>
         </div>
