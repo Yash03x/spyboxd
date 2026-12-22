@@ -780,6 +780,16 @@ def test_route_percentile_uses_only_profiles_the_caller_can_access(
     assert expanded["index"]["percentile_vs_group"] == 50.0
     assert expanded["index"]["lean"] == "balanced"
 
+    database.query(UserTrackedProfile).filter_by(
+        user_id=app_user.id, profile_id=hidden.id
+    ).delete()
+    database.commit()
+    assert http.get("/api/profiles/subject/obscurity").json() == scoped
+
+    # Admins retain access to the full library without tracking each peer.
+    user.is_admin = True
+    assert http.get("/api/profiles/subject/obscurity").json() == expanded
+
 
 def test_empty_authorized_group_preserves_subject_obscurity_metrics(
     database: Session,

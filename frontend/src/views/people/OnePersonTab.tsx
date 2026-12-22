@@ -65,7 +65,10 @@ function yearsBetween(from: string | null | undefined, to?: string | null): stri
   return `${Math.floor(months / 12)}y ${months % 12}m`;
 }
 
-export default function OnePersonTab({ subject }: { subject: string }) {
+export default function OnePersonTab({ subject, comparisonScope }: {
+  subject: string;
+  comparisonScope: readonly string[];
+}) {
   const enabled = Boolean(subject);
 
   const statsQuery = useQuery({
@@ -92,8 +95,10 @@ export default function OnePersonTab({ subject }: { subject: string }) {
     refetchOnWindowFocus: false,
   });
 
+  // The server authorizes peers. Include the current roster in these cache
+  // keys so changing who is monitored cannot reuse the previous comparison.
   const obscurityQuery = useQuery({
-    queryKey: ['obscurity', subject],
+    queryKey: ['obscurity', subject, comparisonScope],
     queryFn: () => obscurityApi.getObscurity(subject, 10),
     enabled,
     staleTime: 5 * 60 * 1000,
@@ -101,7 +106,7 @@ export default function OnePersonTab({ subject }: { subject: string }) {
   });
 
   const crowdQuery = useQuery({
-    queryKey: ['rating-comparison', subject],
+    queryKey: ['rating-comparison', subject, comparisonScope],
     queryFn: () => ratingComparisonApi.getComparison(subject),
     enabled,
     staleTime: 5 * 60 * 1000,
@@ -109,7 +114,7 @@ export default function OnePersonTab({ subject }: { subject: string }) {
   });
 
   const watchlistQuery = useQuery({
-    queryKey: ['watchlist-insights', subject],
+    queryKey: ['watchlist-insights', subject, comparisonScope],
     queryFn: () => watchlistInsightsApi.getInsights(subject),
     enabled,
     staleTime: 5 * 60 * 1000,

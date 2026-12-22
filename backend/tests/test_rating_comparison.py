@@ -852,6 +852,15 @@ def test_route_excludes_untracked_profiles_from_every_group_statistic(
     assert expanded["most_divisive"][0]["rating_spread"] == 4.0
     assert expanded["most_divisive"][0]["rater_count"] == 4
 
+    database.query(UserTrackedProfile).filter_by(
+        user_id=app_user.id, profile_id=hidden.id
+    ).delete()
+    database.commit()
+    assert client().get("/api/profiles/subject/rating-comparison").json() == scoped
+
+    user.is_admin = True
+    assert client().get("/api/profiles/subject/rating-comparison").json() == expanded
+
 
 def test_empty_authorized_group_preserves_subject_and_letterboxd_metrics(
     database: Session,
