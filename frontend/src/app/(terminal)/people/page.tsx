@@ -65,7 +65,7 @@ function PeopleSection() {
         <ProfileFeature subject={subject} subjectHref={subjectHref} available={selection.available}
           compareHref={other ? selection.urlFor([subject, other], { tab: 'two', subject }) : null} /> : null}
     >
-      {tab.id === 'one' ? <OnePersonTab subject={subject} /> : null}
+      {tab.id === 'one' ? <OnePersonTab subject={subject} comparisonScope={selection.available} /> : null}
       {tab.id === 'two' ? <TwoPeopleTab profiles={selection.selected} /> : null}
       {tab.id === 'circle' ? (
         <CircleTab subject={subject} profiles={selection.available} subjectHref={subjectHref} />
