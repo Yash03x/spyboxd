@@ -66,6 +66,10 @@ class WorkflowControlsTests(unittest.TestCase):
         )
         self.assertIn("overwrite: true", ci)
         self.assertIn("bash deploy/run-compose-smoke.sh", ci)
+        validation = ci.split("- name: Validate Docker Compose configuration", 1)[1].split("- name:", 1)[0]
+        self.assertIn('POSTGRES_PASSWORD="$(openssl rand -hex 32)"', validation)
+        self.assertLess(validation.index("export POSTGRES_PASSWORD"), validation.index("docker compose"))
+        self.assertEqual(validation.count("config --quiet"), 2)
         self.assertIn("deploy/docker-compose.ci.yml", ci)
         install_index = ci.index("npm ci --no-audit --no-fund")
         canary_test_index = ci.index(
@@ -342,6 +346,27 @@ class WorkflowControlsTests(unittest.TestCase):
         self.assertIn('if [ "${activation_status}" -eq 75 ]; then', activate_step)
         self.assertIn('exit "${activation_status}"', activate_step)
         self.assertNotIn("activation_status", reconcile_step)
+
+    def test_release_failure_diagnostics_do_not_reopen_shared_paths(self) -> None:
+        release = read_repo_file("deploy/release.sh")
+        diagnostics = release[
+            release.index("describe_health_failure()")
+            : release.index("\ndescribe_health_failure\n")
+        ]
+
+        self.assertNotIn("spyboxd-health-probe", diagnostics)
+        self.assertNotIn("spyboxd-frontend-oneshot", diagnostics)
+        self.assertNotIn("body starts:", diagnostics)
+        self.assertNotIn("sed -E", diagnostics)
+        self.assertIn("status=\"$(curl --silent --output /dev/null", diagnostics)
+        self.assertIn("exec >/dev/null 2>&1", diagnostics)
+        self.assertLess(
+            diagnostics.index("exec >/dev/null 2>&1"),
+            diagnostics.index("[[ -f /etc/spyboxd/frontend.env ]]"),
+        )
+        self.assertIn("process output suppressed", diagnostics)
+        self.assertIn("http://127.0.0.1:8000/health", diagnostics)
+        self.assertIn("http://127.0.0.1:3000/sign-in", diagnostics)
 
     def test_dependabot_groups_nonmajor_updates_for_every_runtime_source(self) -> None:
         cases = (

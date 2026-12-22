@@ -6,9 +6,7 @@ services:
     environment:
       POSTGRES_DB: spyboxd
       POSTGRES_USER: spyboxd
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-spyboxd-local}
-    ports:
-      - "127.0.0.1:5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +22,7 @@ services:
     container_name: spyboxd-api
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql+psycopg://spyboxd:${POSTGRES_PASSWORD:-spyboxd-local}@postgres:5432/spyboxd
+      DATABASE_URL: postgresql+psycopg://spyboxd:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/spyboxd
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
@@ -55,7 +53,7 @@ services:
     container_name: spyboxd-rss-poller
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql+psycopg://spyboxd:${POSTGRES_PASSWORD:-spyboxd-local}@postgres:5432/spyboxd
+      DATABASE_URL: postgresql+psycopg://spyboxd:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/spyboxd
       SPYBOXD_RSS_POLL_INTERVAL_SECONDS: ${SPYBOXD_RSS_POLL_INTERVAL_SECONDS:-600}
       SPYBOXD_RSS_SWEEP_SECONDS: ${SPYBOXD_RSS_SWEEP_SECONDS:-60}
       SPYBOXD_RSS_REQUEST_PAUSE_SECONDS: ${SPYBOXD_RSS_REQUEST_PAUSE_SECONDS:-3}

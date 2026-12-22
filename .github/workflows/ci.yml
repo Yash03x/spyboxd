@@ -395,6 +395,9 @@ jobs:
 
       - name: Validate Docker Compose configuration
         run: |
+          # Step-local only. The separate smoke uses its own private env file.
+          POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export POSTGRES_PASSWORD
           docker compose config --quiet
           docker compose \
             -f docker-compose.yml \

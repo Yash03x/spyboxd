@@ -425,7 +425,7 @@ export default function ReachTab({ subject, profiles }: { subject: string; profi
         title="SURVIVES A RENAME"
         isNew
         src="profiles.letterboxd_person_id"
-        blurb="The member id survives a username change, and the importer uses it to rename a profile in place instead of creating a second one."
+        blurb="The member id survives a username change and lets uploads validate the profile selected by an explicit trusted rename."
         caveat={renameQuery.data?.caveat}
       >
         {panelState({
@@ -450,8 +450,8 @@ export default function ReachTab({ subject, profiles }: { subject: string; profi
                 }),
                 cell(
                   entry.survives_rename
-                    ? 'Renamed in place, history kept'
-                    : 'Would look like a new account',
+                    ? 'Can validate explicit rename'
+                    : 'Needs identity review',
                   {
                     font: 's',
                     size: '10px',

@@ -99,6 +99,10 @@ class FilmEntry:
 
 
 class EnhancedLetterboxdScraper:
+    _ALLOWED_FETCH_HOST = 'letterboxd.com'
+    _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+    _MAX_REDIRECTS = 5
+
     def __init__(self, username: str, output_dir: Optional[str] = None, debug: bool = False):
         self.username = username
         self.output_dir = output_dir or f"{username}_data"
@@ -135,7 +139,9 @@ class EnhancedLetterboxdScraper:
             self._curl_impersonation = True
         else:
             self.session = cloudscraper.create_scraper(
-                browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False}
+                browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False},
+                # Only the checked redirect loop below may make follow-up requests.
+                disableCloudflareV1=True,
             )
             self._curl_impersonation = False
         self.session.headers.update({'Accept-Language': 'en-US,en;q=0.9'})
@@ -168,12 +174,32 @@ class EnhancedLetterboxdScraper:
         allow_private_forbidden: bool = False,
     ):
         """Fetch URL with exponential backoff retry logic."""
+        self._validate_fetch_url(url)
         for attempt in range(max_retries):
             try:
-                request_kwargs = {'timeout': 30}
+                request_kwargs = {'timeout': 30, 'allow_redirects': False}
                 if self._curl_impersonation:
                     request_kwargs['impersonate'] = 'chrome'
-                response = self.session.get(url, **request_kwargs)
+
+                current_url = url
+                for redirects_followed in range(self._MAX_REDIRECTS + 1):
+                    self._validate_fetch_url(current_url)
+                    response = self.session.get(current_url, **request_kwargs)
+                    if response.status_code not in self._REDIRECT_STATUS_CODES:
+                        break
+
+                    location = (getattr(response, 'headers', {}) or {}).get('Location')
+                    if not location or not location.strip():
+                        raise ScrapeValidationError(
+                            "Letterboxd returned a redirect without a Location header"
+                        )
+                    if redirects_followed == self._MAX_REDIRECTS:
+                        raise ScrapeValidationError(
+                            f"Letterboxd exceeded the {self._MAX_REDIRECTS}-redirect limit"
+                        )
+                    redirect_url = urljoin(current_url, location.strip())
+                    self._validate_fetch_url(redirect_url)
+                    current_url = redirect_url
 
                 if allow_private_forbidden and self._is_private_forbidden_response(response):
                     return response
@@ -187,7 +213,8 @@ class EnhancedLetterboxdScraper:
                     
                 response.raise_for_status()
                 return response
-                
+            except ScrapeValidationError:
+                raise
             except Exception as e:
                 wait_time = (2 ** attempt) + 1  # Exponential backoff
                 print(f"Attempt {attempt + 1} failed for {url}: {e}")
@@ -199,11 +226,37 @@ class EnhancedLetterboxdScraper:
                     print(f"Failed to fetch {url} after {max_retries} attempts")
                     return None
 
-    @staticmethod
-    def _next_page_url(soup: BeautifulSoup, current_url: str) -> Optional[str]:
+    @classmethod
+    def _next_page_url(cls, soup: BeautifulSoup, current_url: str) -> Optional[str]:
         next_link = soup.select_one('a[rel="next"], a.next, .paginate-next a, a.next-page')
         href = next_link.get('href') if next_link else None
-        return urljoin(current_url, href) if href else None
+        return cls._validate_fetch_url(urljoin(current_url, href)) if href else None
+
+    @staticmethod
+    def _validate_fetch_url(url: str) -> str:
+        """Require every residential request to stay on Letterboxd's HTTPS origin."""
+        if not isinstance(url, str) or not url:
+            raise ScrapeValidationError("Scraper request URL must be a non-empty string")
+        if any(ord(character) < 32 or ord(character) == 127 for character in url):
+            raise ScrapeValidationError("Scraper request URL contains control characters")
+
+        try:
+            parsed = urlparse(url)
+            port = parsed.port
+            hostname = parsed.hostname
+        except ValueError as exc:
+            raise ScrapeValidationError("Scraper request URL is malformed") from exc
+
+        if parsed.scheme.casefold() != 'https':
+            raise ScrapeValidationError("Scraper requests require HTTPS")
+        if parsed.username is not None or parsed.password is not None:
+            raise ScrapeValidationError("Scraper request URLs cannot contain credentials")
+        if hostname is None or hostname.casefold() != EnhancedLetterboxdScraper._ALLOWED_FETCH_HOST:
+            raise ScrapeValidationError("Scraper requests must stay on letterboxd.com")
+        host = EnhancedLetterboxdScraper._ALLOWED_FETCH_HOST
+        if port not in (None, 443) or parsed.netloc.casefold() not in (host, f"{host}:443"):
+            raise ScrapeValidationError("Scraper requests require the Letterboxd HTTPS port")
+        return url
 
     @staticmethod
     def _lazy_posters(soup: BeautifulSoup) -> List:
@@ -566,6 +619,31 @@ class EnhancedLetterboxdScraper:
         heading = soup.select_one('.profile-header-person h1, h1.title-1, main h1')
         return heading.get_text(' ', strip=True) if heading is not None else ''
     
+    @staticmethod
+    def _profile_member_id(soup: BeautifulSoup, username: str) -> Optional[int]:
+        """Only bind platform-controlled identity controls on the expected profile page."""
+        canonical = soup.select_one('head link[rel="canonical"][href]')
+        expected = f"https://letterboxd.com/{username}/"
+        if not canonical or canonical['href'].casefold() != expected.casefold():
+            return None
+
+        # A biography, review, user link or display name is not an identity
+        # assertion. Accept a first-party person report / full-bio endpoint,
+        # not arbitrary occurrences of the member token in the response.
+        ids = set()
+        for element in soup.select('[data-report-url], [data-full-text-url], a.report-link[href]'):
+            for key in ('data-report-url', 'data-full-text-url', 'href'):
+                value = element.get(key, '')
+                match = re.fullmatch(
+                    r'(?:https://letterboxd\.com)?/(?:ajax/)?(?:report|bio|full-text)/person:([1-9][0-9]{0,17})/?',
+                    value,
+                )
+                if match:
+                    ids.add(int(match[1]))
+        if len(ids) > 1:
+            raise ScrapeValidationError("Conflicting profile member IDs; review before importing")
+        return next(iter(ids), None)
+
     def scrape_profile_info(self) -> ProfileInfo:
         """Scrape basic profile information and statistics."""
         print(f"🔍 Scraping profile info for {self.username}...")
@@ -646,13 +724,7 @@ class EnhancedLetterboxdScraper:
                 elif target == 'followers':
                     self.profile_info.followers_count = value
             
-            # Stable member id: rendered in several page URLs (report link,
-            # bio full-text). Verified present on profiles with and without
-            # bios, badges, and custom avatars.
-            page_text = getattr(response, 'text', None) or response.content.decode('utf-8', 'ignore')
-            person_match = re.search(r'person:(\d+)', page_text)
-            if person_match:
-                self.profile_info.person_id = int(person_match.group(1))
+            self.profile_info.person_id = self._profile_member_id(soup, self.username)
 
             # Patron/Pro/Crew badge next to the display name.
             badge = soup.select_one('h1.person-display-name span.badge')
@@ -1387,7 +1459,9 @@ class EnhancedLetterboxdScraper:
         """Fetch every public list page and retain ordered canonical film identity."""
         all_items = []
         for list_data in lists:
-            list_url = urljoin('https://letterboxd.com/', list_data.get('url', ''))
+            list_url = self._validate_fetch_url(
+                urljoin('https://letterboxd.com/', list_data.get('url', ''))
+            )
             expected_count = int(list_data.get('film_count') or 0)
             page_url = list_url
             page_num = 1
