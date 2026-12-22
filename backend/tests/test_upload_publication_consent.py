@@ -38,6 +38,7 @@ def test_residential_import_rejects_a_bundle_without_a_full_sync_manifest():
 
     with (
         patch("backend.main.ProfileRepository", return_value=profile_repo),
+        patch("backend.main._preflight_upload_batch"),
         patch("backend.main.extract_zip_file", return_value="/tmp/viewer"),
         patch("backend.main.load_profile_data", return_value=bundle),
         pytest.raises(HTTPException) as raised,
@@ -67,6 +68,7 @@ def test_upload_rejects_owner_export_before_any_database_access_without_consent(
     db = MagicMock()
 
     with (
+        patch("backend.main._preflight_upload_batch"),
         patch("backend.main.extract_zip_file", return_value="/tmp/export"),
         patch("backend.main.load_profile_data", return_value=export),
         pytest.raises(HTTPException) as raised,

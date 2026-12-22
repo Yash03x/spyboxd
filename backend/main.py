@@ -7,7 +7,9 @@ import stat
 import tempfile
 import zipfile
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import List, Optional
 
 from dotenv import load_dotenv
@@ -69,6 +71,13 @@ DATA_DIR = os.path.join(BASE_DIR, "..", "data")
 SCRAPED_DATA_DIR = os.path.join(DATA_DIR, "scraped")
 LOGGER = logging.getLogger("spyboxd.api")
 
+_MIB = 1024 * 1024
+_DEFAULT_UPLOAD_MAX_ARCHIVES = 20
+_DEFAULT_UPLOAD_MAX_COMPRESSED_BYTES = 100 * _MIB
+_DEFAULT_UPLOAD_MAX_MEMBERS = 1_000
+_DEFAULT_UPLOAD_MAX_UNCOMPRESSED_BYTES = 512 * _MIB
+_DEFAULT_UPLOAD_MAX_MEMBER_BYTES = 100 * _MIB
+
 _OWNER_EXPORT_CONSENT_ERROR = (
     "Owner-export publication consent is required because official exports "
     "can contain private or deleted account data."
@@ -79,6 +88,44 @@ _PROFILE_DIRECTORY_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 class _OwnerExportPublicationConsentRequired(PermissionError):
     """Expected upload validation failure with a fixed, public-safe message."""
+
+
+@dataclass(frozen=True)
+class _UploadLimits:
+    archives: int
+    compressed_bytes: int
+    members: int
+    uncompressed_bytes: int
+    member_bytes: int
+
+
+def _positive_upload_limit(name: str, default: int) -> int:
+    value = int(os.getenv(name, str(default)))
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive integer")
+    return value
+
+
+def _upload_limits() -> _UploadLimits:
+    """Return the limits shared by request preflight and ZIP extraction."""
+    return _UploadLimits(
+        archives=_positive_upload_limit(
+            "UPLOAD_MAX_ARCHIVES", _DEFAULT_UPLOAD_MAX_ARCHIVES
+        ),
+        compressed_bytes=_positive_upload_limit(
+            "UPLOAD_MAX_COMPRESSED_BYTES", _DEFAULT_UPLOAD_MAX_COMPRESSED_BYTES
+        ),
+        members=_positive_upload_limit(
+            "UPLOAD_MAX_ARCHIVE_MEMBERS", _DEFAULT_UPLOAD_MAX_MEMBERS
+        ),
+        uncompressed_bytes=_positive_upload_limit(
+            "UPLOAD_MAX_UNCOMPRESSED_BYTES",
+            _DEFAULT_UPLOAD_MAX_UNCOMPRESSED_BYTES,
+        ),
+        member_bytes=_positive_upload_limit(
+            "UPLOAD_MAX_MEMBER_BYTES", _DEFAULT_UPLOAD_MAX_MEMBER_BYTES
+        ),
+    )
 
 
 def _remove_scraped_profile_directory(username: str) -> None:
@@ -534,46 +581,136 @@ async def get_public_profile(
         "data_coverage": extract_data_coverage(profile.enhanced_metrics),
     }
 
+def _uploaded_file_size(uploaded_file) -> int:
+    uploaded_file.file.seek(0, os.SEEK_END)
+    size = uploaded_file.file.tell()
+    uploaded_file.file.seek(0)
+    return size
+
+
+def _validated_archive_members(zip_ref, limits, budget):
+    members = zip_ref.infolist()
+    budget["members"] += len(members)
+    if budget["members"] > limits.members:
+        raise HTTPException(status_code=400, detail="ZIP upload contains too many files")
+
+    validated = []
+    for member in members:
+        member_size = max(int(member.file_size), 0)
+        if member_size > limits.member_bytes:
+            raise HTTPException(status_code=400, detail="ZIP archive member is too large")
+
+        budget["uncompressed_bytes"] += member_size
+        if budget["uncompressed_bytes"] > limits.uncompressed_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="ZIP upload is too large when extracted",
+            )
+
+        member_name = member.filename.replace("\\", "/")
+        member_path = PurePosixPath(member_name)
+        if (
+            not member_name
+            or "\x00" in member_name
+            or member_path.is_absolute()
+            or ".." in member_path.parts
+        ):
+            raise HTTPException(status_code=400, detail="ZIP archive contains an unsafe path")
+
+        member_type = stat.S_IFMT(member.external_attr >> 16)
+        expected_types = (0, stat.S_IFDIR) if member.is_dir() else (0, stat.S_IFREG)
+        if member_type not in expected_types:
+            raise HTTPException(
+                status_code=400,
+                detail="ZIP archive contains an unsupported file type",
+            )
+        if member.flag_bits & 0x1:
+            raise HTTPException(
+                status_code=400,
+                detail="Encrypted ZIP archives are not supported",
+            )
+
+        validated.append((member, member_path))
+    return validated
+
+
+def _preflight_upload_batch(files) -> None:
+    """Validate one cumulative budget before extracting or importing any archive."""
+    limits = _upload_limits()
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one ZIP archive is required")
+    if len(files) > limits.archives:
+        raise HTTPException(status_code=400, detail="Too many ZIP archives in one upload")
+
+    budget = {"members": 0, "uncompressed_bytes": 0}
+    compressed_bytes = 0
+    for uploaded_file in files:
+        safe_filename = os.path.basename(
+            uploaded_file.filename or "letterboxd-export.zip"
+        )
+        if not safe_filename.lower().endswith(".zip"):
+            raise HTTPException(status_code=400, detail="Only ZIP archives are supported")
+
+        try:
+            compressed_bytes += _uploaded_file_size(uploaded_file)
+            if compressed_bytes > limits.compressed_bytes:
+                raise HTTPException(
+                    status_code=400,
+                    detail="ZIP upload exceeds the compressed-size safety limit",
+                )
+            with zipfile.ZipFile(uploaded_file.file, "r") as zip_ref:
+                _validated_archive_members(zip_ref, limits, budget)
+        except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+            raise HTTPException(status_code=400, detail="Invalid ZIP archive") from exc
+        finally:
+            uploaded_file.file.seek(0)
+
+
 def extract_zip_file(uploaded_file, temp_dir):
-    """Extract a bounded ZIP without allowing archive paths to escape temp_dir."""
+    """Extract one preflighted ZIP without allowing paths to escape temp_dir."""
     safe_filename = os.path.basename(uploaded_file.filename or "letterboxd-export.zip")
     if not safe_filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only ZIP archives are supported")
 
-    # One request can contain several archives with the same client filename.
-    # Isolate both the stored ZIP and its extraction tree so a later bundle can
+    limits = _upload_limits()
+    if _uploaded_file_size(uploaded_file) > limits.compressed_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="ZIP archive exceeds the compressed-size safety limit",
+        )
+
+    # Isolate archives with the same client filename so a later bundle can
     # never inherit files from an earlier one.
     upload_root = tempfile.mkdtemp(prefix="upload-", dir=temp_dir)
-    zip_path = os.path.join(upload_root, safe_filename)
-    with open(zip_path, "wb") as f:
-        shutil.copyfileobj(uploaded_file.file, f)
-
     extract_dir = os.path.join(
         upload_root,
         os.path.splitext(safe_filename)[0] or "archive",
     )
     os.makedirs(extract_dir, exist_ok=True)
     extract_root = os.path.realpath(extract_dir)
-    max_members = int(os.getenv("UPLOAD_MAX_ARCHIVE_MEMBERS", "50000"))
-    max_uncompressed_bytes = int(
-        os.getenv("UPLOAD_MAX_UNCOMPRESSED_BYTES", str(2 * 1024 * 1024 * 1024))
-    )
-    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-        members = zip_ref.infolist()
-        if len(members) > max_members:
-            raise HTTPException(status_code=400, detail="ZIP archive contains too many files")
-        if sum(member.file_size for member in members) > max_uncompressed_bytes:
-            raise HTTPException(status_code=400, detail="ZIP archive is too large when extracted")
-
-        for member in members:
-            member_name = member.filename.replace("\\", "/")
-            target = os.path.realpath(os.path.join(extract_root, member_name))
-            if os.path.commonpath([extract_root, target]) != extract_root:
-                raise HTTPException(status_code=400, detail="ZIP archive contains an unsafe path")
-            member_type = (member.external_attr >> 16) & 0o170000
-            if member_type == stat.S_IFLNK:
-                raise HTTPException(status_code=400, detail="ZIP archive contains a symbolic link")
-        zip_ref.extractall(extract_dir)
+    budget = {"members": 0, "uncompressed_bytes": 0}
+    try:
+        with zipfile.ZipFile(uploaded_file.file, "r") as zip_ref:
+            members = _validated_archive_members(zip_ref, limits, budget)
+            for member, member_path in members:
+                target = os.path.realpath(
+                    os.path.join(extract_root, *member_path.parts)
+                )
+                if os.path.commonpath([extract_root, target]) != extract_root:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="ZIP archive contains an unsafe path",
+                    )
+                if member.is_dir():
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zip_ref.open(member) as source, open(target, "wb") as output:
+                    shutil.copyfileobj(source, output, length=_MIB)
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        raise HTTPException(status_code=400, detail="Invalid ZIP archive") from exc
+    finally:
+        uploaded_file.file.seek(0)
 
     # Find the actual data directory (might be nested)
     for root, dirs, files in os.walk(extract_dir):
@@ -1189,21 +1326,31 @@ async def upload_files(
     _user: ClerkUser = Depends(get_active_upload_user),
 ):
     """Upload multiple ZIP files containing Letterboxd data"""
+    # Validate every archive against one request-wide budget before extraction
+    # or database access, so a later part cannot multiply per-file limits after
+    # an earlier profile has already been imported.
+    _preflight_upload_batch(files)
     profile_repo = ProfileRepository(db)
     
     loaded_profiles = []
     loaded_imports = []
     errors = []
     
-    with tempfile.TemporaryDirectory() as temp_dir:
-        for file in files:
-            if not file.filename.endswith('.zip'):
-                errors.append(f"Invalid file type for {file.filename}. Please upload ZIP files only.")
-                continue
-                
+    for file in files:
+        # Drop the previous archive's DataFrames before parsing the next one.
+        analyzer_profile = None
+        # Remove each extraction tree before advancing to the next archive.
+        with tempfile.TemporaryDirectory(prefix="spyboxd-upload-") as temp_dir:
             try:
                 # Extract username from filename (remove .zip extension)
-                username = file.filename.replace('.zip', '').replace('letterboxd-', '')
+                archive_stem = os.path.splitext(
+                    os.path.basename(file.filename or "letterboxd-export.zip")
+                )[0]
+                username = (
+                    archive_stem[len("letterboxd-"):]
+                    if archive_stem.lower().startswith("letterboxd-")
+                    else archive_stem
+                )
                 
                 profile_path = extract_zip_file(file, temp_dir)
                 
