@@ -791,14 +791,15 @@ def test_route_honours_the_limit_query_parameter(
     assert rejected.status_code == 422
 
 
-def test_route_refuses_an_untracked_profile(database: Session, app: FastAPI) -> None:
+def test_route_hides_an_untracked_profile(database: Session, app: FastAPI) -> None:
     _profile(database, "subject")
     user = _tracked_user(database, None)
     app.dependency_overrides[get_current_user] = lambda: user
 
     response = TestClient(app).get("/api/profiles/subject/watchlist-insights")
 
-    assert response.status_code == 403
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Profile not found"}
 
 
 def test_route_requires_an_authenticated_user() -> None:
