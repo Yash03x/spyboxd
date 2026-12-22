@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import re
+import subprocess
+import sys
+import tempfile
+import textwrap
 from pathlib import Path
 import unittest
 
@@ -168,6 +173,93 @@ class WorkflowControlsTests(unittest.TestCase):
         self.assertIn('[[ "${RELEASE_SHA}" == "${GITHUB_SHA}" ]]', deployment)
         self.assertIn("ref: ${{ github.sha }}", deployment)
         self.assertIn("run-id: ${{ github.run_id }}", deployment)
+
+    def test_deployment_uses_private_authenticated_artifact_handoff(self) -> None:
+        ci = read_repo_file(".github/workflows/ci.yml")
+        deployment = ci.split("\n  deploy_production:\n", maxsplit=1)[1]
+
+        self.assertNotIn("REMOTE_BUNDLE: /tmp/spyboxd-release-", deployment)
+        self.assertNotIn("spyboxd-production:/tmp/", deployment)
+        self.assertIn(
+            'mktemp -d "/tmp/spyboxd-release-${release_sha}.XXXXXXXXXXXX"',
+            deployment,
+        )
+        self.assertIn(
+            '[ "${transfer_metadata}" = "$(id -u):700:directory" ]',
+            deployment,
+        )
+        self.assertIn(
+            "EXPECTED_BUNDLE_SHA256: ${{ steps.provenance.outputs.bundle_sha256 }}",
+            deployment,
+        )
+        self.assertIn(
+            'bundle_digest="$(sha256sum --binary "${bundle_path}")"',
+            deployment,
+        )
+        self.assertLess(
+            deployment.index('gh attestation verify "${bundle_path}"'),
+            deployment.index("printf 'bundle_sha256=%s\\n'"),
+        )
+        self.assertIn('nofollow = getattr(os, "O_NOFOLLOW", None)', deployment)
+        self.assertIn("directory_stat.st_uid != effective_uid", deployment)
+        self.assertIn("file_stat.st_nlink != 1", deployment)
+        self.assertIn("not stat.S_ISREG(file_stat.st_mode)", deployment)
+        self.assertIn("checksum_digest != expected_digest", deployment)
+        self.assertIn("digest.hexdigest() != expected_digest", deployment)
+        self.assertIn(
+            '"${release_runner}" "${RELEASE_SHA}" "${REMOTE_BUNDLE}"',
+            deployment,
+        )
+
+    def test_private_transfer_scripts_parse_with_literal_heredocs(self) -> None:
+        ci = read_repo_file(".github/workflows/ci.yml")
+        for marker in ("id: remote_staging", "id: activate", "name: Clean private remote artifact directory"):
+            with self.subTest(step=marker):
+                step = ci.split(f"{marker}\n", 1)[1]
+                run = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+                self.assertIn("<<'REMOTE'", run)
+                self.assertEqual(run.splitlines().count("REMOTE"), 1)
+                remote = run.split("<<'REMOTE'", 1)[1].split("\n", 1)[1].split("\nREMOTE", 1)[0]
+                for shell, source in (("bash", run), ("sh", remote)):
+                    parsed = subprocess.run(
+                        [shell, "-n"], input=source, capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))
+
+    def test_activation_checks_local_fixture_against_independent_digest(self) -> None:
+        ci = read_repo_file(".github/workflows/ci.yml")
+        step = ci.split("\n        id: activate\n", 1)[1].split("\n      - name:", 1)[0]
+        verifier = textwrap.dedent(step.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0])
+        compile(verifier, "release-verifier", "exec")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            root.chmod(0o700)
+            bundle = root / "fixture.tar.gz"
+            checksum = root / "fixture.tar.gz.sha256"
+            bundle.write_bytes(b"fixture")
+            digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+            checksum.write_text(f"{digest}  {bundle.name}\n", encoding="ascii")
+            for path in (bundle, checksum):
+                path.chmod(0o600)
+
+            def verify() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [sys.executable, "-I", "-S", "-c", verifier, temp, bundle.name, checksum.name, digest],
+                    cwd=temp, capture_output=True, text=True, timeout=5,
+                )
+
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            bundle.chmod(0o660)
+            self.assertIn("file is unsafe", verify().stderr)
+            bundle.chmod(0o600)
+            bundle.write_bytes(b"changed")
+            self.assertIn("does not match", verify().stderr)
+            changed = hashlib.sha256(bundle.read_bytes()).hexdigest()
+            checksum.write_text(f"{changed}  {bundle.name}\n", encoding="ascii")
+            self.assertIn("does not identify", verify().stderr)
+            root.chmod(0o755)
+            self.assertIn("ownership or mode", verify().stderr)
 
     def test_authenticated_canary_separates_session_handoff_from_private_access(self) -> None:
         workflow = read_repo_file(".github/workflows/production-canary.yml")

@@ -587,8 +587,6 @@ jobs:
     env:
       RELEASE_SHA: ${{ github.sha }}
       CI_RUN_ID: ${{ github.run_id }}
-      REMOTE_BUNDLE: /tmp/spyboxd-release-${{ github.sha }}.tar.gz
-      REMOTE_CHECKSUM: /tmp/spyboxd-release-${{ github.sha }}.tar.gz.sha256
       REPOSITORY_URL: https://github.com/${{ github.repository }}.git
       CLERK_BRIDGE_EDGE: ${{ vars.PRODUCTION_CLERK_BRIDGE_EDGE }}
 
@@ -667,6 +665,7 @@ jobs:
           )
 
       - name: Verify GitHub artifact provenance
+        id: provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -679,6 +678,11 @@ jobs:
             --source-digest "${RELEASE_SHA}" \
             --deny-self-hosted-runners
 
+          bundle_digest="$(sha256sum --binary "${bundle_path}")"
+          bundle_digest="${bundle_digest%% *}"
+          [[ "${bundle_digest}" =~ ^[0-9a-f]{64}$ ]]
+          printf 'bundle_sha256=%s\n' "${bundle_digest}" >>"${GITHUB_OUTPUT}"
+
       - name: Establish one pinned IPv4 production SSH connection
         id: production_ssh
         env:
@@ -687,30 +691,56 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: deploy/production-ssh.sh open
 
-      - name: Clear exact remote artifact paths
+      - name: Create private remote artifact directory
+        id: remote_staging
         run: |
-          deploy/production-ssh.sh run sh -s -- \
-            "${RELEASE_SHA}" "${REMOTE_BUNDLE}" "${REMOTE_CHECKSUM}" <<'REMOTE'
-          set -eu
-          release_sha="$1"
-          remote_bundle="$2"
-          remote_checksum="$3"
+          set -Eeuo pipefail
+          remote_transfer_dir="$(
+            deploy/production-ssh.sh run sh -s -- "${RELEASE_SHA}" <<'REMOTE'
+            set -eu
+            release_sha="$1"
+            transfer_dir=""
 
-          case "${release_sha}" in
-            *[!0-9a-f]*|'') exit 64 ;;
-          esac
-          [ "${#release_sha}" -eq 40 ] || exit 64
-          [ "${remote_bundle}" = "/tmp/spyboxd-release-${release_sha}.tar.gz" ] || exit 64
-          [ "${remote_checksum}" = "${remote_bundle}.sha256" ] || exit 64
-          rm -f -- "${remote_bundle}" "${remote_checksum}"
+            cleanup_staging() {
+              exit_status=$?
+              trap - EXIT
+              if [ "${exit_status}" -ne 0 ] && [ -n "${transfer_dir}" ]; then
+                rmdir -- "${transfer_dir}" 2>/dev/null || true
+              fi
+              exit "${exit_status}"
+            }
+            trap cleanup_staging EXIT
+
+            case "${release_sha}" in
+              *[!0-9a-f]*|'') exit 64 ;;
+            esac
+            [ "${#release_sha}" -eq 40 ] || exit 64
+
+            umask 077
+            transfer_dir="$(mktemp -d "/tmp/spyboxd-release-${release_sha}.XXXXXXXXXXXX")"
+            chmod 0700 -- "${transfer_dir}"
+            transfer_metadata="$(LC_ALL=C stat -c '%u:%a:%F' -- "${transfer_dir}")"
+            [ "${transfer_metadata}" = "$(id -u):700:directory" ] || exit 1
+
+            trap - EXIT
+            printf '%s\n' "${transfer_dir}"
           REMOTE
+          )"
+          transfer_prefix="/tmp/spyboxd-release-${RELEASE_SHA}."
+          [[ "${remote_transfer_dir}" == "${transfer_prefix}"* ]]
+          transfer_token="${remote_transfer_dir#${transfer_prefix}}"
+          [[ "${transfer_token}" =~ ^[A-Za-z0-9]{12}$ ]]
+          printf 'directory=%s\n' "${remote_transfer_dir}" >>"${GITHUB_OUTPUT}"
 
       - name: Copy both exact release files over the pinned connection
+        env:
+          REMOTE_TRANSFER_DIR: ${{ steps.remote_staging.outputs.directory }}
         run: |
+          set -Eeuo pipefail
           deploy/production-ssh.sh copy \
             "${RUNNER_TEMP}/spyboxd-transfer/spyboxd-release-${RELEASE_SHA}.tar.gz" \
             "${RUNNER_TEMP}/spyboxd-transfer/spyboxd-release-${RELEASE_SHA}.tar.gz.sha256" \
-            spyboxd-production:/tmp/
+            "spyboxd-production:${REMOTE_TRANSFER_DIR}/"
 
       - name: Snapshot the exact pre-activation target
         id: pre_activation
@@ -769,16 +799,19 @@ jobs:
 
       - name: Release validated commit to Hetzner
         id: activate
+        env:
+          EXPECTED_BUNDLE_SHA256: ${{ steps.provenance.outputs.bundle_sha256 }}
+          REMOTE_TRANSFER_DIR: ${{ steps.remote_staging.outputs.directory }}
         run: |
           activation_status=0
           timeout --signal=TERM --kill-after=2m 30m \
             deploy/production-ssh.sh run sh -s -- \
-              "${RELEASE_SHA}" "${REMOTE_BUNDLE}" "${REMOTE_CHECKSUM}" \
+              "${RELEASE_SHA}" "${REMOTE_TRANSFER_DIR}" "${EXPECTED_BUNDLE_SHA256}" \
               "${REPOSITORY_URL}" "${CLERK_BRIDGE_EDGE}" <<'REMOTE' || activation_status=$?
             set -eu
             RELEASE_SHA="$1"
-            REMOTE_BUNDLE="$2"
-            REMOTE_CHECKSUM="$3"
+            REMOTE_TRANSFER_DIR="$2"
+            EXPECTED_BUNDLE_SHA256="$3"
             REPOSITORY_URL="$4"
             CLERK_BRIDGE_EDGE="${5:-}"
 
@@ -792,11 +825,34 @@ jobs:
               echo "Release SHA must contain exactly 40 hexadecimal characters" >&2
               exit 64
             fi
-            if [ "${REMOTE_BUNDLE}" != "/tmp/spyboxd-release-${RELEASE_SHA}.tar.gz" ] \
-                || [ "${REMOTE_CHECKSUM}" != "${REMOTE_BUNDLE}.sha256" ]; then
-              echo "Remote artifact paths do not match the validated release SHA" >&2
+            transfer_prefix="/tmp/spyboxd-release-${RELEASE_SHA}."
+            case "${REMOTE_TRANSFER_DIR}" in
+              "${transfer_prefix}"*) ;;
+              *) echo "Remote artifact directory does not match the validated release SHA" >&2; exit 64 ;;
+            esac
+            transfer_token="${REMOTE_TRANSFER_DIR#${transfer_prefix}}"
+            case "${transfer_token}" in
+              *[!A-Za-z0-9]*|'')
+                echo "Remote artifact directory has an invalid random suffix" >&2
+                exit 64
+                ;;
+            esac
+            if [ "${#transfer_token}" -ne 12 ]; then
+              echo "Remote artifact directory has an invalid random suffix" >&2
               exit 64
             fi
+            case "${EXPECTED_BUNDLE_SHA256}" in
+              *[!0-9a-f]*|'')
+                echo "Expected release bundle digest is invalid" >&2
+                exit 64
+                ;;
+            esac
+            if [ "${#EXPECTED_BUNDLE_SHA256}" -ne 64 ]; then
+              echo "Expected release bundle digest is invalid" >&2
+              exit 64
+            fi
+            REMOTE_BUNDLE="${REMOTE_TRANSFER_DIR}/spyboxd-release-${RELEASE_SHA}.tar.gz"
+            REMOTE_CHECKSUM="${REMOTE_BUNDLE}.sha256"
             case "${REPOSITORY_URL}" in
               https://github.com/*/*.git) ;;
               *) echo "Invalid canonical repository URL" >&2; exit 64 ;;
@@ -804,38 +860,92 @@ jobs:
 
             release_runner=""
             cleanup_activation() {
+              exit_status=$?
+              trap - EXIT
               if [ -n "${release_runner}" ]; then
                 rm -f -- "${release_runner}"
               fi
               rm -f -- "${REMOTE_BUNDLE}" "${REMOTE_CHECKSUM}"
+              rmdir -- "${REMOTE_TRANSFER_DIR}" 2>/dev/null || true
+              exit "${exit_status}"
             }
+            python3 - \
+              "${REMOTE_TRANSFER_DIR}" \
+              "$(basename "${REMOTE_BUNDLE}")" \
+              "$(basename "${REMOTE_CHECKSUM}")" \
+              "${EXPECTED_BUNDLE_SHA256}" <<'PY'
+          import hashlib
+          import os
+          import stat
+          import sys
+
+          directory, bundle_name, checksum_name, expected_digest = sys.argv[1:]
+          effective_uid = os.geteuid()
+
+          def reject(message: str) -> None:
+              raise SystemExit(message)
+
+          nofollow = getattr(os, "O_NOFOLLOW", None)
+          if nofollow is None:
+              reject("production Python does not support no-follow file opens")
+
+          directory_fd = os.open(
+              directory,
+              os.O_RDONLY | os.O_DIRECTORY | nofollow | getattr(os, "O_CLOEXEC", 0),
+          )
+          try:
+              directory_stat = os.fstat(directory_fd)
+              if (
+                  not stat.S_ISDIR(directory_stat.st_mode)
+                  or directory_stat.st_uid != effective_uid
+                  or stat.S_IMODE(directory_stat.st_mode) != 0o700
+              ):
+                  reject("remote artifact directory ownership or mode is unsafe")
+              if sorted(os.listdir(directory_fd)) != sorted((bundle_name, checksum_name)):
+                  reject("remote artifact directory contains unexpected entries")
+
+              def open_regular(name: str) -> int:
+                  descriptor = os.open(
+                      name,
+                      os.O_RDONLY | os.O_NONBLOCK | nofollow | getattr(os, "O_CLOEXEC", 0),
+                      dir_fd=directory_fd,
+                  )
+                  file_stat = os.fstat(descriptor)
+                  if (
+                      not stat.S_ISREG(file_stat.st_mode)
+                      or file_stat.st_uid != effective_uid
+                      or file_stat.st_nlink != 1
+                      or stat.S_IMODE(file_stat.st_mode) & 0o022
+                  ):
+                      os.close(descriptor)
+                      reject(f"remote artifact file is unsafe: {name}")
+                  return descriptor
+
+              with os.fdopen(open_regular(checksum_name), "r", encoding="ascii") as checksum_file:
+                  checksum_text = checksum_file.read(257)
+              checksum_lines = checksum_text.splitlines()
+              if len(checksum_lines) != 1 or len(checksum_text.encode("ascii")) > 256:
+                  reject("remote checksum must contain exactly one bounded line")
+              checksum_fields = checksum_lines[0].split()
+              if len(checksum_fields) != 2:
+                  reject("remote checksum has invalid fields")
+              checksum_digest, checked_name = checksum_fields
+              if checksum_digest != expected_digest or checked_name != bundle_name:
+                  reject("remote checksum does not identify the attested release bundle")
+
+              digest = hashlib.sha256()
+              with os.fdopen(open_regular(bundle_name), "rb") as bundle_file:
+                  for chunk in iter(lambda: bundle_file.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              if digest.hexdigest() != expected_digest:
+                  reject("remote release bundle does not match the attested runner digest")
+          finally:
+              os.close(directory_fd)
+          PY
+
+            # Only clean up by path after the private directory is verified.
+            # Earlier failures use the separate guarded cleanup step.
             trap cleanup_activation EXIT
-
-            if [ ! -f "${REMOTE_BUNDLE}" ] || [ -L "${REMOTE_BUNDLE}" ] \
-                || [ ! -f "${REMOTE_CHECKSUM}" ] || [ -L "${REMOTE_CHECKSUM}" ]; then
-              echo "Transferred release artifact is incomplete or unsafe" >&2
-              exit 1
-            fi
-
-            checksum_hash="$(awk 'NR == 1 { print $1 }' "${REMOTE_CHECKSUM}")"
-            checksum_name="$(awk 'NR == 1 { print $2 }' "${REMOTE_CHECKSUM}")"
-            checksum_lines="$(awk 'END { print NR }' "${REMOTE_CHECKSUM}")"
-            case "${checksum_hash}" in
-              *[!0-9a-f]*|'')
-                echo "Remote checksum is invalid" >&2
-                exit 1
-                ;;
-            esac
-            if [ "${#checksum_hash}" -ne 64 ] \
-                || [ "${checksum_name}" != "$(basename "${REMOTE_BUNDLE}")" ] \
-                || [ "${checksum_lines}" -ne 1 ]; then
-              echo "Remote checksum does not identify the exact release bundle" >&2
-              exit 1
-            fi
-            (
-              cd /tmp
-              sha256sum --check --strict "$(basename "${REMOTE_CHECKSUM}")"
-            )
 
             if git --git-dir=/opt/spyboxd/repository rev-parse --is-bare-repository >/dev/null 2>&1; then
               repository_git() {
@@ -1698,23 +1808,45 @@ jobs:
               "${rollback_runner}" previous
           REMOTE
 
-      - name: Clean exact remote artifact paths
+      - name: Clean private remote artifact directory
         if: always() && steps.production_ssh.outcome == 'success'
+        env:
+          REMOTE_TRANSFER_DIR: ${{ steps.remote_staging.outputs.directory }}
         run: |
+          if [[ -z "${REMOTE_TRANSFER_DIR}" ]]; then
+            exit 0
+          fi
           deploy/production-ssh.sh run sh -s -- \
-            "${RELEASE_SHA}" "${REMOTE_BUNDLE}" "${REMOTE_CHECKSUM}" <<'REMOTE'
+            "${RELEASE_SHA}" "${REMOTE_TRANSFER_DIR}" <<'REMOTE'
           set -eu
           release_sha="$1"
-          remote_bundle="$2"
-          remote_checksum="$3"
+          remote_transfer_dir="$2"
 
           case "${release_sha}" in
             *[!0-9a-f]*|'') exit 64 ;;
           esac
           [ "${#release_sha}" -eq 40 ] || exit 64
-          [ "${remote_bundle}" = "/tmp/spyboxd-release-${release_sha}.tar.gz" ] || exit 64
-          [ "${remote_checksum}" = "${remote_bundle}.sha256" ] || exit 64
+          transfer_prefix="/tmp/spyboxd-release-${release_sha}."
+          case "${remote_transfer_dir}" in
+            "${transfer_prefix}"*) ;;
+            *) exit 64 ;;
+          esac
+          transfer_token="${remote_transfer_dir#${transfer_prefix}}"
+          case "${transfer_token}" in
+            *[!A-Za-z0-9]*|'') exit 64 ;;
+          esac
+          [ "${#transfer_token}" -eq 12 ] || exit 64
+
+          if [ ! -e "${remote_transfer_dir}" ] && [ ! -L "${remote_transfer_dir}" ]; then
+            exit 0
+          fi
+          [ -d "${remote_transfer_dir}" ] && [ ! -L "${remote_transfer_dir}" ] || exit 1
+          transfer_metadata="$(LC_ALL=C stat -c '%u:%a:%F' -- "${remote_transfer_dir}")"
+          [ "${transfer_metadata}" = "$(id -u):700:directory" ] || exit 1
+          remote_bundle="${remote_transfer_dir}/spyboxd-release-${release_sha}.tar.gz"
+          remote_checksum="${remote_bundle}.sha256"
           rm -f -- "${remote_bundle}" "${remote_checksum}"
+          rmdir -- "${remote_transfer_dir}"
           REMOTE
 
       - name: Close production SSH and securely remove local key material
