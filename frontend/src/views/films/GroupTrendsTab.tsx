@@ -79,12 +79,12 @@ export default function GroupTrendsTab({ profiles }: { profiles: string[] }) {
       blurb="Explore genres, plot themes, microgenres, directors, languages, countries and decades across the selected library. This all-history view is independent of the year selector above."
       caveat={`Up to ${TRAIT_LIMIT} traits per dimension, ordered by ${sort === 'watched' ? 'most watched profile-film pairs' : 'taste alignment, not viewing volume'}. Sample counts profile-film pairs, not unique films. Rated is the sample behind the average; prolific raters have more weight in that average. A film can have several traits, so rows overlap. ${[...(taste.data?.coverage.blockers ?? []), ...(taste.data?.coverage.warnings ?? [])].join(' ')}`}>
       <div className="flex flex-wrap gap-3 px-[var(--panel-inset)] py-3 font-term-sans text-sm text-term-ink3">
-        <label className="flex flex-wrap items-center gap-2">Taste dimension
+        <label className="flex min-w-0 flex-wrap items-center gap-2">Taste dimension
           <select aria-label="Taste dimension" value={dimension} onChange={(event) => update('trait', event.target.value)} className="min-h-11 rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink">
             {DIMENSIONS.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
           </select>
         </label>
-        <label className="flex flex-wrap items-center gap-2">Order traits
+        <label className="flex min-w-0 flex-wrap items-center gap-2">Order traits
           <select aria-label="Order traits" value={sort} onChange={(event) => update('trait_order', event.target.value)} className="min-h-11 rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink">
             <option value="watched">Most watched</option>
             <option value="alignment">Taste alignment</option>

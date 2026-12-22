@@ -84,6 +84,16 @@ test('trend panels share the row on a wide screen and keep wide evidence inside 
   await table.press('ArrowRight');
   await expect.poll(() => table.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.scrollX)).toBe(0);
+  const largeType = await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  const order = traits.getByRole('combobox', { name: 'Order traits' });
+  await order.selectOption('alignment');
+  await expect(page).toHaveURL(/trait_order=alignment/);
+  expect(await order.evaluate(el => {
+    const panel = el.closest('section')!.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return box.left >= panel.left && box.right <= panel.right;
+  })).toBe(true);
+  await largeType.evaluate(node => node.parentNode?.removeChild(node));
   await page.setViewportSize(desktop);
   await expect(table).toHaveCount(0);
   await expect(traits.getByText('WHO WATCHED', { exact: true })).toBeVisible();

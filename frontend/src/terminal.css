@@ -107,7 +107,8 @@ html[data-theme='light'] {
 }
 
 @media (max-width: 359px) {
-  .terminal-root { --page-inset: var(--space-3); }
+  /* At large text sizes, reserve narrow-screen space for the text. */
+  .terminal-root { --page-inset: min(var(--space-3), 12px); }
 }
 @media (min-width: 720px) {
   .terminal-root {
@@ -525,7 +526,7 @@ a.spy-choice:hover { text-decoration: underline; text-underline-offset: .25em; }
   .spy-panels:not(:has([data-placement=profiles])):not(:has([data-placement=marathons])) [data-placement=explore] { grid-column: 1 / -1; }
 }
 @container (max-width: 565px) {
-  .spy-panel > * { --panel-inset: var(--space-3); }
+  .spy-panel > * { --panel-inset: min(var(--space-3), 12px); }
   .spy-panel-header {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-2);
     padding-block: var(--space-2);
