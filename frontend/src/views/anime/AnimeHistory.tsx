@@ -35,6 +35,16 @@ export default function AnimeHistory({ data, pending, ownerId }: { data?: AnimeD
   const [page, setPage] = useState(0);
   const [exported, setExported] = useState('');
   const changes = query.data;
+  // Saved links can outlive the 20-row menu. Only the owner-scoped response
+  // can confirm older snapshots; never manufacture options from URL values.
+  const linked = changes && !query.isError && changes.before.id === before && changes.after.id === after
+    ? [changes.after, changes.before].filter(saved => !history.some(row => row.id === saved.id))
+    : [];
+  const options = [...history, ...linked].sort((a, b) => b.id - a.id);
+  const snapshotOptions = options.map(row => (
+    <option key={row.id} value={row.id}>#{row.id} · {new Date(row.imported_at).toLocaleString()} · {row.titles} titles</option>
+  ));
+  const selected = (id: number) => options.some(row => row.id === id) ? String(id) : '';
   const rows = useMemo(() => (changes?.changes ?? []).filter(row => (!kind || row.kind === kind) && (!search || row.title.toLocaleLowerCase().includes(search.toLocaleLowerCase()) || String(row.mal_id) === search)), [changes, kind, search]);
   const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / 25) - 1));
   const error = pending ?? (!eligible ? <PanelEmpty title={history.length < 2 ? 'One more snapshot unlocks comparisons' : 'Choose an earlier and a later snapshot'} body="Import another MAL export or sync your public list. Existing snapshots are kept; the app will show additions, removals and recorded changes without inventing watch dates." /> : panelState({ isLoading: query.isLoading, error: query.error, isEmpty: false, onRetry: () => query.refetch(), errorBody: 'The comparison could not be loaded. Your snapshots are unchanged.' }));
@@ -50,10 +60,18 @@ export default function AnimeHistory({ data, pending, ownerId }: { data?: AnimeD
     setTimeout(() => URL.revokeObjectURL(url), 1000); setExported(`Exported all ${rows.length} matching title changes.`);
   }
   return <PanelCollection ready={Boolean(data)}>
-    <Panel title="YOUR LIST, BETWEEN SNAPSHOTS" wide src="Private saved snapshots · exact MAL IDs" blurb="See what changed in your list. Snapshots record states, not the dates or reasons behind each change." stats={changes && !error ? Object.entries(changes.counts).map(([unit, big]) => ({ big: String(big), unit })) : undefined} caveat="The latest 20 saved snapshots are listed. XML import time is not export time. Current catalogue enrichment is excluded.">
+    <Panel title="YOUR LIST, BETWEEN SNAPSHOTS" wide src="Private saved snapshots · exact MAL IDs" blurb="See what changed in your list. Snapshots record states, not the dates or reasons behind each change." stats={changes && !error ? Object.entries(changes.counts).map(([unit, big]) => ({ big: String(big), unit })) : undefined} caveat="Choose from the latest 20 snapshots and any older ones in this comparison. XML import time is not export time. Current catalogue enrichment is excluded.">
       <div className="flex flex-wrap items-end gap-3 p-3 font-term-sans">
-        <label className="flex min-w-0 max-w-full flex-col gap-1 text-t11">Earlier snapshot<select className={CONTROL} value={Number.isFinite(before) ? String(before) : ''} onChange={event => choose('anime_before', event.target.value)}><option value="">Choose earlier snapshot</option>{history.map(row => <option key={row.id} value={row.id}>#{row.id} · {new Date(row.imported_at).toLocaleString()} · {row.titles} titles</option>)}</select></label>
-        <label className="flex min-w-0 max-w-full flex-col gap-1 text-t11">Later snapshot<select className={CONTROL} value={Number.isFinite(after) ? String(after) : ''} onChange={event => choose('anime_after', event.target.value)}><option value="">Choose later snapshot</option>{history.map(row => <option key={row.id} value={row.id}>#{row.id} · {new Date(row.imported_at).toLocaleString()} · {row.titles} titles</option>)}</select></label>
+        <label className="flex min-w-0 max-w-full flex-col gap-1 text-t11">Earlier snapshot
+          <select className={CONTROL} value={selected(before)} onChange={event => choose('anime_before', event.target.value)}>
+            <option value="">Choose earlier snapshot</option>{snapshotOptions}
+          </select>
+        </label>
+        <label className="flex min-w-0 max-w-full flex-col gap-1 text-t11">Later snapshot
+          <select className={CONTROL} value={selected(after)} onChange={event => choose('anime_after', event.target.value)}>
+            <option value="">Choose later snapshot</option>{snapshotOptions}
+          </select>
+        </label>
       </div>
       {error ?? <div className="p-3 font-term-sans text-t115"><p>Recorded episode balance: {(changes?.episode_balance_delta ?? 0) > 0 ? '+' : ''}{changes?.episode_balance_delta}. Includes additions, removals and corrections—not episodes watched in this interval.</p><div className="flex flex-wrap gap-4 text-term-accent"><a href={animeHref({ tab: 'library' }, String(before))}>Open earlier list →</a><a href={animeHref({ tab: 'library' }, String(after))}>Open later list →</a></div></div>}
     </Panel>
