@@ -22,165 +22,121 @@ def _stub_jwks(monkeypatch) -> None:
     monkeypatch.setattr(auth, "_get_jwks_client", lambda _url: client)
 
 
-def _signing_key(kid: str) -> SimpleNamespace:
-    return SimpleNamespace(key_id=kid, key=f"public-key-{kid}")
+@pytest.fixture
+def jwks(monkeypatch):
+    """Use the installed PyJWT client and its real cache. Stub only provider I/O and clocks."""
+    from io import BytesIO
+    import json
+    from unittest.mock import Mock
+    from jwt import api_jwk, jwk_set_cache, jwks_client
+
+    state = SimpleNamespace(now=1.0, keys=["current"], error=None, pending=None)
+    clock = SimpleNamespace(monotonic=lambda: state.now)
+    monkeypatch.setattr(auth, "monotonic", clock.monotonic)
+    for module in (api_jwk, jwk_set_cache, jwks_client):
+        monkeypatch.setattr(module, "time", clock)
+
+    def respond(_request, *, timeout):
+        assert timeout == 5
+        if state.pending:
+            state.pending()
+        if state.error:
+            raise state.error
+        # Public synthetic fixture for key selection only; no tokens signed.
+        keys = [{"kid": kid, "kty": "oct", "k": "Zml4dHVyZQ", "use": "sig"} for kid in state.keys]
+        return BytesIO(json.dumps({"keys": keys}).encode())
+
+    state.open = Mock(side_effect=respond)
+    monkeypatch.setattr(jwks_client.urllib.request, "build_opener", lambda *_: state)
+    state.lookup = auth._BoundedPyJWKClient("https://clerk.example/.well-known/jwks.json").get_signing_key
+    return state
 
 
-def _bounded_client(monkeypatch, get_signing_keys):
-    monkeypatch.setattr(auth.PyJWKClient, "get_signing_keys", get_signing_keys)
-    return auth._BoundedPyJWKClient(
-        "https://clerk.example/.well-known/jwks.json",
-        refresh_interval_seconds=30,
-    )
-
-
-def test_unknown_kids_share_one_bounded_refresh_window(monkeypatch):
-    now = [0.0]
-    calls = []
-    current_keys = [_signing_key("current")]
-
-    monkeypatch.setattr(auth, "monotonic", lambda: now[0])
-
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        return current_keys
-
-    client = _bounded_client(monkeypatch, get_signing_keys)
-
-    assert client.get_signing_key("current").key_id == "current"
-    for kid in ("unknown-one", "unknown-two", "unknown-one"):
-        with pytest.raises(auth.PyJWKClientError):
-            client.get_signing_key(kid)
-    assert calls == [False]
-
-    now[0] = 31.0
-    for kid in ("unknown-one", "unknown-three", "unknown-one"):
-        with pytest.raises(auth.PyJWKClientError):
-            client.get_signing_key(kid)
-    assert calls == [False, True]
-
-
-@pytest.mark.parametrize("kid", [None, "", 42, {"nested": "value"}])
-def test_malformed_kids_are_rejected_without_a_jwks_fetch(monkeypatch, kid):
-    calls = []
-
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        return [_signing_key("current")]
-
-    client = _bounded_client(monkeypatch, get_signing_keys)
-
-    with pytest.raises(auth.PyJWKClientError, match="no valid kid"):
-        client.get_signing_key(kid)
-    assert calls == []
-
-
-def test_concurrent_unknown_kids_coalesce_to_one_refresh(monkeypatch):
-    now = [0.0]
-    calls = []
-    refresh_started = Event()
-    release_refresh = Event()
-    current_keys = [_signing_key("current")]
-
-    monkeypatch.setattr(auth, "monotonic", lambda: now[0])
-
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        if refresh:
-            refresh_started.set()
-            assert release_refresh.wait(timeout=1)
-        return current_keys
-
-    client = _bounded_client(monkeypatch, get_signing_keys)
-    assert client.get_signing_key("current").key_id == "current"
-    now[0] = 31.0
-
-    def lookup(kid):
-        try:
-            client.get_signing_key(kid)
-        except auth.PyJWKClientError:
-            return "rejected"
-        return "accepted"
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        lookups = [pool.submit(lookup, f"unknown-{index}") for index in range(8)]
-        assert refresh_started.wait(timeout=1)
-        assert client.get_signing_key("current").key_id == "current"
-        release_refresh.set()
-        assert [lookup.result() for lookup in lookups] == ["rejected"] * 8
-
-    assert calls.count(True) == 1
-
-
-def test_rotated_key_is_accepted_after_refresh_interval(monkeypatch):
-    now = [0.0]
-    calls = []
-    current_key = _signing_key("current")
-    rotated_key = _signing_key("rotated")
-
-    monkeypatch.setattr(auth, "monotonic", lambda: now[0])
-
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        return [current_key, rotated_key] if refresh else [current_key]
-
-    client = _bounded_client(monkeypatch, get_signing_keys)
-    assert client.get_signing_key("current") is current_key
+@pytest.mark.parametrize("kid", [None, "", " ", 42, {"nested": "value"}, "x" * 257])
+def test_malformed_kids_are_rejected_without_fetch(jwks, kid):
     with pytest.raises(auth.PyJWKClientError):
-        client.get_signing_key("rotated")
-
-    now[0] = 31.0
-    assert client.get_signing_key("rotated") is rotated_key
-    assert calls == [False, True]
+        jwks.lookup(kid)
+    jwks.open.assert_not_called()
 
 
-def test_failed_refresh_preserves_current_keys_and_cooldown(monkeypatch):
-    now = [0.0]
-    calls = []
-    current_key = _signing_key("current")
+def test_cold_concurrent_valid_requests_share_one_fetch(jwks):
+    started, release = Event(), Event()
 
-    monkeypatch.setattr(auth, "monotonic", lambda: now[0])
+    def hold():
+        started.set()
+        assert release.wait(timeout=3)
 
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        if refresh:
-            raise auth.PyJWKClientError("provider unavailable")
-        return [current_key]
+    jwks.pending = hold
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(jwks.lookup, "current")
+        assert started.wait(timeout=3)
+        second = pool.submit(jwks.lookup, "current")
+        release.set()
+        assert first.result().key_id == second.result().key_id == "current"
+    assert jwks.open.call_count == 1
 
-    client = _bounded_client(monkeypatch, get_signing_keys)
-    assert client.get_signing_key("current") is current_key
-    now[0] = 31.0
 
-    with pytest.raises(auth.PyJWKClientError, match="provider unavailable"):
-        client.get_signing_key("unknown-one")
-    assert client.get_signing_key("current") is current_key
+def test_unknown_kids_share_cooldown_and_known_keys_survive_an_inflight_refresh(jwks):
+    current = jwks.lookup("current")
+    for kid in ("bad-one", "bad-two", "bad-one"):
+        with pytest.raises(auth.PyJWKClientError):
+            jwks.lookup(kid)
+    assert jwks.open.call_count == 1
+    jwks.now += 31
+    started, release = Event(), Event()
+
+    def hold():
+        started.set()
+        assert release.wait(timeout=3)
+
+    jwks.pending = hold
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(jwks.lookup, "unknown")
+        assert started.wait(timeout=3)
+        assert jwks.lookup("current") is current
+        with pytest.raises(auth.PyJWKClientError):
+            jwks.lookup("unknown-two")
+        release.set()
+        with pytest.raises(auth.PyJWKClientError):
+            future.result()
+    assert jwks.open.call_count == 2
+
+
+def test_rotation_refreshes_after_cooldown_and_expired_keys_are_not_reused(jwks):
+    assert jwks.lookup("current").key_id == "current"
+    jwks.keys.append("new")
     with pytest.raises(auth.PyJWKClientError):
-        client.get_signing_key("unknown-two")
-    assert calls == [False, True]
+        jwks.lookup("new")
+    jwks.now += 31
+    assert jwks.lookup("new").key_id == "new"
+    jwks.keys = ["new"]
+    jwks.now += 301
+    with pytest.raises(auth.PyJWKClientError):
+        jwks.lookup("current")
+    assert jwks.open.call_count == 3
 
 
-def test_failed_initial_load_is_retried_only_after_cooldown(monkeypatch):
-    now = [0.0]
-    calls = []
-
-    monkeypatch.setattr(auth, "monotonic", lambda: now[0])
-
-    def get_signing_keys(_client, *, refresh=False):
-        calls.append(refresh)
-        raise auth.PyJWKClientError("provider unavailable")
-
-    client = _bounded_client(monkeypatch, get_signing_keys)
-
-    with pytest.raises(auth.PyJWKClientError, match="provider unavailable"):
-        client.get_signing_key("unknown-one")
-    with pytest.raises(auth.PyJWKClientError, match="signing key"):
-        client.get_signing_key("unknown-two")
-    assert calls == [False]
-
-    now[0] = 31.0
-    with pytest.raises(auth.PyJWKClientError, match="provider unavailable"):
-        client.get_signing_key("unknown-three")
-    assert calls == [False, False]
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_failed_fetch_backs_off_until_provider_recovers(jwks, warm, malformed):
+    if warm:
+        current = jwks.lookup("current")
+        jwks.now += 31
+    if malformed:
+        jwks.keys = []
+    else:
+        jwks.error = TimeoutError()
+    for kid in ("unknown", "another"):
+        with pytest.raises(auth.PyJWKClientError):
+            jwks.lookup(kid)
+    assert jwks.open.call_count == 1 + int(warm)
+    if warm:
+        assert jwks.lookup("current") is current
+    jwks.now += 31
+    jwks.error = None
+    jwks.keys = ["new"]
+    assert jwks.lookup("new").key_id == "new"
+    assert jwks.open.call_count == 2 + int(warm)
 
 
 def test_current_user_validates_exact_issuer_and_authorized_party(monkeypatch):
