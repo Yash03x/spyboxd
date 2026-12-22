@@ -445,7 +445,12 @@ def _bundle_person_id(analyzer_profile) -> Optional[int]:
     return value if value > 0 else None
 
 
-def _record_owner_export_publication_consent(analyzer_profile, publish_owner_data: bool) -> None:
+def _record_owner_export_publication_consent(
+    analyzer_profile,
+    *,
+    publish_owner_data: bool,
+    actor: ClerkUser,
+) -> None:
     """Require an explicit admin attestation before owner-export data becomes shared.
 
     Official exports can contain records that are not visible on a public
@@ -455,14 +460,28 @@ def _record_owner_export_publication_consent(analyzer_profile, publish_owner_dat
     """
     if getattr(analyzer_profile, "source_kind", None) != "letterboxd_export":
         return
-    if not publish_owner_data:
+    if (
+        not publish_owner_data
+        or actor.user_id == "ingestion-token"
+        or not actor.is_admin
+    ):
+        raise _OwnerExportPublicationConsentRequired(_OWNER_EXPORT_CONSENT_ERROR)
+
+    archive_digest = str(
+        getattr(analyzer_profile, "source_fingerprint", "") or ""
+    ).strip()
+    profile_username = str(getattr(analyzer_profile, "username", "") or "").strip()
+    if not archive_digest or not profile_username:
         raise _OwnerExportPublicationConsentRequired(_OWNER_EXPORT_CONSENT_ERROR)
 
     manifest = dict(getattr(analyzer_profile, "manifest", {}) or {})
     manifest["publication_consent"] = {
         "granted": True,
+        "grantor_id": actor.user_id,
+        "profile_username": profile_username,
+        "archive_digest": archive_digest,
         "scope": "public_spyboxd_instance",
-        "policy_version": 1,
+        "policy_version": 2,
         "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
     analyzer_profile.manifest = manifest
@@ -1398,10 +1417,6 @@ async def upload_files(
                 analyzer_profile = load_profile_data(profile_path, username)
                 if require_full_sync:
                     validate_import_bundle(analyzer_profile, require_full_manifest=True)
-                    if analyzer_profile.source_kind != "full_html_upload":
-                        raise ValueError(
-                            "Residential imports require a full_html_upload manifest"
-                        )
                 # Official Letterboxd exports carry the authoritative account
                 # username in profile.csv. Schema-v2 full-sync bundles retain
                 # their strict manifest identity inside load_profile_data.
@@ -1409,6 +1424,7 @@ async def upload_files(
                 _record_owner_export_publication_consent(
                     analyzer_profile,
                     publish_owner_data=publish_owner_data,
+                    actor=_user,
                 )
                 
                 # The unified loader owns snapshot metadata updates so an
