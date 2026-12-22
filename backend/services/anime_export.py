@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database.models import AppUser, PersonalAnimeImport
+from services.anime_metadata import prune_owner_metadata_publications
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_XML_BYTES = 12 * 1024 * 1024
@@ -198,6 +199,9 @@ def save_snapshot(db: Session, owner: AppUser, parsed: dict, filename: str, *, c
     )
     db.add(snapshot)
     try:
+        prune_owner_metadata_publications(
+            db, owner.id, (entry["mal_id"] for entry in parsed["entries"])
+        )
         db.commit() if commit else db.flush()
     except IntegrityError:
         db.rollback()
