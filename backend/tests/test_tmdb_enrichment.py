@@ -62,9 +62,10 @@ class FakeHTTPSession:
         self.responses = list(responses)
         self.calls = []
 
-    def get(self, url, *, params, timeout, stream):
+    def get(self, url, *, params, timeout, stream, allow_redirects, hooks):
         self.calls.append(
-            {"url": url, "params": dict(params), "timeout": timeout, "stream": stream}
+            {"url": url, "params": dict(params), "timeout": timeout, "stream": stream,
+             "allow_redirects": allow_redirects, "hooks": hooks}
         )
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
@@ -191,6 +192,15 @@ class TMDBClientTests(unittest.TestCase):
         self.assertNotIn("api_key", session.calls[0]["params"])
         self.assertTrue(session.calls[0]["stream"])
         self.assertTrue(response.closed)
+
+    def test_interrupted_stream_is_retried_and_closed(self):
+        interrupted = FakeResponse(200, {})
+        interrupted.iter_content = Mock(side_effect=requests.ConnectionError("interrupted"))
+        session = FakeHTTPSession([interrupted, FakeResponse(200, {"id": 11})])
+        client = TMDBClient(bearer_token="read-token", session=session, sleeper=Mock(), max_retries=1)
+        self.assertEqual(client.get_movie_details(11)["id"], 11)
+        self.assertTrue(interrupted.closed)
+        self.assertEqual(len(session.calls), 2)
 
     def test_oversized_response_is_rejected_before_json_parsing(self):
         response = FakeResponse(

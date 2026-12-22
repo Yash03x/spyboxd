@@ -16,6 +16,7 @@ import requests
 from services.provider_http import (
     ProviderResponseDeadlineExceeded,
     ProviderResponseTooLarge,
+    get_streamed,
     read_limited_body,
 )
 
@@ -44,6 +45,10 @@ class TMDBRequestError(TMDBError):
     def __init__(self, message: str, *, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+class TMDBResponseTooLarge(TMDBRequestError):
+    """A permanent limit for one resource, not a provider outage."""
 
 
 def _normalized_title(value: Any) -> str:
@@ -344,11 +349,10 @@ class TMDBClient:
                 self.sleeper(self.request_pause_seconds)
             deadline = time.monotonic() + self.timeout_seconds
             try:
-                response = self.session.get(
-                    url,
+                response = get_streamed(
+                    self.session, url,
                     params=request_params,
                     timeout=self.timeout_seconds,
-                    stream=True,
                 )
             except requests.RequestException:
                 if attempt < self.max_retries:
@@ -396,7 +400,7 @@ class TMDBClient:
                     )
                     payload = json.loads(body)
                 except ProviderResponseTooLarge:
-                    raise TMDBRequestError(
+                    raise TMDBResponseTooLarge(
                         f"TMDB response exceeded the size limit for {path}"
                     ) from None
                 except ProviderResponseDeadlineExceeded:
@@ -404,6 +408,9 @@ class TMDBClient:
                         f"TMDB response exceeded the transfer deadline for {path}"
                     ) from None
                 except requests.RequestException:
+                    if attempt < self.max_retries:
+                        self.sleeper(min(2**attempt, 8))
+                        continue
                     raise TMDBRequestError(
                         f"TMDB response was interrupted for {path}"
                     ) from None

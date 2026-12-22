@@ -12,6 +12,31 @@ import requests
 STREAM_CHUNK_BYTES = 64 * 1024
 
 
+class _Redirect(Exception):
+    """Return redirect headers before requests tries to prepare Response.next."""
+
+    def __init__(self, response: requests.Response):
+        self.response = response
+
+
+def _intercept_redirect(response: requests.Response, **_kwargs: Any) -> None:
+    # Even with allow_redirects=False, requests normally consumes the redirect
+    # body to prepare a possible next request. We only need the headers.
+    if response.is_redirect:
+        response.close()
+        raise _Redirect(response)
+
+
+def get_streamed(session: requests.Session, url: str, **kwargs: Any) -> requests.Response:
+    """Fetch one response without buffering or following any redirect."""
+    try:
+        return session.get(
+            url, allow_redirects=False, stream=True, hooks={"response": _intercept_redirect}, **kwargs
+        )
+    except _Redirect as redirect:
+        return redirect.response
+
+
 class ProviderResponseError(requests.RequestException):
     """A provider response could not be consumed within the safety limits."""
 
@@ -62,6 +87,14 @@ def read_limited_body(
 
     def abort_read() -> None:
         expired.set()
+        # A buffered read may hold the file lock that close() needs. Interrupt
+        # the pending socket read first, using urllib3's public response API.
+        shutdown = getattr(getattr(response, "raw", None), "shutdown", None)
+        if callable(shutdown):
+            try:
+                shutdown()
+            except (OSError, ValueError, RuntimeError):
+                pass  # No socket, or the connection has already been released.
         close = getattr(response, "close", None)
         if callable(close):
             close()

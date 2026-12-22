@@ -6,11 +6,10 @@ import re
 import time
 from dataclasses import dataclass
 
-import json
 import requests
 from bs4 import BeautifulSoup
 
-from services.provider_http import read_limited_body
+from services.provider_http import get_streamed, read_limited_body
 
 # Unreleased titles can use the numeric permalink even as their canonical URL.
 _SLUG = r"(?:[a-z0-9][a-z0-9-]{0,249}|film:[1-9][0-9]{0,16})"
@@ -113,11 +112,15 @@ def read_link(html: str) -> FilmLink:
 def fetch_link(http: requests.Session, slug: str) -> FilmLink:
     """Opt-in single lookup. Only allow canonical redirects within Letterboxd."""
     url = film_url(slug)
+    deadline = time.monotonic() + FILM_PAGE_DEADLINE_SECONDS
     for _ in range(4):
-        deadline = time.monotonic() + FILM_PAGE_DEADLINE_SECONDS
-        response = http.get(url, timeout=(5, 15), allow_redirects=False,
-                            headers={"User-Agent": "Spyboxd/1.0 (personal catalogue identity check)"},
-                            stream=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise requests.Timeout("Film page lookup exceeded the transfer deadline")
+        response = get_streamed(
+            http, url, timeout=(min(5, remaining), remaining),
+            headers={"User-Agent": "Spyboxd/1.0 (personal catalogue identity check)"},
+        )
         try:
             if response.is_redirect:
                 target = re.fullmatch(rf"(?:https://letterboxd\.com)?/film/({_SLUG})/", response.headers["Location"])

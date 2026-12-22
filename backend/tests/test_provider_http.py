@@ -1,12 +1,35 @@
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
+import requests
 
 from services.provider_http import (
     ProviderResponseDeadlineExceeded,
     ProviderResponseTooLarge,
+    get_streamed,
     read_limited_body,
 )
+
+
+def test_real_requests_session_does_not_buffer_redirect_body():
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "/film/new-title/"
+    response.raw = Mock()
+    response.raw.stream.side_effect = AssertionError("redirect body was read")
+    adapter = Mock(spec=requests.adapters.BaseAdapter)
+    adapter.send.return_value = response
+    with requests.Session() as session:
+        session.trust_env = False
+        session.mount("https://", adapter)
+        result = get_streamed(session, "https://provider.invalid/film/old-title/", timeout=1)
+    assert result is response
+    assert result.headers["Location"] == "/film/new-title/"
+    adapter.send.assert_called_once()
+    response.raw.stream.assert_not_called()
+    response.raw.close.assert_called_once()
 
 
 class FakeStreamResponse:
@@ -71,6 +94,7 @@ def test_decompressed_chunks_cannot_cross_byte_limit():
 
 def test_deadline_timer_closes_progressing_stream():
     response = FakeStreamResponse([b"still arriving"])
+    response.raw = Mock()
 
     with pytest.raises(ProviderResponseDeadlineExceeded):
         read_limited_body(
@@ -82,6 +106,7 @@ def test_deadline_timer_closes_progressing_stream():
         )
 
     assert response.closed
+    response.raw.shutdown.assert_called_once()
     assert response.yielded == 0
 
 
