@@ -424,19 +424,27 @@ test('Tonight keeps its selection in the viewport and never paints a broken post
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(viewport!.width + 1);
 
+  // The URL changes before the new shortlist arrives. An empty shelf during
+  // the change must not count as a successful fallback.
+  const updated = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/watch-together' && url.searchParams.getAll('profiles').includes('juliet');
+  });
   await juliet.click();
   await expect(page).toHaveURL(/profiles=juliet/);
-
-  // A poster URL that 404s falls back to the striped placeholder rather than
-  // painting a torn icon: a stale poster path is ours to absorb.
+  expect((await updated).ok()).toBe(true);
+  await expect(page.getByText('2 of 7 queued it', { exact: false })).toBeVisible();
+  const poster = page.getByRole('img', { name: 'Fallback Fixture (2024)' });
+  await expect(poster.getByText('Fallback Fixture')).toBeVisible();
   await expect(page.locator('img[src*="missing-poster"]')).toHaveCount(0);
-  const brokenImages = await page.locator('img').evaluateAll((images) =>
-    images.filter((image) => {
-      const element = image as HTMLImageElement;
-      return element.complete && element.naturalWidth === 0;
-    }).length,
-  );
-  expect(brokenImages).toBe(0);
+  const backdrop = page.locator('.cinema-backdrop img');
+  await expect(backdrop).toBeVisible();
+  await expect.poll(() => backdrop.evaluate(image => (
+    image instanceof HTMLImageElement && image.naturalWidth > 0 && new URL(image.src).pathname
+  ))).toBe('/marquee.webp');
+  await expect.poll(() => page.locator('img').evaluateAll(images =>
+    images.filter(image => image instanceof HTMLImageElement && image.complete && image.naturalWidth === 0).length,
+  )).toBe(0);
 });
 
 test('Tonight offers Worldwide and every supported availability country', async ({ page }) => {
