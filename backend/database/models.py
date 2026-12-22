@@ -1424,6 +1424,15 @@ class AnimeMetadataCache(Base):
     last_error = Column(String(255), nullable=True)
 
 
+class AnimeMetadataPublication(Base):
+    """Owner-scoped permission to expose one shared public metadata row."""
+
+    __tablename__ = "anime_metadata_publications"
+    user_id = Column(Integer, ForeignKey("app_users.id", ondelete="CASCADE"), primary_key=True)
+    mal_id = Column(Integer, ForeignKey("anime_metadata_cache.mal_id", ondelete="CASCADE"), primary_key=True)
+    published_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class Anime(Base):
     """The anime catalogue, keyed by MyAnimeList's own id.
 

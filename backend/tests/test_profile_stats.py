@@ -1154,14 +1154,15 @@ def test_the_route_serves_both_blocks_for_a_profile_with_neither(
     assert payload["reviews"]["longest"] is None
 
 
-def test_route_refuses_an_untracked_profile(database: Session, client) -> None:
+def test_route_hides_an_untracked_profile(database: Session, client) -> None:
     profile = _profile(database)
     user = _tracked_user(database, None)
     backend_main.app.dependency_overrides[backend_main.get_current_user] = lambda: user
 
     response = client(user).get(f"/api/profiles/{profile.username}/stats")
 
-    assert response.status_code == 403
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Profile not found"}
 
 
 def test_a_bucket_reports_the_denominator_its_average_was_built_from(database):
