@@ -41,6 +41,7 @@ class MovieResolver:
             movie = self._find_compatible_title_year(identity)
         if movie is None:
             movie = Movie(
+                intake_status="queued",
                 canonical_key=identity.canonical_key,
                 letterboxd_id=identity.letterboxd_id,
                 letterboxd_slug=identity.letterboxd_slug,
@@ -134,6 +135,7 @@ class MovieResolver:
         return candidate
 
     def _merge_metadata(self, movie: Movie, identity: MovieIdentity) -> None:
+        identifiers = (movie.letterboxd_id, movie.letterboxd_slug, movie.release_year)
         if identity.letterboxd_id and not movie.letterboxd_id:
             movie.letterboxd_id = identity.letterboxd_id
         elif (
@@ -168,6 +170,12 @@ class MovieResolver:
             movie.normalized_title = identity.normalized_title
         if movie.release_year is None and identity.release_year is not None:
             movie.release_year = identity.release_year
+
+        if (movie.intake_status == "review" and "source_missing" in (movie.intake_issues or [])
+                and identifiers != (movie.letterboxd_id, movie.letterboxd_slug, movie.release_year)):
+            # Full imports often supply a stable identifier after an RSS sighting.
+            movie.intake_status = "queued"
+            movie.intake_issues = []
 
         # Promote a title-only fallback key after a stable Letterboxd identifier arrives,
         # but only when the desired key is not already owned by another movie.

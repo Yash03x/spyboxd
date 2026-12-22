@@ -1685,6 +1685,8 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
             '1 queued films are carried by a subscription service in IN as of the last reading. There is no countdown here on purpose: the provider feed publishes what carries a film today and nothing about when that stops, so a "days left" figure would be invented rather than read.',
         });
 
+      case '/api/data-health/film-intake':
+        return json(route, { configuration: 'enabled', counts: { pending: 0, review: 0, verified: 0 }, films: [] });
       case '/api/data-health/ledger':
         return json(route, {
           surfaces: [

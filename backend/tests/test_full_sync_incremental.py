@@ -341,6 +341,8 @@ def test_second_full_import_updates_rating_rows_in_place(database, tmp_path):
     assert heat_rating.rating == 4.5
     assert database.query(Rating).filter_by(profile_id=profile.id, movie_id=alien_movie_id).one_or_none() is None
     assert arrival_rating.id != original_heat_rating_id
+    assert database.get(Movie, arrival_movie_id).intake_status == "queued"
+    assert database.query(Movie).filter_by(intake_status="queued").count() == 3
 
 
 def test_full_import_renames_retained_rating_after_removing_stale_title_collision(database, tmp_path):

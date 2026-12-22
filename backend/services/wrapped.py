@@ -55,7 +55,7 @@ def _films(db, ids):
     rows = (
         db.query(
             Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
-            Movie.imdb_id, meta.raw_payload["details"]["id"].as_string().label("details_id"),
+            Movie.intake_status, Movie.imdb_id, meta.raw_payload["details"]["id"].as_string().label("details_id"),
             meta.runtime_minutes, meta.genres,
             meta.raw_payload["_spyboxd"]["film_link"].label("film_link"),
             meta.raw_payload["_spyboxd"]["season_runtime"].label("season_runtime"),
@@ -81,6 +81,7 @@ def _films(db, ids):
         runtime_source, runtime_basis = _runtime_evidence(row, minutes, runtime_source)
         country_labels, codes = country_traits(origins, row.production_countries)
         films[row.id] = {
+            "_intake": row.intake_status,
             "_identity": [row.letterboxd_id, row.tmdb_id, row.tmdb_tv_id, row.tmdb_episode_id,
                           row.imdb_id, str(row.details_id) if row.details_id is not None else None],
             "title": row.title, "year": row.release_year, "minutes": minutes, "runtime_source": runtime_source,
@@ -358,7 +359,12 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     before = [r for r in selected if r.watched_date.year == year - 1]
     current, previous = summarize(end, now), summarize(previous_end, before)
     return {
-        "catalogue": {"rules": THEME_RULES, "reviews": REVIEW_STATUS, "checkpoint": scoped_checkpoint(year, films)},
+        "catalogue": {
+            "rules": THEME_RULES, "reviews": REVIEW_STATUS, "checkpoint": scoped_checkpoint(year, films),
+            # Only selected diary titles; no worker errors, timestamps, or peer-only IDs.
+            "intake": {str(i): ("review" if f["_intake"] == "review" else "pending")
+                       for i, f in films.items() if f["_intake"] not in (None, "verified")},
+        },
         "subject": name or "Group", "minimum_shared": MIN_SHARED,
         "unseen": unseen,
         "group": list(names.values()) if group else [],

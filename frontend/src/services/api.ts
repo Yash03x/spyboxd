@@ -2594,7 +2594,46 @@ export interface LostListFilmsResponse {
   caveat: string;
 }
 
+export type IntakeFilter = 'all' | 'pending' | 'review' | 'verified';
+export interface IntakeFilm {
+  id: number;
+  title: string;
+  year: number | null;
+  status: 'queued' | 'checking' | 'retry' | 'review' | 'verified';
+  issues: string[];
+  source: string | null;
+  checked_at: string | null;
+  retry_at: string | null;
+  can_retry: boolean;
+  metadata: null | {
+    tmdb_url: string | null;
+    runtime: number | null;
+    origins: string[];
+    coproductions: string[];
+    directors: string[];
+    languages: string[];
+    genres: string[];
+    themes: string[];
+    microgenres: string[];
+  };
+}
+export interface FilmIntake {
+  configuration: 'enabled' | 'disabled' | 'provider' | 'register' | 'checkpoint';
+  counts: Record<Exclude<IntakeFilter, 'all'>, number>;
+  films: IntakeFilm[];
+}
+
 export const dataHealthApi = {
+  getFilmIntake: async (profiles: string[], state: IntakeFilter, offset: number, limit: number): Promise<FilmIntake> => {
+    const params = selectedProfileParams(profiles);
+    params.set('state', state);
+    params.set('offset', String(offset));
+    params.set('limit', String(limit));
+    return (await api.get('/api/data-health/film-intake', { params })).data;
+  },
+  retryFilmIntake: async (profiles: string[], id: number): Promise<void> => {
+    await api.post(`/api/data-health/film-intake/${id}/retry`, null, { params: selectedProfileParams(profiles) });
+  },
   getLedger: async (profiles: string[]): Promise<LedgerResponse> =>
     (await api.get('/api/data-health/ledger', { params: selectedProfileParams(profiles) })).data,
   getFeeds: async (profiles: string[]): Promise<FeedsResponse> =>

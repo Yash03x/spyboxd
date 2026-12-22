@@ -20,3 +20,23 @@ def test_rss_reconnects_once_without_retrying_http_blocks_or_writes():
         with pytest.raises(MaxRetryError):
             remaining.increment(method='GET', error=ProtocolError('still unavailable'))
         assert session.headers['User-Agent'] == 'Spyboxd test'
+
+
+@pytest.mark.parametrize(("args", "summary", "expected"), [
+    ([], {}, 1), (["--only", "viewer"], {}, 0), (["--once"], {}, 0),
+    ([], {"metadata_paused": 1}, 0),
+])
+def test_intake_only_after_an_unrestricted_continuous_sweep(monkeypatch, args, summary, expected):
+    import sys
+    from unittest.mock import Mock
+    from backend import rss_worker as worker
+
+    monkeypatch.setattr(sys, "argv", ["worker", *args])
+    monkeypatch.setattr(worker.signal, "signal", Mock())
+    monkeypatch.setattr(worker, "STOP_REQUESTED", False)
+    monkeypatch.setattr(worker, "run_cycle", Mock(return_value={"failed": 0, **summary}))
+    verify = Mock()
+    monkeypatch.setattr(worker, "run_intake", verify)
+    monkeypatch.setattr(worker.time, "sleep", lambda _: worker._request_stop(None, None))
+    assert worker.main() == 0
+    assert verify.call_count == expected

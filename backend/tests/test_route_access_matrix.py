@@ -96,3 +96,9 @@ def test_existing_mutations_keep_admin_or_ingestion_auth():
     assert "get_current_user" in _dependency_names(
         _route("POST", "/api/profiles/{username}/archive/like-targets")
     )
+
+
+def test_film_verification_is_admin_only():
+    for method, path in (("GET", "/api/data-health/film-intake"),
+                         ("POST", "/api/data-health/film-intake/{movie_id}/retry")):
+        assert "get_admin_user" in _dependency_names(_route(method, path))

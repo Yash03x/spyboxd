@@ -1,9 +1,11 @@
 """Direct links from public film pages. Never send a username or use title popularity."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 
+import json
 import requests
 from bs4 import BeautifulSoup
 
@@ -25,6 +27,31 @@ class FilmLink:
     episode: int | None = None
     page_title: str | None = None
     page_year: int | None = None
+    directors: tuple[str, ...] = ()
+
+
+def _directors(page, title, url):
+    """Optional corroboration from one top-level film, never related items."""
+    if not title:
+        return ()
+    scripts = page.find_all("script", type="application/ld+json")
+    if len(scripts) != 1:
+        return ()
+    source = (scripts[0].string or "").strip()
+    source = source.removeprefix("/* <![CDATA[ */").removesuffix("/* ]]> */").strip()
+    try:
+        data = json.loads(source)
+    except (ValueError, RecursionError):
+        return ()
+    if (not isinstance(data, dict) or data.get("@type") not in ("Movie", "TVSeries")
+            or data.get("url") not in (None, url)
+            or (data.get("name") != title and data.get("url") != url)):
+        return ()
+    people = data.get("director", [])
+    people = people if isinstance(people, list) else [people]
+    return tuple(sorted({p["name"].strip() for p in people if isinstance(p, dict)
+                         and p.get("@type") == "Person" and isinstance(p.get("name"), str)
+                         and 0 < len(p["name"].strip()) <= 160}))[:20]
 
 
 def film_url(slug: str) -> str:
@@ -74,7 +101,8 @@ def read_link(html: str) -> FilmLink:
     named = re.fullmatch(r"(.{1,300}) \(([0-9]{4})\)", str(title.get("content")) if title else "")
     return FilmLink(slug[1], letterboxd_id, media_type, tmdb, next(iter(imdb), None),
                     int(duration[1]) if duration else None,
-                    page_title=named[1] if named else None, page_year=int(named[2]) if named else None)
+                    page_title=named[1] if named else None, page_year=int(named[2]) if named else None,
+                    directors=_directors(page, named[1] if named else None, url))
 
 
 def fetch_link(http: requests.Session, slug: str) -> FilmLink:

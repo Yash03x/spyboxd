@@ -324,6 +324,45 @@ same-title replacements that remove existing genres, keywords, countries or
 all named cast or crew, or change recorded origin, runtime or primary language.
 Review the provider response and edition before reconciling such conflicts.
 
+### Automatic verification of new films
+
+Back up PostgreSQL and apply the additive migration through `20261222_0025`.
+New films from full imports and RSS enter a queue in the import transaction.
+Existing catalogue rows are not enrolled. To process the queue, set
+`SPYBOXD_ENRICH_NEW_FILMS=true` and a TMDB read credential in the ignored
+local `.env`. Restart the API and **existing** RSS service; do not start a
+second worker. Turning the flag off stops automatic lookups, not imports.
+`--once` and `--only` polls do not run the global queue.
+
+The continuous worker checks at most three films between sweeps. It uses
+active, completed profiles and current holdings, including public list
+items. It sends a film slug or numeric permalink to Letterboxd and public
+IDs to TMDB in separate sessions, never diary entries or account names.
+Requests run outside the import transaction. Failed lookups back off and
+stalled claims can be reclaimed. A blocked service pauses further lookups.
+Configure the official TMDB API, region, language and cache duration locally.
+
+- A page cross-link must agree with the film identity, title, year and typed
+  TMDB response. A matching IMDb ID or director is also required. Conflicts
+  (including director, runtime and country contradictions) hold the payload
+  for review without writing it. A similarly named search result is never
+  an acceptable substitute. Alternate editions may require manual research.
+- Missing fields on a matched film are listed for review. A synopsis hint
+  cannot generate a theme. Microgenres are combinations of known genres
+  and themes, not proof of comprehensive coverage.
+- **Data → What's missing → New film checks** is admin-only and follows the
+  selected profiles. Open a film to compare evidence. After upstream repair,
+  queue another check for a still-unmatched film. This cannot approve or
+  overwrite an existing cache. For an enriched film, check the source, make
+  any cited private corrections as above, restart the API and worker, then
+  run `.venv/bin/python scripts/enrich_tmdb.py --refresh --movie-id NUMBER`.
+  Before a first checkpoint, the stored projection also protects new films
+  against silent changes. Review any proposed diff as described below.
+- Wrapped lists outstanding checks for the selected diary films only.
+  Watches still count. Inspect the contributing-films CSV or JSON before
+  sharing. A new baseline is not created while intake remains unresolved.
+  Automatic checks establish agreement between sources, not editorial truth.
+
 ### Reproducible Wrapped checks
 
 For a private, checksum-pinned installation, run from the project root.

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from database.models import Movie, MovieEnrichment, MovieWatchProvider, ProfileFilm, WatchEvent, WatchlistItem
 from services.catalogue_checkpoint import fingerprint, projection, refresh_checkpoint
 from services.film_identity import FilmLink, fetch_link, verify_link
+from services.film_verification import review_fields, verify_prepared
 from services.import_contracts import normalize_title
 from services.tmdb_client import TMDBClient, TMDBError, TMDBNotFoundError
 
@@ -338,6 +339,7 @@ def _select_candidates(
             Movie.tmdb_lookup_expires_at,
             Movie.tmdb_lookup_key,
             Movie.letterboxd_slug, Movie.letterboxd_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id, Movie.imdb_id,
+            Movie.intake_status,
         )
         .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
         .order_by(Movie.id)
@@ -367,8 +369,11 @@ def _select_candidates(
         tmdb_lookup_attempted_at,
         tmdb_lookup_expires_at,
         tmdb_lookup_key,
-        slug, letterboxd_id, tv_id, episode_id, imdb_id,
+        slug, letterboxd_id, tv_id, episode_id, imdb_id, intake_status,
     ) in query.all():
+        if intake_status and (not (slug or letterboxd_id) or intake_status == "checking"):
+            # Never run the legacy name search on a new arrival.
+            continue
         lookup_attempted_at = _aware_utc(tmdb_lookup_attempted_at)
         lookup_expiry = _aware_utc(tmdb_lookup_expires_at)
         current_lookup_key = _tmdb_lookup_key(
@@ -499,7 +504,12 @@ def _recorded_link(metadata: Any) -> FilmLink | None:
     if not raw:
         return None
     try:
-        return FilmLink(**{k: raw[k] for k in FilmLink.__dataclass_fields__ if k in raw})
+        values = {k: raw[k] for k in FilmLink.__dataclass_fields__ if k in raw}
+        directors = values.get("directors", [])
+        if not isinstance(directors, (list, tuple)) or not all(isinstance(d, str) for d in directors):
+            return None
+        values["directors"] = tuple(directors)
+        return FilmLink(**values)
     except TypeError:
         return None
 
@@ -707,6 +717,17 @@ def _persist_prepared(
             candidate.tmdb_id, candidate.tv_id, candidate.episode_id, candidate.letterboxd_id,
             candidate.slug, candidate.imdb_id):
         raise ValueError("Movie identity changed during lookup")
+    # Manual jobs must not bypass intake checks or change a newly verified
+    # film silently in the interval before the next Wrapped checkpoint.
+    intake = bool(movie.intake_status and prepared.details is not None)
+    if intake:
+        from services.wrapped import _films
+
+        verify_prepared(prepared)
+        if movie.title != candidate.title or movie.release_year != candidate.release_year:
+            raise ValueError("Edition changed during lookup")
+        if checkpoint is None and db.get(MovieEnrichment, movie.id) is not None:
+            checkpoint = {"intake": movie.id}
     check = checkpoint is not None and prepared.details is not None
     if reviewed_change and not check:
         raise ValueError("No matching checkpoint for this change")
@@ -852,6 +873,13 @@ def _persist_prepared(
                 raise review
         elif reviewed_change:
             raise ValueError("The reviewed change is no longer applicable")
+    if intake:
+        film = _films(db, [movie.id])[movie.id]
+        movie.intake_issues = review_fields(film, prepared)
+        movie.intake_status = "review" if movie.intake_issues else "verified"
+        movie.intake_checked_at = fetched_at
+        movie.intake_next_at = None
+        db.flush()
     return inserted_provider_rows
 
 
@@ -937,7 +965,11 @@ def enrich_movies(
 
     protected = refresh_checkpoint()
     if reviewed_change and str(movie_ids[0]) not in protected:
-        raise ValueError("No matching checkpoint for this change")
+        intake = db.query(Movie.id).join(MovieEnrichment, MovieEnrichment.movie_id == Movie.id).filter(
+            Movie.id == movie_ids[0], Movie.intake_status.isnot(None)).first()
+        db.rollback()
+        if not intake:
+            raise ValueError("No matching checkpoint for this change")
     completed = 0
     last_lookup = None
     paused = False
