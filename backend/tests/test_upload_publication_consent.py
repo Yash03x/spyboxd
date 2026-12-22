@@ -1,12 +1,16 @@
 import asyncio
+import io
 import json
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from backend.auth import ClerkUser
+from backend.main import app, get_active_upload_user, get_db
 from backend.main import _record_owner_export_publication_consent, upload_files
 from backend.services.profile_loader import load_profile_data, validate_import_bundle
 
@@ -17,6 +21,50 @@ INGESTION_USER = ClerkUser(
     session_id=None,
     is_admin=True,
 )
+
+
+def _upload(filename):
+    # Exercise the real cumulative preflight and extraction before testing
+    # publication/identity policy. Only the parsed bundle is stubbed.
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("watched.csv", "Name,Year\nExample,2025\n")
+    archive.seek(0)
+    return SimpleNamespace(filename=filename, file=archive)
+
+
+@pytest.mark.parametrize(
+    ("actor", "publish", "expected"),
+    [(INGESTION_USER, True, 400), (ADMIN_USER, False, 400), (ADMIN_USER, True, 200)],
+)
+def test_official_zip_consent_is_bound_to_the_http_actor(monkeypatch, actor, publish, expected):
+    uploaded = _upload("letterboxd-owner.zip")
+    db = MagicMock()
+    monkeypatch.setitem(app.dependency_overrides, get_active_upload_user, lambda: actor)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    with (
+        patch("backend.main.ProfileRepository") as repo,
+        patch("backend.main.unified_data_loader", return_value=1) as ingest,
+        patch("backend.main.fulfill_pending_requests"),
+        patch("backend.main._refresh_dashboard_snapshot_cache"),
+    ):
+        repo.return_value.get_profile_by_username.return_value = None
+        response = TestClient(app).post(
+            "/upload/",
+            files={"files": (uploaded.filename, uploaded.file, "application/zip")},
+            data={"publish_owner_data": str(publish).lower()},
+        )
+    assert response.status_code == expected
+    if expected == 400:
+        assert "publication consent is required" in response.text
+        repo.return_value.create_profile.assert_not_called()
+        ingest.assert_not_called()
+        return
+    loaded = ingest.call_args.args[0]
+    consent = loaded.manifest["publication_consent"]
+    assert consent["grantor_id"] == actor.user_id
+    assert consent["archive_digest"] == loaded.source_fingerprint
+    assert consent["profile_username"] == "owner"
 
 
 def test_public_bundle_does_not_require_owner_export_consent():
@@ -50,14 +98,12 @@ def test_residential_import_rejects_a_bundle_without_a_full_sync_manifest():
         source_kind="full_html_upload",
         manifest={},
     )
-    uploaded = SimpleNamespace(filename="viewer.zip")
+    uploaded = _upload("viewer.zip")
     db = MagicMock()
     profile_repo = MagicMock()
 
     with (
         patch("backend.main.ProfileRepository", return_value=profile_repo),
-        patch("backend.main._preflight_upload_batch"),
-        patch("backend.main.extract_zip_file", return_value="/tmp/viewer"),
         patch("backend.main.load_profile_data", return_value=bundle),
         pytest.raises(HTTPException) as raised,
     ):
@@ -82,12 +128,10 @@ def test_upload_rejects_owner_export_before_any_database_access_without_consent(
         source_kind="letterboxd_export",
         manifest={},
     )
-    uploaded = SimpleNamespace(filename="letterboxd-owner.zip")
+    uploaded = _upload("letterboxd-owner.zip")
     db = MagicMock()
 
     with (
-        patch("backend.main._preflight_upload_batch"),
-        patch("backend.main.extract_zip_file", return_value="/tmp/export"),
         patch("backend.main.load_profile_data", return_value=export),
         pytest.raises(HTTPException) as raised,
     ):
@@ -113,11 +157,10 @@ def test_upload_rejects_ingestion_token_owner_export_attestation():
         source_fingerprint="archive-sha256",
         manifest={},
     )
-    uploaded = SimpleNamespace(filename="letterboxd-owner.zip")
+    uploaded = _upload("letterboxd-owner.zip")
     db = MagicMock()
 
     with (
-        patch("backend.main.extract_zip_file", return_value="/tmp/export"),
         patch("backend.main.load_profile_data", return_value=export),
         pytest.raises(HTTPException) as raised,
     ):
