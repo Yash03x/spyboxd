@@ -641,7 +641,8 @@ divided by ten; official MAL averages already use 1–10. Runtime estimates mult
 provider episode duration, exclude inconsistent progress, and do not infer
 rewatches, playback speed, or missing episodes.
 
-**My Changes** compares any two of the latest 20 private snapshots: additions,
+**My Changes** lists the latest 20 private snapshots and keeps older selections
+visible when you open a saved comparison link. It compares additions,
 removals, scores, progress, statuses, and dates, with before/after evidence,
 filters, complete matching CSV export, and links to each historical entry.
 These differences are not a watch diary. Episode balance includes corrections

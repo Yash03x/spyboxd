@@ -229,6 +229,52 @@ test('snapshot comparisons show exact before-after evidence, filter and export',
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 });
 
+test('saved comparison links retain older selections without listing unverified snapshots', async ({ page }) => {
+  const recent = Array.from({ length: 20 }, (_, i) => ({
+    id: 40 - i, imported_at: new Date(Date.UTC(2026, 9, 20 - i)).toISOString(), titles: 65,
+  }));
+  const before = { id: 8, imported_at: '2026-07-01T12:00:00Z', titles: 61 };
+  const after = { id: 12, imported_at: '2026-08-01T12:00:00Z', titles: 62 };
+  await page.route('**/api/anime?*', route => route.fulfill({ json: {
+    ...animeFixture, snapshot: { ...animeFixture.snapshot, ...recent[0] }, history: recent,
+  } }));
+  const requests: string[] = [];
+  await page.route('**/api/anime/compare?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const pair = [params.get('before'), params.get('after')].join(':');
+    requests.push(pair);
+    if (pair !== '8:12' && pair !== '8:40') {
+      return route.fulfill({ status: 404, json: { detail: 'No such snapshots in your Anime workspace.' } });
+    }
+    return route.fulfill({ json: {
+      before, after: pair === '8:12' ? after : recent[0], changes: [], limitations: [],
+      counts: { added: 0, removed: 0, changed: 0, unchanged: 61 }, episode_balance_delta: 0,
+    } });
+  });
+  const earlier = page.getByLabel('Earlier snapshot');
+  const later = page.getByLabel('Later snapshot');
+  await page.goto('/anime?tab=changes&anime_before=8&anime_after=12');
+  await expect(page.getByRole('link', { name: 'Open earlier list →' })).toHaveAttribute('href', /anime_snapshot=8/);
+  await expect(earlier).toHaveValue('8');
+  await expect(later).toHaveValue('12');
+  await expect(earlier.getByRole('option')).toHaveCount(23); // placeholder + 20 recent + 2 linked
+  await expect(later.getByRole('option', { name: /#12 .*62 titles/ })).toHaveCount(1);
+  await later.selectOption('40');
+  await expect(page.getByRole('link', { name: 'Open later list →' })).toHaveAttribute('href', /anime_snapshot=40/);
+  await expect(earlier).toHaveValue('8');
+  await expect(later).toHaveValue('40');
+  await expect(later.getByRole('option')).toHaveCount(22);
+  expect(requests).toEqual(['8:12', '8:40']);
+  await page.reload();
+  await expect(earlier).toHaveValue('8');
+  await expect(later).toHaveValue('40');
+  await page.goto('/anime?tab=changes&anime_before=8&anime_after=999');
+  await expect(page.getByText('The comparison could not be loaded. Your snapshots are unchanged.').first()).toBeVisible();
+  await expect(later.getByRole('option')).toHaveCount(21);
+  await expect(later).toHaveValue('');
+  await expect(page.getByRole('link', { name: 'Open later list →' })).toHaveCount(0);
+});
+
 test('single-snapshot workspace explains the next step without an empty comparison', async ({ page }) => {
   await page.goto('/anime?tab=changes');
   await expect(page.getByRole('heading', { name: 'One more snapshot unlocks comparisons' }).first()).toBeVisible();
