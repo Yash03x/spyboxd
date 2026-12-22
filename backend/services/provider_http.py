@@ -27,10 +27,10 @@ def _intercept_redirect(response: requests.Response, **_kwargs: Any) -> None:
         raise _Redirect(response)
 
 
-def get_streamed(session: requests.Session, url: str, **kwargs: Any) -> requests.Response:
+def get_streamed(http: requests.Session, url: str, **kwargs: Any) -> requests.Response:
     """Fetch one response without buffering or following any redirect."""
     try:
-        return session.get(
+        return http.get(
             url, allow_redirects=False, stream=True, hooks={"response": _intercept_redirect}, **kwargs
         )
     except _Redirect as redirect:
