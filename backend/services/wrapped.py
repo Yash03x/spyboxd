@@ -9,6 +9,7 @@ from statistics import mean, median
 from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
+from services.automatic_pairs import decisions, edition
 from services.catalogue_checkpoint import pairing_register, scoped_checkpoint
 from services.content_traits import REVIEW_STATUS, THEME_RULES, catalogue_labels, film_review, microgenres, theme_evidence
 from services.countries import COUNTRY_TRAITS, country_traits
@@ -56,7 +57,9 @@ def _films(db, ids):
     rows = (
         db.query(
             Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
-            Movie.intake_status, Movie.imdb_id, meta.raw_payload["details"]["id"].as_string().label("details_id"),
+            Movie.intake_status, Movie.intake_issues, Movie.imdb_id,
+            meta.raw_payload["details"]["id"].as_string().label("details_id"),
+            meta.raw_payload["details"]["genres"].label("source_genres"),
             meta.runtime_minutes, meta.genres, meta.overview,
             meta.raw_payload["details"]["overview"].as_string().label("source_overview"),
             meta.raw_payload["_spyboxd"]["film_link"].label("film_link"),
@@ -117,6 +120,17 @@ def _films(db, ids):
         }
         film = films[row.id]
         film["_pair_basis"] = review_basis(film, row.overview, row.source_overview)
+        # Private, normalized public evidence; never in a response or export.
+        film["_synopsis"] = " ".join(row.source_overview.split()) if film["_pair_basis"] else ""
+        film["_source_genres"] = catalogue_labels(row.source_genres)
+        link = row.film_link if isinstance(row.film_link, dict) else {}
+        film["_link_matches"] = (
+            link.get("letterboxd_id") == row.letterboxd_id and type(link.get("tmdb_id")) is int
+            and (link.get("media_type"), link["tmdb_id"]) in (
+                ("movie", row.tmdb_id), ("tv", row.tmdb_tv_id), ("episode", row.tmdb_episode_id)))
+        film["_tag_gap_only"] = (row.intake_status == "review" and bool(row.intake_issues)
+                                 and isinstance(row.intake_issues, list)
+                                 and all(x in ("themes", "microgenres", "check_ghost") for x in row.intake_issues))
     return films
 
 
@@ -190,7 +204,7 @@ def _catalogue_evidence(watches, films, latest, first_dates, last_dates, contrib
         "first": first_dates[key], "last": last_dates[key],
         "contributions": dict(contributions[key]),
         "rating": round(latest[key], 4) if key in latest else None,
-        **{field: films[key][field] for field in ("catalogue_tags", "pair_status") if field in films[key]},
+        **{field: films[key][field] for field in ("catalogue_tags", "pair_status", "pair_method") if field in films[key]},
         **{field: films[key][field] for field in (
             "minutes", "poster_url", "letterboxd_id", "tmdb_url", "genre_source", "origin_source",
             "runtime_source", "runtime_basis", "credit_notes", "language_source", "no_spoken_language", "traits", "theme_sources",
@@ -357,10 +371,11 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     selected = [r for r in records if group or r.profile_id == person.id]
     films = _films(service.db, {row.movie_id for row in selected})
     try:
-        register = pairing_register(year)
-    except (OSError, ValueError, TypeError, RecursionError):
+        register, baseline, entries = edition(year, pairing_register(year))
+        extra = decisions(films, register, baseline, entries)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise InsightRequestError("Reviewed pairings could not be verified.", status_code=503) from None
-    pair_review = select_pairs(films, register) if register else None
+    pair_review = select_pairs(films, register, automatic=extra) if register else None
     checkpoint = scoped_checkpoint(year, films)
     ids = list(names) if group else [person.id]
     activity = service.db.execute(activity_query(ids, end)).all()

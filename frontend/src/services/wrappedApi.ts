@@ -46,6 +46,7 @@ export type FilmEvidence = Film & {
   origin_source?: string | null; genre_source?: string | null;
   theme_sources: ThemeSources;
   pair_status?: 'reviewed' | 'pending' | 'changed';
+  pair_method?: 'automatic' | 'inconclusive';
   catalogue_tags?: { themes: string[]; microgenres: string[]; theme_sources: ThemeSources; keywords: string[] };
   credit_notes?: {
     origin?: { codes: string[]; url: string };
@@ -137,7 +138,7 @@ export interface WrappedYear {
 export interface WrappedReport {
   catalogue?: {
     rules: string; reviews: 'pinned' | 'provider_only' | 'unverified';
-    pair_review?: { rules: string; reviewed: number; pending: number; changed: number; pairs: number };
+    pair_review?: { rules: string; reviewed: number; automatic?: number; pending: number; changed: number; pairs: number };
     intake?: Record<string, 'pending' | 'review'>;
     checkpoint?: { status: 'not_configured' | 'unavailable' | 'changed' | 'unchanged';
       checked?: number; changes?: Record<string, string[]> };
