@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import json
 import math
 import os
 import re
@@ -12,10 +13,17 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import requests
 
+from services.provider_http import (
+    ProviderResponseDeadlineExceeded,
+    ProviderResponseTooLarge,
+    read_limited_body,
+)
+
 
 DEFAULT_API_BASE_URL = "https://api.themoviedb.org/3"
 DEFAULT_LANGUAGE = "en-US"
 DETAIL_APPEND_ENDPOINTS = "credits,keywords,external_ids,release_dates"
+MAX_TMDB_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class TMDBError(RuntimeError):
@@ -187,7 +195,7 @@ class TMDBClient:
                 "TMDB credentials are missing. Set TMDB_API_TOKEN (or TMDB_BEARER_TOKEN) "
                 "for a read-access bearer token, or set TMDB_API_KEY for a v3 API key."
             )
-        if timeout_seconds <= 0:
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if max_retries < 0:
             raise ValueError("max_retries cannot be negative")
@@ -334,11 +342,13 @@ class TMDBClient:
         for attempt in range(self.max_retries + 1):
             if self.request_pause_seconds:
                 self.sleeper(self.request_pause_seconds)
+            deadline = time.monotonic() + self.timeout_seconds
             try:
                 response = self.session.get(
                     url,
                     params=request_params,
                     timeout=self.timeout_seconds,
+                    stream=True,
                 )
             except requests.RequestException:
                 if attempt < self.max_retries:
@@ -355,32 +365,52 @@ class TMDBClient:
                     "TMDB request failed while contacting the upstream service."
                 )
 
-            if response.status_code == 404:
-                raise TMDBNotFoundError(f"TMDB resource was not found: {path}")
-            if response.status_code in {401, 403}:
-                raise TMDBRequestError(
-                    "TMDB rejected the configured credential. Check the bearer token or API key.",
-                    status_code=response.status_code,
-                )
-            if response.status_code == 429 or response.status_code >= 500:
-                if attempt < self.max_retries:
-                    retry_after = response.headers.get("Retry-After")
-                    try:
-                        delay = float(retry_after) if retry_after is not None else float(2**attempt)
-                    except (TypeError, ValueError):
-                        delay = float(2**attempt)
-                    self.sleeper(max(0.0, min(delay, 30.0)))
-                    continue
-            if not response.ok:
-                raise TMDBRequestError(
-                    f"TMDB returned HTTP {response.status_code} for {path}",
-                    status_code=response.status_code,
-                )
-
             try:
-                payload = response.json()
-            except ValueError as exc:
-                raise TMDBRequestError(f"TMDB returned invalid JSON for {path}") from exc
+                if response.status_code == 404:
+                    raise TMDBNotFoundError(f"TMDB resource was not found: {path}")
+                if response.status_code in {401, 403}:
+                    raise TMDBRequestError(
+                        "TMDB rejected the configured credential. Check the bearer token or API key.",
+                        status_code=response.status_code,
+                    )
+                if response.status_code == 429 or response.status_code >= 500:
+                    if attempt < self.max_retries:
+                        retry_after = response.headers.get("Retry-After")
+                        try:
+                            delay = float(retry_after) if retry_after is not None else float(2**attempt)
+                        except (TypeError, ValueError):
+                            delay = float(2**attempt)
+                        self.sleeper(max(0.0, min(delay, 30.0)))
+                        continue
+                if not response.ok:
+                    raise TMDBRequestError(
+                        f"TMDB returned HTTP {response.status_code} for {path}",
+                        status_code=response.status_code,
+                    )
+
+                try:
+                    body = read_limited_body(
+                        response,
+                        max_bytes=MAX_TMDB_RESPONSE_BYTES,
+                        deadline=deadline,
+                    )
+                    payload = json.loads(body)
+                except ProviderResponseTooLarge:
+                    raise TMDBRequestError(
+                        f"TMDB response exceeded the size limit for {path}"
+                    ) from None
+                except ProviderResponseDeadlineExceeded:
+                    raise TMDBRequestError(
+                        f"TMDB response exceeded the transfer deadline for {path}"
+                    ) from None
+                except requests.RequestException:
+                    raise TMDBRequestError(
+                        f"TMDB response was interrupted for {path}"
+                    ) from None
+                except ValueError as exc:
+                    raise TMDBRequestError(f"TMDB returned invalid JSON for {path}") from exc
+            finally:
+                response.close()
             if not isinstance(payload, dict):
                 raise TMDBRequestError(f"TMDB returned an unexpected payload for {path}")
             return payload

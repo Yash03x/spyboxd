@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 
 import json
 import requests
 from bs4 import BeautifulSoup
 
+from services.provider_http import read_limited_body
+
 # Unreleased titles can use the numeric permalink even as their canonical URL.
 _SLUG = r"(?:[a-z0-9][a-z0-9-]{0,249}|film:[1-9][0-9]{0,16})"
+MAX_FILM_PAGE_BYTES = 2 * 1024 * 1024
+FILM_PAGE_DEADLINE_SECONDS = 15
 
 
 @dataclass(frozen=True)
@@ -109,16 +114,31 @@ def fetch_link(http: requests.Session, slug: str) -> FilmLink:
     """Opt-in single lookup. Only allow canonical redirects within Letterboxd."""
     url = film_url(slug)
     for _ in range(4):
+        deadline = time.monotonic() + FILM_PAGE_DEADLINE_SECONDS
         response = http.get(url, timeout=(5, 15), allow_redirects=False,
-                            headers={"User-Agent": "Spyboxd/1.0 (personal catalogue identity check)"})
-        if response.is_redirect:
-            target = re.fullmatch(rf"(?:https://letterboxd\.com)?/film/({_SLUG})/", response.headers["Location"])
-            if not target:
-                raise ValueError("Unexpected film redirect")
-            url = film_url(target[1])
-            continue
-        response.raise_for_status()
-        return read_link(response.text)
+                            headers={"User-Agent": "Spyboxd/1.0 (personal catalogue identity check)"},
+                            stream=True)
+        try:
+            if response.is_redirect:
+                target = re.fullmatch(rf"(?:https://letterboxd\.com)?/film/({_SLUG})/", response.headers["Location"])
+                if not target:
+                    raise ValueError("Unexpected film redirect")
+                url = film_url(target[1])
+                continue
+            response.raise_for_status()
+            body = read_limited_body(
+                response,
+                max_bytes=MAX_FILM_PAGE_BYTES,
+                deadline=deadline,
+            )
+            encoding = response.encoding or "utf-8"
+            try:
+                html = body.decode(encoding, errors="replace")
+            except (LookupError, TypeError):
+                html = body.decode("utf-8", errors="replace")
+            return read_link(html)
+        finally:
+            response.close()
     raise ValueError("Too many film redirects")
 
 
