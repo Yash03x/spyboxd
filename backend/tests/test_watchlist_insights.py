@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from itertools import count
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import pytest
 from fastapi import FastAPI
@@ -32,6 +32,7 @@ from services.watchlist_insights import (
     MAX_RATERS_LISTED,
     MAX_SECONDARY_ENTRIES,
     _clamp_limit,
+    _group_baseline_rating,
     build_watchlist_insights,
     median_days_waiting,
 )
@@ -207,8 +208,24 @@ def _queued(
     return movie
 
 
-def _insights(database: Session, profile: Profile, **kwargs: Any) -> dict:
-    return build_watchlist_insights(database, profile, today=TODAY, **kwargs)
+def _insights(
+    database: Session,
+    profile: Profile,
+    *,
+    authorized_profile_ids: Optional[Sequence[int]] = None,
+    **kwargs: Any,
+) -> dict:
+    if authorized_profile_ids is None:
+        authorized_profile_ids = [
+            profile_id for (profile_id,) in database.query(Profile.id).all()
+        ]
+    return build_watchlist_insights(
+        database,
+        profile,
+        authorized_profile_ids=authorized_profile_ids,
+        today=TODAY,
+        **kwargs,
+    )
 
 
 # --- only unwatched films are recommended -----------------------------------
@@ -329,6 +346,19 @@ def test_one_other_rater_is_enough_to_rank_on(database: Session) -> None:
 
     assert payload["recommendations"][0]["group_raters"] == 1
     assert payload["recommendations"][0]["group_average"] == 4.5
+
+
+def test_an_empty_authorized_scope_never_becomes_the_whole_group(
+    database: Session,
+) -> None:
+    subject = _profile(database, "subject")
+    circle = _circle(database)
+    _queued(database, subject, circle, "Outside Scope", other_ratings=[5.0])
+
+    payload = _insights(database, subject, authorized_profile_ids=[])
+
+    assert payload["recommendations"] == []
+    assert payload["coverage"]["rated_by_group"] == 0
 
 
 # --- ranking -----------------------------------------------------------------
@@ -679,11 +709,15 @@ def app(database: Session) -> FastAPI:
     return application
 
 
-def _tracked_user(database: Session, profile: Optional[Profile]) -> ClerkUser:
+def _tracked_user(
+    database: Session,
+    *profiles: Profile,
+    is_admin: bool = False,
+) -> ClerkUser:
     app_user = AppUser(clerk_user_id="user_one", primary_profile_required=False)
     database.add(app_user)
     database.flush()
-    if profile is not None:
+    for profile in profiles:
         database.add(
             UserTrackedProfile(
                 user_id=app_user.id,
@@ -695,7 +729,7 @@ def _tracked_user(database: Session, profile: Optional[Profile]) -> ClerkUser:
     return ClerkUser(
         user_id="user_one",
         session_id="session",
-        is_admin=False,
+        is_admin=is_admin,
         letterboxd_username=None,
     )
 
@@ -716,7 +750,7 @@ def test_route_serves_the_payload_for_a_tracked_profile(
         letterboxd_average=4.1,
         genres=["Drama"],
     )
-    user = _tracked_user(database, subject)
+    user = _tracked_user(database, subject, *circle)
     app.dependency_overrides[get_current_user] = lambda: user
 
     response = TestClient(app).get("/api/profiles/subject/watchlist-insights")
@@ -779,7 +813,7 @@ def test_route_honours_the_limit_query_parameter(
     circle = _circle(database)
     for index in range(4):
         _queued(database, subject, circle, f"Film {index}", other_ratings=[4.0])
-    user = _tracked_user(database, subject)
+    user = _tracked_user(database, subject, *circle)
     app.dependency_overrides[get_current_user] = lambda: user
     client = TestClient(app)
 
@@ -793,13 +827,95 @@ def test_route_honours_the_limit_query_parameter(
 
 def test_route_hides_an_untracked_profile(database: Session, app: FastAPI) -> None:
     _profile(database, "subject")
-    user = _tracked_user(database, None)
+    user = _tracked_user(database)
     app.dependency_overrides[get_current_user] = lambda: user
 
     response = TestClient(app).get("/api/profiles/subject/watchlist-insights")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Profile not found"}
+
+
+def test_route_limits_group_opinions_to_the_callers_tracked_profiles(
+    database: Session,
+    app: FastAPI,
+) -> None:
+    subject = _profile(database, "subject")
+    tracked_member = _profile(database, "tracked-member")
+    untracked_member = _profile(database, "untracked-member")
+    movie = _film(database, "Scoped Verdict")
+    _watchlist(database, subject, movie)
+    _watched(database, tracked_member, movie, rating=3.0)
+    _watched(database, untracked_member, movie, rating=5.0, liked=True)
+    user = _tracked_user(database, subject, tracked_member)
+    app.dependency_overrides[get_current_user] = lambda: user
+    client = TestClient(app)
+
+    restricted = client.get("/api/profiles/subject/watchlist-insights")
+
+    assert restricted.status_code == 200
+    recommendation = restricted.json()["recommendations"][0]
+    assert recommendation["group_average"] == 3.0
+    assert recommendation["liked_by"] == 0
+    assert recommendation["raters"] == [
+        {"username": "tracked-member", "rating": 3.0}
+    ]
+
+    app_user = database.query(AppUser).filter_by(clerk_user_id=user.user_id).one()
+    database.add(
+        UserTrackedProfile(
+            user_id=app_user.id,
+            profile_id=untracked_member.id,
+            source="direct",
+        )
+    )
+    database.commit()
+
+    expanded = client.get("/api/profiles/subject/watchlist-insights")
+
+    assert expanded.status_code == 200
+    recommendation = expanded.json()["recommendations"][0]
+    assert recommendation["group_average"] == 4.0
+    assert recommendation["liked_by"] == 1
+    assert {rater["username"] for rater in recommendation["raters"]} == {
+        "tracked-member",
+        "untracked-member",
+    }
+
+
+def test_group_baseline_uses_only_authorized_profiles(database: Session) -> None:
+    subject = _profile(database, "subject")
+    tracked_member = _profile(database, "tracked-member")
+    untracked_member = _profile(database, "untracked-member")
+    movie = _film(database, "Baseline")
+    _watched(database, tracked_member, movie, rating=2.0)
+    _watched(database, untracked_member, movie, rating=5.0)
+
+    baseline = _group_baseline_rating(
+        database,
+        subject.id,
+        authorized_profile_ids=[subject.id, tracked_member.id],
+    )
+
+    assert baseline == 2.0
+
+
+def test_admin_route_explicitly_uses_the_full_profile_scope(
+    database: Session,
+    app: FastAPI,
+) -> None:
+    subject = _profile(database, "subject")
+    member = _profile(database, "member")
+    _queued(database, subject, [member], "Admin Verdict", other_ratings=[4.5])
+    user = _tracked_user(database, is_admin=True)
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    response = TestClient(app).get("/api/profiles/subject/watchlist-insights")
+
+    assert response.status_code == 200
+    assert response.json()["recommendations"][0]["raters"] == [
+        {"username": "member", "rating": 4.5}
+    ]
 
 
 def test_route_requires_an_authenticated_user() -> None:

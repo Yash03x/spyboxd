@@ -140,7 +140,7 @@ membership, deletions and full-history reconciliation still require a full sync.
 No-overlap feeds are flagged for a full load rather than silently considered
 complete. Network/provider failures retain the previous snapshots.
 
-Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config scripts/sync-profiles.json`. Verify the manifest's API URL points to localhost before uploading. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
+Keep profile names in the ignored root `sync-profiles.json`. If it does not exist, copy `scripts/sync-profiles.example.json` there before first use. Replace the invented names, set the manifest's API URL to localhost, and run `.venv/bin/python .agents/skills/spyboxd-profile-refresh/scripts/preflight.py --config sync-profiles.json --all` before uploading. Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config sync-profiles.json`. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
 
 ## Research and your workspace
 
