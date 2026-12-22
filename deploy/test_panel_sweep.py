@@ -236,6 +236,20 @@ def test_single_profile_builders_sample_the_largest_libraries(monkeypatch) -> No
     assert {r.subject: r.scale for r in result.results} == {"biggest": 4200, "middling": 700}
 
 
+def test_scoped_builder_receives_ids_of_all_profiles_in_the_sweep(monkeypatch) -> None:
+    seen = []
+
+    def build_scoped(db, profile, *, authorized_profile_ids):
+        seen.append((profile.id, tuple(authorized_profile_ids)))
+        return {}
+
+    monkeypatch.setattr(sweep_module, "SINGLE_PROFILE_SAMPLE", 1)
+    people = [FakeProfile("a", 3, library_size=30), FakeProfile("b", 9, library_size=20)]
+    result, _ = _run(monkeypatch, _package(build_scoped=build_scoped), profiles=people)
+    assert result.ok
+    assert seen == [(3, (3, 9))]
+
+
 def test_an_unstamped_profile_sorts_last_rather_than_crashing(monkeypatch) -> None:
     """A caller that did not measure library sizes still gets a sweep."""
 

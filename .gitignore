@@ -29,6 +29,7 @@ data/backups/
 /data/local-sync-cache/
 /data/catalogue/
 /sync-profiles.json
+/scripts/sync-profiles.json
 
 # Frontend
 frontend/node_modules/

@@ -4,11 +4,20 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
+import requests
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from database.models import Base, Movie, MovieEnrichment, MovieWatchProvider
-from services.film_identity import FilmLink, fetch_link, film_url, read_link, verify_link
+from services.film_identity import (
+    MAX_FILM_PAGE_BYTES,
+    FilmLink,
+    fetch_link,
+    film_url,
+    read_link,
+    verify_link,
+)
+from services.provider_http import ProviderResponseTooLarge
 from services.tmdb_client import TMDBClient, TMDBError, TMDBNotFoundError, select_best_movie_match
 from services.tmdb_enrichment import (
     CatalogueReviewRequired, EnrichmentCandidate, _persist_prepared, _prepare_candidate,
@@ -30,17 +39,42 @@ CANDIDATE = EnrichmentCandidate(1, "The Stairs", 2021, 84, True, True,
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
+class FakeProviderResponse:
+    def __init__(self, body="", *, redirect=None, status=200, headers=None):
+        self._body = body.encode("utf-8")
+        self.status_code = status
+        self.headers = dict(headers or {})
+        if redirect is not None:
+            self.headers["Location"] = redirect
+        self.is_redirect = redirect is not None
+        self.encoding = "utf-8"
+        self.closed = False
+
+    def iter_content(self, chunk_size):
+        for offset in range(0, len(self._body), chunk_size):
+            yield self._body[offset : offset + chunk_size]
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            error = requests.HTTPError(f"HTTP {self.status_code}")
+            error.response = self
+            raise error
+
+    def close(self):
+        self.closed = True
+
+
 def test_main_identity_not_other_titles_or_slug_reuse():
     assert read_link(PAGE) == LINK
     session = Mock()
     session.get.side_effect = [
-        Mock(is_redirect=False, text=PAGE.replace("film:12345", "film:12346")),
-        Mock(is_redirect=True, headers={"Location": "/film/the-stairs/"}),
-        Mock(is_redirect=False, text=PAGE),
+        FakeProviderResponse(PAGE.replace("film:12345", "film:12346")),
+        FakeProviderResponse(redirect="/film/the-stairs/"),
+        FakeProviderResponse(PAGE),
     ]
     assert verify_link(session, "the-old-stairs", "12345") == LINK
     assert session.get.call_args_list[1].args[0] == film_url("film:12345")
-    session.get.side_effect = [Mock(is_redirect=True, headers={"Location": "https://example.org/film/test/"})]
+    session.get.side_effect = [FakeProviderResponse(redirect="https://example.org/film/test/")]
     with pytest.raises(ValueError):
         fetch_link(session, "test")
     for value in ("../profiles", "film:0", "//example.org", "title?key=123"):
@@ -60,10 +94,25 @@ def test_numeric_permalinks_are_tied_to_the_main_film_id():
         read_link(page.replace("/film/film:12345/", "/film/film:999/"))
     session = Mock()
     session.get.side_effect = [
-        Mock(is_redirect=True, headers={"Location": "/film/film:12345/"}),
-        Mock(is_redirect=False, text=page),
+        FakeProviderResponse(redirect="/film/film:12345/"),
+        FakeProviderResponse(page),
     ]
     assert verify_link(session, "the-stairs", "12345") == expected
+
+
+def test_film_page_rejects_oversized_stream_and_closes_response():
+    response = FakeProviderResponse(
+        PAGE,
+        headers={"Content-Length": str(MAX_FILM_PAGE_BYTES + 1)},
+    )
+    session = Mock()
+    session.get.return_value = response
+
+    with pytest.raises(ProviderResponseTooLarge):
+        fetch_link(session, "the-stairs")
+
+    assert response.closed
+    assert session.get.call_args.kwargs["stream"] is True
 
 
 def test_namesakes_not_resolved_by_popularity_or_wider_search():

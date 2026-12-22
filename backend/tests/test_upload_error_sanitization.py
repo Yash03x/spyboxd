@@ -47,6 +47,7 @@ def test_upload_hides_unexpected_exception_details_and_keeps_successful_import(
     with (
         caplog.at_level(logging.ERROR, logger="spyboxd.api"),
         patch("backend.main.ProfileRepository", return_value=profile_repo),
+        patch("backend.main._preflight_upload_batch"),
         patch(
             "backend.main.extract_zip_file",
             side_effect=["/tmp/good", RuntimeError(secret)],
@@ -90,6 +91,7 @@ def test_upload_hides_unexpected_exception_details_when_every_import_fails(caplo
     with (
         caplog.at_level(logging.ERROR, logger="spyboxd.api"),
         patch("backend.main.ProfileRepository"),
+        patch("backend.main._preflight_upload_batch"),
         patch("backend.main.extract_zip_file", side_effect=RuntimeError(secret)),
         pytest.raises(HTTPException) as raised,
     ):

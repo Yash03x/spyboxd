@@ -116,7 +116,6 @@ def _write_bundle(root: Path, *, with_tags: bool) -> None:
     diary_row = {
         "Name": "Challengers",
         "Year": 2024,
-        "Date": "2026-07-05",
         "Watched Date": "2026-07-01",
         "Rating": 4.0,
         "Is_Rewatch": "No",
@@ -128,12 +127,12 @@ def _write_bundle(root: Path, *, with_tags: bool) -> None:
         "Film_URL": "https://letterboxd.com/film/challengers/",
     }
     diary_columns = [
-        "Name", "Year", "Date", "Watched Date", "Rating", "Is_Rewatch", "Is_Liked",
+        "Name", "Year", "Watched Date", "Rating", "Is_Rewatch", "Is_Liked",
         "Has_Review", "Film_ID", "Slug", "Diary_Entry_ID", "Film_URL",
     ]
     if with_tags:
         diary_row["Tags"] = DIARY_TAGS
-        diary_columns.insert(7, "Tags")
+        diary_columns.insert(6, "Tags")
 
     review_row = {
         "Name": "Challengers",
@@ -293,12 +292,26 @@ def test_tagged_scraper_bundle_flows_into_all_tag_columns(tmp_path: Path, databa
     assert movie_list.updated_date == date(2026, 7, 25)
     assert movie_list.tags == ["favorites"]
 
-    # Completeness columns: stable person id, badge, watchlist header count,
-    # and the diary log date official exports carry alongside the watch date.
+    # Public scrapes do not supply a separate private log date.
     profile = database.query(Profile).one()
     assert profile.letterboxd_person_id == 26275117
     assert profile.member_badge == "Patron"
     assert profile.reported_watchlist_count == 88
+    assert event.logged_date is None
+
+
+def test_official_diary_keeps_log_date_distinct_from_watch_date(tmp_path: Path, database: Session):
+    _write_frame(tmp_path / "diary.csv", [{
+        "Name": "Fixture", "Year": 2024, "Date": "2026-07-05", "Watched Date": "2026-07-01",
+    }], ["Name", "Year", "Date", "Watched Date"])
+    loaded = load_profile_data(str(tmp_path), "viewer")
+    assert loaded.source_kind == "letterboxd_export"
+    profile = Profile(username="viewer", scraping_status="pending")
+    database.add(profile)
+    database.commit()
+    unified_data_loader(loaded, profile.id, database)
+    event = database.query(WatchEvent).one()
+    assert event.watched_date == date(2026, 7, 1)
     assert event.logged_date == date(2026, 7, 5)
 
 

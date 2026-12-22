@@ -632,6 +632,21 @@ class CurrentLetterboxdMarkupTests(unittest.TestCase):
             "Whiteknight03X",
         )
 
+    def test_profile_member_id_requires_consistent_platform_controls(self) -> None:
+        canonical = '<head><link rel="canonical" href="https://letterboxd.com/viewer/"></head>'
+        page = canonical + (
+            '<main><h1>Viewer person:77</h1><p class="bio">person:88</p>'
+            '<a href="https://example.org/person:99">About</a><section id="favourites"></section></main>'
+        )
+        self.assertIsNone(self._profile_scraper_for_markup(page).scrape_profile_info().person_id)
+        report = '<a class="report-link" href="/report/person:10/">Report</a>'
+        self.assertEqual(self._profile_scraper_for_markup(page + report).scrape_profile_info().person_id, 10)
+        wrong = page.replace('/viewer/', '/other/') + report
+        self.assertIsNone(self._profile_scraper_for_markup(wrong).scrape_profile_info().person_id)
+        conflicting = page + report + '<div data-full-text-url="/bio/person:11/"></div>'
+        with self.assertRaisesRegex(ScrapeValidationError, "Conflicting profile member IDs"):
+            self._profile_scraper_for_markup(conflicting).scrape_profile_info()
+
     def test_only_letterboxd_classified_403_is_treated_as_private(self) -> None:
         private = SimpleNamespace(
             status_code=403,

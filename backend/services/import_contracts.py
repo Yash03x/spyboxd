@@ -149,6 +149,51 @@ def normalize_letterboxd_url(value: Any) -> Optional[str]:
     return raw
 
 
+_LETTERBOXD_FILM_PATH = re.compile(
+    r"/film/(?:[A-Za-z0-9][A-Za-z0-9-]{0,249}|film:(?P<film_id>[1-9][0-9]{0,16}))/?"
+)
+
+
+def normalize_letterboxd_film_url(value: Any, *, film_id: Optional[str] = None) -> Optional[str]:
+    """Return a canonical public Letterboxd film URL or reject the value."""
+    raw = clean_text(value)
+    if (
+        not raw
+        or len(raw) > 500
+        or "\\" in raw
+        or any(delimiter in raw for delimiter in "?#;")
+        or any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw)
+    ):
+        return None
+
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme or parsed.netloc:
+            if (
+                parsed.scheme.casefold() != "https"
+                or not re.fullmatch(r"letterboxd\.com(?::443)?", parsed.netloc, re.IGNORECASE)
+                or (parsed.hostname or "").casefold() != "letterboxd.com"
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.port not in (None, 443)
+            ):
+                return None
+        elif not raw.startswith("/") or raw.startswith("//"):
+            return None
+    except ValueError:
+        return None
+
+    match = _LETTERBOXD_FILM_PATH.fullmatch(parsed.path)
+    if parsed.params or parsed.query or parsed.fragment or not match:
+        return None
+    # Unreleased titles can have permanent numeric links. Never treat a link
+    # as a reason to replace an ID supplied by the source.
+    if match["film_id"] and film_id and match["film_id"] != film_id:
+        return None
+    path = parsed.path if parsed.path.endswith("/") else f"{parsed.path}/"
+    return f"https://letterboxd.com{path}"
+
+
 def slug_from_url(value: Any) -> Optional[str]:
     raw = clean_text(value)
     if not raw:
@@ -185,17 +230,21 @@ def movie_identity_from_row(row: Mapping[str, Any]) -> Optional[MovieIdentity]:
     if not title:
         return None
 
-    url = normalize_letterboxd_url(first_value(row, ("Film_URL", "Film URL", "URL", "Letterboxd URI")))
-    slug = clean_text(first_value(row, ("Slug", "Film_Slug", "Letterboxd Slug")), max_length=250)
-    if not slug:
-        slug = slug_from_url(url)
-
     # The current HTML scraper's Movie_ID is an alias of Letterboxd's data-film-id,
     # not a TMDB identifier. Keep it in the Letterboxd identity namespace.
     letterboxd_id = clean_text(
         first_value(row, ("Film_ID", "Letterboxd_ID", "Letterboxd ID", "Movie_ID")),
         max_length=100,
     )
+    url = normalize_letterboxd_film_url(
+        first_value(row, ("Film_URL", "Film URL", "URL", "Letterboxd URI")),
+        film_id=letterboxd_id,
+    )
+    slug = clean_text(first_value(row, ("Slug", "Film_Slug", "Letterboxd Slug")), max_length=250)
+    if not slug:
+        slug = slug_from_url(url)
+    if slug and slug.startswith("film:") and letterboxd_id and slug != f"film:{letterboxd_id}":
+        slug = None
     poster_url = normalize_letterboxd_url(first_value(row, ("Poster_URL", "Poster URL")))
     return MovieIdentity(
         title=title,
