@@ -65,6 +65,7 @@ flowchart LR
 - Profile snapshots, lists, activity, analytics, requests, and management tools require a Clerk-authenticated session.
 - Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account.
 - Administrative mutations require a trusted boolean admin claim or a server-side Clerk user-ID allowlist; ingestion uses a separate upload token.
+- An official Letterboxd export may contain private activity. Publishing one to the shared workspace requires a signed-in administrator’s explicit consent for that upload. The residential token cannot grant consent. A manifest cannot grant it either. Use the residential path only for public HTML snapshots.
 - Clerk's stable user ID remains the authorization key. The signed Letterboxd username claim supplies the account's display handle and primary-profile link.
 
 ## Data integrity
