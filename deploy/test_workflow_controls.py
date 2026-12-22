@@ -61,6 +61,10 @@ class WorkflowControlsTests(unittest.TestCase):
         )
         self.assertIn("overwrite: true", ci)
         self.assertIn("bash deploy/run-compose-smoke.sh", ci)
+        validation = ci.split("- name: Validate Docker Compose configuration", 1)[1].split("- name:", 1)[0]
+        self.assertIn('POSTGRES_PASSWORD="$(openssl rand -hex 32)"', validation)
+        self.assertLess(validation.index("export POSTGRES_PASSWORD"), validation.index("docker compose"))
+        self.assertEqual(validation.count("config --quiet"), 2)
         self.assertIn("deploy/docker-compose.ci.yml", ci)
         install_index = ci.index("npm ci --no-audit --no-fund")
         canary_test_index = ci.index(

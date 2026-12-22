@@ -108,6 +108,23 @@ def test_root_example_covers_compose_and_residential_sync() -> None:
     }
 
     assert expected_names <= values.keys()
+    assert values["POSTGRES_PASSWORD"] == ""
+
+
+def test_compose_requires_private_database_credentials() -> None:
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    postgres = compose.split("\n  postgres:\n", maxsplit=1)[1].split(
+        "\n  api:\n",
+        maxsplit=1,
+    )[0]
+    password = "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    database_url = (
+        f"postgresql+psycopg://spyboxd:{password}@postgres:5432/spyboxd"
+    )
+
+    assert compose.count(password) == 3
+    assert compose.count(f"DATABASE_URL: {database_url}") == 2
+    assert "\n    ports:" not in postgres
 
 
 def test_tmdb_example_stays_within_the_runner_limit() -> None:
