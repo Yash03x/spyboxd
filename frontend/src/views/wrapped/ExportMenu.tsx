@@ -81,7 +81,7 @@ function catalogueCsv(data: WrappedReport) {
   const films = years.map(y => new Map(y.evidence.map(f => [f.movie_id, f.rating])));
   return toCsv(['Profile', 'Diary year', 'Film', 'Release year', 'Letterboxd film ID', 'TMDB',
     'Watches', 'First watch', 'Last watch', 'Rating', 'Minutes', ...keys.map(traitName), 'Origin source', 'Genre source', 'Language source', 'Runtime source', 'No spoken language', 'Theme evidence',
-    'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years', 'Runtime basis', 'Catalogue status'],
+    'Matching watches by measure', 'Film measures', 'In both years', 'Rated in both years', 'Runtime basis', 'Catalogue status', 'Incomplete film checks'],
   years.flatMap((y, index) => y.evidence.map(f => [
     data.group.length ? data.group.join(' / ') : data.subject, y.year, f.title, f.year, f.letterboxd_id,
     f.tmdb_url, f.watches, f.first, f.last, f.rating, f.minutes,
@@ -101,6 +101,7 @@ function catalogueCsv(data: WrappedReport) {
     f.runtime_basis ?? '',
     data.catalogue?.checkpoint?.changes?.[f.movie_id]?.join(' | ') ??
       (data.catalogue?.checkpoint?.changes ? 'unchanged' : 'not checked'),
+    data.catalogue?.intake?.[f.movie_id] ?? '',
   ])));
 }
 
@@ -144,8 +145,8 @@ export function ExportMenu({ data, chapter }: { data: WrappedReport; chapter?: S
         <h2 id={titleId}>Export {data.current.year} Wrapped</h2>
         <button type="button" aria-label="Close exports" onClick={() => dialog.current?.close()}><X size={20} aria-hidden /></button>
       </header>
-      {['changed', 'unavailable'].includes(data.catalogue?.checkpoint?.status ?? '') &&
-        <p role="alert">This report has unverified catalogue changes. Review the film credits before sharing.</p>}
+      {(Object.keys(data.catalogue?.intake ?? {}).length > 0 || ['changed', 'unavailable'].includes(data.catalogue?.checkpoint?.status ?? '')) &&
+        <p role="alert">Some film checks are incomplete or credits changed. Review them before sharing.</p>}
       <p>Share a portrait recap without profile names or film titles.</p>
       <button type="button" disabled={!data.current.watches} onClick={() => save('png')}>Download share card (PNG)</button>
       {chapter && <button type="button" onClick={() => save('png', chapter)}>Download this chapter (PNG)</button>}

@@ -487,3 +487,28 @@ test('catalogue changes show once per title, follow exports and clear on a verif
   await expect(view.getByText(/Catalogue unchanged · 7 distinct films/)).toBeVisible();
   await expect(view.getByText(/Review catalogue changes/)).toHaveCount(0);
 });
+
+
+test('pending film checks are visible before export even without a checkpoint', async ({ page }) => {
+  await installApiMocks(page);
+  await page.route('**/api/wrapped?**', route => {
+    const data = wrappedFixture(new URL(route.request().url()));
+    return route.fulfill({ json: { ...data, catalogue: {
+      reviews: 'pinned', rules: 'example', intake: { 1: 'review', 2: 'pending' },
+    } } });
+  });
+  await page.goto(wrapped + '&subject=alpha&chapter=stats');
+  const view = report(page);
+  await view.getByText('Incomplete film checks · 2').click();
+  await expect(view.getByText('Verification pending')).toBeVisible();
+  await expect(view.getByText('Needs review', { exact: true })).toBeVisible();
+  await view.getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Export 2026 Wrapped' });
+  await expect(dialog.getByRole('alert')).toContainText('before sharing');
+  const pending = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: /Contributing films/ }).click();
+  const csv = await readFile(await (await pending).path(), 'utf8');
+  expect(csv).toContain('Incomplete film checks');
+  expect(csv).toContain('"pending"');
+  expect(csv).toContain('"review"');
+});

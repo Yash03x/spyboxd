@@ -589,6 +589,12 @@ class Movie(Base):
     tmdb_lookup_attempted_at = Column(DateTime(timezone=True), nullable=True)
     tmdb_lookup_expires_at = Column(DateTime(timezone=True), nullable=True)
     tmdb_lookup_key = Column(String(64), nullable=True)
+    # NULL is historical, not pending. Only the import resolver enrolls a film.
+    intake_status = Column(String(16), nullable=True)
+    intake_attempts = Column(Integer, nullable=True)
+    intake_next_at = Column(DateTime(timezone=True), nullable=True)
+    intake_checked_at = Column(DateTime(timezone=True), nullable=True)
+    intake_issues = Column(_json_type(), nullable=True)
     first_seen_profile_sync_id = Column(
         BigInteger,
         ForeignKey("profile_syncs.id", ondelete="SET NULL"),
@@ -651,6 +657,8 @@ class Movie(Base):
         Index("ix_movies_normalized_title_year", "normalized_title", "release_year"),
         Index("ix_movies_letterboxd_slug", "letterboxd_slug"),
         Index("ix_movies_tmdb_lookup_expires_at", "tmdb_lookup_expires_at"),
+        Index("ix_movies_intake_due", "intake_status", "intake_next_at",
+              postgresql_where=sql_text("intake_status IS NOT NULL")),
     )
 
 class Rating(Base):

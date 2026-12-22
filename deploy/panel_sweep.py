@@ -55,6 +55,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 # the sweep fails on anything reaching a session that is not named here or
 # swept below.
 EXCLUDED: Dict[str, str] = {
+    "film_intake_review.requeue": "writes a scoped retry; covered by the admin authorization and verification tests",
     "anime_export.import_snapshot": "writes private personal exports; parser and owner-scoped route tests cover this",
     "anime_export.save_snapshot": "private snapshot publication shared by XML and MAL sync; covered by isolation and atomic-publication tests",
     "anime_export.compare_snapshots": "requires two authenticated owner-scoped snapshots; covered by private comparison and browser tests",

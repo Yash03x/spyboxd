@@ -7,12 +7,12 @@ surface uses, so an untracked username is a 403 before any query runs.
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy.orm import Session
 
-from auth import ClerkUser, get_current_user
+from auth import ClerkUser, get_admin_user, get_current_user
 from database.connection import get_db
 from database.models import Profile
 from services.data_health import (
@@ -27,6 +27,7 @@ from services.data_health import (
     build_request_latency,
     build_watch_event_freshness,
 )
+from services.film_intake_review import build_film_intake, requeue
 from services.films import (
     build_atlas,
     build_collections,
@@ -270,6 +271,34 @@ def get_availability(
 # --------------------------------------------------------------------------
 # 06 Data
 # --------------------------------------------------------------------------
+
+
+@router.get("/data-health/film-intake")
+def get_film_intake(
+    response: Response,
+    profiles: Optional[List[str]] = Query(default=None),
+    state: Literal["all", "pending", "review", "verified"] = "all",
+    offset: int = Query(default=0, ge=0, le=1000000),
+    limit: int = Query(default=10, ge=1, le=25),
+    db: Session = Depends(get_db),
+    user: ClerkUser = Depends(get_admin_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return build_film_intake(db, _selected_profiles(db, user, profiles), state=state, offset=offset, limit=limit)
+
+
+@router.post("/data-health/film-intake/{movie_id}/retry", status_code=202)
+def retry_film_intake(
+    response: Response,
+    movie_id: int = Path(gt=0, le=2**63 - 1),
+    profiles: Optional[List[str]] = Query(default=None),
+    db: Session = Depends(get_db),
+    user: ClerkUser = Depends(get_admin_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    if not requeue(db, _selected_profiles(db, user, profiles), movie_id):
+        raise HTTPException(status_code=404, detail="No eligible film in this selection")
+    return {"status": "queued"}
 
 
 @router.get("/data-health/ledger")

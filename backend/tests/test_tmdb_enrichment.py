@@ -100,7 +100,7 @@ class FakeSelectionSession:
 
 
 def _candidates(rows):
-    return [(*r[:6], r[6].get("_spyboxd"), *r[7:], None, None, None, None, None) for r in rows]
+    return [(*r[:6], r[6].get("_spyboxd"), *r[7:], None, None, None, None, None, None) for r in rows]
 
 
 class FakeIdentityConflictSession:

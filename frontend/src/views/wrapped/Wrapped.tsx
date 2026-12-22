@@ -84,6 +84,25 @@ function usePrintMode() {
 }
 
 function CatalogueNotice({ data }: { data: WrappedReport }) {
+  const intake = Object.entries(data.catalogue?.intake ?? {});
+  if (!intake.length) return <CheckpointNotice data={data} />;
+  const films = new Map([...data.previous.evidence, ...data.current.evidence].map(f => [f.movie_id, f]));
+  return <>
+    <details className={styles.detail}>
+      <summary>Incomplete film checks · {count(intake.length)}</summary>
+      <p>Watches count even when some credits or themes are unknown. Check these titles before sharing.</p>
+      <ul className={styles.list}>
+        {intake.map(([id, state]) => {
+          const film = films.get(Number(id));
+          return film ? <li key={id}><span>{title(film)}<small>{state === 'review' ? 'Needs review' : 'Verification pending'}</small></span></li> : null;
+        })}
+      </ul>
+    </details>
+    <CheckpointNotice data={data} />
+  </>;
+}
+
+function CheckpointNotice({ data }: { data: WrappedReport }) {
   const check = data.catalogue?.checkpoint;
   if (check?.status === 'unavailable') {
     return <p role="alert" className={styles.sheet}>The catalogue checkpoint could not be verified. Review the metadata before sharing.</p>;

@@ -129,6 +129,7 @@ export interface WrappedYear {
 export interface WrappedReport {
   catalogue?: {
     rules: string; reviews: 'pinned' | 'provider_only' | 'unverified';
+    intake?: Record<string, 'pending' | 'review'>;
     checkpoint?: { status: 'not_configured' | 'unavailable' | 'changed' | 'unchanged';
       checked?: number; changes?: Record<string, string[]> };
   };

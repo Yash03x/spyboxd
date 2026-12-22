@@ -25,6 +25,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 from database.connection import engine
 from scripts.audit_data_quality import CHECKS, catalogue_audit
 from services.content_traits import FILM_REVIEWS, REVIEW_STATUS, THEME_RULES, _REVIEW_PATH
+from services.film_intake import in_scope
+from database.models import Movie
 from services.wrapped import _films
 
 from services.catalogue_checkpoint import (
@@ -75,6 +77,11 @@ def gather(db, year, today):
          ORDER BY m.id
     """)).mappings().all()
     titles = [r["id"] for r in metadata]
+    # Archived/private-only films are deliberately ineligible for automatic
+    # checks. An unrelated old queue entry must not block a release forever.
+    failures["new_films_pending_review"] = db.query(Movie.id).filter(
+        Movie.intake_status.isnot(None), Movie.intake_status != "verified", in_scope(scope),
+    ).count()
     records, gaps, issues = {}, Counter(), Counter()
     seen = set()
     for start in range(0, len(titles), 500):

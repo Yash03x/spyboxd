@@ -571,3 +571,20 @@ def test_catalogue_checkpoint_compares_only_subject_titles_and_hides_fingerprint
     assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
     pointer.write_text(json.dumps({"edition": "../unsafe", "digest": "0" * 64}))
     assert run(service)["catalogue"]["checkpoint"] == {"status": "unavailable"}
+
+
+def test_incomplete_checks_follow_diary_scope_not_peer_visibility(diary):
+    service, add = diary
+    add(1, 1, 4)
+    add(1, 1, 3.5, "2025-12-31")
+    add(2, 2, 4)
+    service.db.get(Movie, 1).intake_status = "retry"
+    service.db.get(Movie, 2).intake_status = "review"
+    service.db.get(Movie, 2).intake_issues = ["source_missing"]
+    service.db.flush()
+    assert run(service)["catalogue"]["intake"] == {"1": "pending"}
+    group = build_wrapped(service, None, 2026, today=date(2026, 1, 1), group=True, profiles=["alpha", "bravo"])
+    assert group["catalogue"]["intake"] == {"1": "pending", "2": "review"}
+    service.db.get(Movie, 1).intake_status = "verified"
+    service.db.flush()
+    assert not run(service)["catalogue"]["intake"]

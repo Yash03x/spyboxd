@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import FilmIntakePanel from './FilmIntakePanel';
 import { useQuery } from '@tanstack/react-query';
 
 import Panel from '../../components/terminal/Panel';
@@ -233,6 +234,7 @@ export default function MissingTab({
           />
         )}
       </Panel>
+      <FilmIntakePanel profiles={profiles} selectionLoading={selectionLoading} />
     </>
   );
 }

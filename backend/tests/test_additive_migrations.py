@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REVISION = "20260313_0001"
 FOUNDATION_REVISION = "20260728_0002"
 BACKFILL_REVISION = "20260728_0003"
-HEAD_REVISION = "20261221_0024"
+HEAD_REVISION = "20261222_0025"
 TEST_DATABASE_NAME_PATTERN = re.compile(r"(?:^|[_-])(?:ci|test|testing)(?:$|[_-])")
 TEST_SCHEMA_NAME_PATTERN = re.compile(r"^spyboxd_migration_test_[0-9a-f]{24}$")
 
@@ -105,7 +105,10 @@ class AdditiveMigrationContractTests(unittest.TestCase):
 
         self.assertEqual(script.get_heads(), [HEAD_REVISION])
         self.assertEqual(
-            script.get_revision(HEAD_REVISION).down_revision, "20261003_0023"
+            script.get_revision(HEAD_REVISION).down_revision, "20261221_0024"
+        )
+        self.assertEqual(
+            script.get_revision("20261221_0024").down_revision, "20261003_0023"
         )
         self.assertEqual(script.get_revision("20261003_0023").down_revision, "20261003_0022")
         self.assertEqual(script.get_revision("20261003_0022").down_revision, "20261003_0021")
@@ -257,6 +260,7 @@ class AdditiveMigrationContractTests(unittest.TestCase):
                 "tmdb_lookup_attempted_at",
                 "tmdb_lookup_expires_at",
                 "tmdb_lookup_key",
+                "intake_status", "intake_attempts", "intake_next_at", "intake_checked_at", "intake_issues",
             },
             "profile_films": {
                 "profile_id",
