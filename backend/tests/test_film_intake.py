@@ -185,6 +185,20 @@ def test_conflicting_owner_rolls_back_both_slug_promotion_and_details(arrival):
     assert db.get(MovieEnrichment, mid) is None
 
 
+@pytest.mark.parametrize("error", [intake.ProviderResponseTooLarge, intake.TMDBResponseTooLarge])
+def test_oversized_resource_needs_review_without_provider_pause(arrival, monkeypatch, error):
+    db, mid, client, factory = arrival
+    before = _events(db)
+    monkeypatch.setattr(intake, "_lookup", Mock(side_effect=error("too large")))
+    with factory() as claim_db:
+        claim = intake._claim(claim_db, datetime.now(timezone.utc))
+    assert intake._process(factory, client, claim) == ("review", False)
+    db.expire_all()
+    assert db.get(Movie, mid).intake_issues == ["invalid_data"]
+    assert db.get(MovieEnrichment, mid) is None
+    assert _events(db) == before
+
+
 def test_rate_limit_backoff_no_secrets_no_storm(arrival, caplog):
     db, mid, client, factory = arrival
     response = requests.Response()

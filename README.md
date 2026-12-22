@@ -350,6 +350,11 @@ items. It sends a film slug or numeric permalink to Letterboxd and public
 IDs to TMDB in separate sessions, never diary entries or account names.
 Requests run outside the import transaction. Failed lookups back off and
 stalled claims can be reclaimed. A blocked service pauses further lookups.
+For film identity and TMDB lookups, the client limits responses to 2 MiB
+after decoding and bounds transfer time. An oversized response sends that
+film to review without pausing unrelated lookups or reverting its watch.
+TMDB redirects are rejected; Letterboxd redirects must stay on canonical
+film paths.
 Configure the official TMDB API, region, language and cache duration locally.
 
 - A page cross-link must agree with the film identity, title, year and typed

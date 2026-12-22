@@ -19,6 +19,7 @@ if str(BACKEND_DIR) not in sys.path:
 from database.models import Movie
 from services.tmdb_client import (
     DETAIL_APPEND_ENDPOINTS,
+    MAX_TMDB_RESPONSE_BYTES,
     TMDBClient,
     TMDBConfigurationError,
     TMDBRequestError,
@@ -36,14 +37,23 @@ from services.tmdb_enrichment import (
 
 
 class FakeResponse:
-    def __init__(self, status_code, payload, *, headers=None):
+    def __init__(self, status_code, payload, *, headers=None, body=None):
         self.status_code = status_code
         self._payload = payload
         self.headers = headers or {}
         self.ok = status_code < 400
+        self._body = body if body is not None else json.dumps(payload).encode("utf-8")
+        self.closed = False
 
     def json(self):
         return self._payload
+
+    def iter_content(self, chunk_size):
+        for offset in range(0, len(self._body), chunk_size):
+            yield self._body[offset : offset + chunk_size]
+
+    def close(self):
+        self.closed = True
 
 
 class FakeHTTPSession:
@@ -52,13 +62,11 @@ class FakeHTTPSession:
         self.responses = list(responses)
         self.calls = []
 
-    def get(self, url, *, params, timeout, allow_redirects):
-        self.calls.append({
-            "url": url,
-            "params": dict(params),
-            "timeout": timeout,
-            "allow_redirects": allow_redirects,
-        })
+    def get(self, url, *, params, timeout, stream, allow_redirects, hooks):
+        self.calls.append(
+            {"url": url, "params": dict(params), "timeout": timeout, "stream": stream,
+             "allow_redirects": allow_redirects, "hooks": hooks}
+        )
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
             raise response
@@ -172,7 +180,8 @@ class TMDBClientTests(unittest.TestCase):
             TMDBClient()
 
     def test_bearer_auth_and_appended_detail_request(self):
-        session = FakeHTTPSession([FakeResponse(200, {"id": 11})])
+        response = FakeResponse(200, {"id": 11})
+        session = FakeHTTPSession([response])
         client = TMDBClient(bearer_token="read-token", session=session)
 
         payload = client.get_movie_details(11)
@@ -181,6 +190,8 @@ class TMDBClientTests(unittest.TestCase):
         self.assertEqual(session.headers["Authorization"], "Bearer read-token")
         self.assertEqual(session.calls[0]["params"]["append_to_response"], DETAIL_APPEND_ENDPOINTS)
         self.assertNotIn("api_key", session.calls[0]["params"])
+        self.assertTrue(session.calls[0]["stream"])
+        self.assertTrue(response.closed)
         self.assertFalse(session.calls[0]["allow_redirects"])
 
     def test_redirect_response_is_rejected_without_a_second_request(self):
@@ -201,6 +212,29 @@ class TMDBClientTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 302)
         self.assertEqual(len(session.calls), 1)
         self.assertFalse(session.calls[0]["allow_redirects"])
+
+    def test_interrupted_stream_is_retried_and_closed(self):
+        interrupted = FakeResponse(200, {})
+        interrupted.iter_content = Mock(side_effect=requests.ConnectionError("interrupted"))
+        session = FakeHTTPSession([interrupted, FakeResponse(200, {"id": 11})])
+        client = TMDBClient(bearer_token="read-token", session=session, sleeper=Mock(), max_retries=1)
+        self.assertEqual(client.get_movie_details(11)["id"], 11)
+        self.assertTrue(interrupted.closed)
+        self.assertEqual(len(session.calls), 2)
+
+    def test_oversized_response_is_rejected_before_json_parsing(self):
+        response = FakeResponse(
+            200,
+            {"id": 11},
+            headers={"Content-Length": str(MAX_TMDB_RESPONSE_BYTES + 1)},
+        )
+        session = FakeHTTPSession([response])
+        client = TMDBClient(bearer_token="read-token", session=session)
+
+        with self.assertRaisesRegex(TMDBRequestError, "size limit"):
+            client.get_movie_details(11)
+
+        self.assertTrue(response.closed)
 
     def test_v3_key_is_sent_as_query_parameter(self):
         session = FakeHTTPSession([FakeResponse(200, {"results": []})])
