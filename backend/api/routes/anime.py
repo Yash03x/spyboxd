@@ -88,7 +88,7 @@ def get_anime(
     result = snapshot_response(db, owner.id, snapshot_id=snapshot_id, today=_today(timezone))
     if snapshot_id and result["snapshot"] is None:
         raise HTTPException(status_code=404, detail="No such snapshot in your Anime workspace.")
-    return add_metadata(db, result)
+    return add_metadata(db, result, owner_id=owner.id)
 
 
 @router.post("/import")
@@ -112,4 +112,4 @@ def post_anime_import(
         file.file.close()
     return {"created": created, "imported_snapshot_id": snapshot.id,
             "message": "Anime export imported privately." if created else "This export was already imported; no duplicate data was added.",
-            **add_metadata(db, snapshot_response(db, owner.id, today=today))}
+            **add_metadata(db, snapshot_response(db, owner.id, today=today), owner_id=owner.id)}

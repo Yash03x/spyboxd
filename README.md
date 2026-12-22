@@ -597,6 +597,9 @@ snapshot. Backfill/resume it with:
 .venv/bin/python scripts/enrich_anime.py --limit 2000
 ```
 
+The payload cache stays globally deduplicated, but this job publishes visibility
+per owner and title. New titles remain missing until selected by the job, while
+a new snapshot immediately revokes visibility for titles no longer on that list.
 Only public numeric MAL title IDs are sent to AniList's public catalogue API.
 No username, scores, progress, dates or XML are sent. Batches are limited to 40
 IDs and spaced at least 3.1 seconds apart, below its temporarily reduced rate

@@ -1,5 +1,5 @@
 """Synthetic MAL exports only; no personal attachment belongs in git."""
-from datetime import date
+from datetime import date, datetime, timezone
 import gzip
 from xml.sax.saxutils import escape
 
@@ -13,7 +13,10 @@ from sqlalchemy.pool import StaticPool
 from api.routes.anime import router
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
-from database.models import AppUser, PersonalAnimeImport, AnimeMetadataCache, PersonalAnimeSync
+from database.models import (
+    AppUser, PersonalAnimeImport, AnimeMetadataCache, AnimeMetadataPublication,
+    PersonalAnimeSync,
+)
 from services.anime_export import (
     AnimeImportError, MAX_UPLOAD_BYTES, MAX_XML_BYTES, import_snapshot, parse_export,
     snapshot_response, summarize,
@@ -118,6 +121,7 @@ def db():
     AppUser.__table__.create(engine)
     PersonalAnimeImport.__table__.create(engine)
     AnimeMetadataCache.__table__.create(engine)
+    AnimeMetadataPublication.__table__.create(engine)
     PersonalAnimeSync.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
         session.add_all([AppUser(id=1, clerk_user_id='owner', primary_profile_required=False), AppUser(id=2, clerk_user_id='other', primary_profile_required=False)])
@@ -146,6 +150,30 @@ def test_imports_are_private_idempotent_and_preserve_history(db):
     with pytest.raises(AnimeImportError):
         import_snapshot(db, owner, xml_export(user_total_anime='9'), 'truncated.xml')
     assert db.query(PersonalAnimeImport).count() == 2
+
+
+def test_new_snapshot_revokes_only_removed_owner_metadata_publications(db):
+    owner = db.get(AppUser, 1)
+    import_snapshot(db, owner, xml_export([{}, {}]), 'first.xml')
+    now = datetime(2026, 10, 3, tzinfo=timezone.utc)
+    db.add_all([
+        AnimeMetadataCache(mal_id=1, payload={}, attempted_at=now),
+        AnimeMetadataCache(mal_id=2, payload={}, attempted_at=now),
+    ])
+    db.flush()
+    db.add_all([
+        AnimeMetadataPublication(user_id=1, mal_id=1),
+        AnimeMetadataPublication(user_id=1, mal_id=2),
+        AnimeMetadataPublication(user_id=2, mal_id=1),
+    ])
+    db.commit()
+
+    import_snapshot(db, owner, xml_export([{'series_animedb_id': '2'}]), 'second.xml')
+
+    publications = db.query(AnimeMetadataPublication).order_by(
+        AnimeMetadataPublication.user_id, AnimeMetadataPublication.mal_id
+    ).all()
+    assert [(row.user_id, row.mal_id) for row in publications] == [(1, 2), (2, 1)]
 
 
 def test_routes_enforce_auth_owner_scope_even_for_admin_and_disabled_users(db):

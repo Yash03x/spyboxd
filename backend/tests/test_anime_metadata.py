@@ -6,11 +6,11 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from database.models import AnimeMetadataCache
+from database.models import AppUser, AnimeMetadataCache, AnimeMetadataPublication
 from services.anime_metadata import (
     AniListClient, MetadataError, add_metadata, build_taste, duration_minutes,
     normalize_anilist, normalize_metadata, normalize_mal_metadata, refresh_title,
-    safe_anilist_tags,
+    reconcile_metadata_publications, safe_anilist_tags,
 )
 
 
@@ -208,22 +208,39 @@ def test_empty_and_unknown_metadata_do_not_invent_preferences():
     assert result['runtime_titles'] == 0
 
 
-def test_cached_metadata_cannot_modify_snapshot_and_failures_preserve_good_data():
+def test_cached_metadata_requires_owner_publication_and_preserves_good_data():
     engine = create_engine('sqlite:///:memory:')
+    AppUser.__table__.create(engine)
     AnimeMetadataCache.__table__.create(engine)
+    AnimeMetadataPublication.__table__.create(engine)
     now = datetime(2026, 10, 3, tzinfo=timezone.utc)
     with Session(engine) as db:
-        db.add(AnimeMetadataCache(mal_id=1, payload=normalize_anilist(public_row()), fetched_at=now-timedelta(days=10), attempted_at=now))
+        db.add_all([
+            AppUser(id=1, clerk_user_id='owner', primary_profile_required=False),
+            AppUser(id=2, clerk_user_id='other', primary_profile_required=False),
+            AnimeMetadataCache(mal_id=1, payload=normalize_anilist(public_row()), fetched_at=now-timedelta(days=10), attempted_at=now),
+        ])
+        db.flush()
+        db.add(AnimeMetadataPublication(user_id=1, mal_id=1))
         db.commit()
         response = {'snapshot': {'id': 1}, 'entries': [entry(metadata=None), entry(2, metadata=None)]}
         original = deepcopy(response)
-        result = add_metadata(db, response, now=now)
+        result = add_metadata(db, response, owner_id=1, now=now)
         assert response == original
         assert result['metadata_coverage']['enriched'] == 1
         assert result['metadata_coverage']['missing'] == 1
         assert result['metadata_coverage']['stale'] == 1
         assert result['entries'][0]['metadata']['source'] == 'AniList'
-        assert add_metadata(db, {'snapshot': None}) == {'snapshot': None}
+        hidden = add_metadata(db, response, owner_id=2, now=now)
+        assert [row['metadata'] for row in hidden['entries']] == [None, None]
+        assert hidden['metadata_coverage']['enriched'] == 0
+        assert hidden['metadata_coverage']['missing'] == 2
+        assert hidden['metadata_coverage']['oldest_fetched_at'] is None
+        assert hidden['metadata_coverage']['latest_fetched_at'] is None
+        reconcile_metadata_publications(db, {1: {1}, 2: {1}}, {1})
+        db.commit()
+        assert add_metadata(db, response, owner_id=2, now=now)['metadata_coverage']['enriched'] == 1
+        assert add_metadata(db, {'snapshot': None}, owner_id=1) == {'snapshot': None}
         class Failed:
             def get(self, _):
                 raise MetadataError('HTTP 504', 504)

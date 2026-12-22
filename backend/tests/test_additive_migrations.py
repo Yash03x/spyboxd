@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REVISION = "20260313_0001"
 FOUNDATION_REVISION = "20260728_0002"
 BACKFILL_REVISION = "20260728_0003"
-HEAD_REVISION = "20261222_0025"
+HEAD_REVISION = "20261222_0026"
 TEST_DATABASE_NAME_PATTERN = re.compile(r"(?:^|[_-])(?:ci|test|testing)(?:$|[_-])")
 TEST_SCHEMA_NAME_PATTERN = re.compile(r"^spyboxd_migration_test_[0-9a-f]{24}$")
 
@@ -104,8 +104,9 @@ class AdditiveMigrationContractTests(unittest.TestCase):
         script = ScriptDirectory.from_config(config)
 
         self.assertEqual(script.get_heads(), [HEAD_REVISION])
+        self.assertEqual(script.get_revision(HEAD_REVISION).down_revision, "20261222_0025")
         self.assertEqual(
-            script.get_revision(HEAD_REVISION).down_revision, "20261221_0024"
+            script.get_revision("20261222_0025").down_revision, "20261221_0024"
         )
         self.assertEqual(
             script.get_revision("20261221_0024").down_revision, "20261003_0023"
@@ -198,6 +199,7 @@ class AdditiveMigrationContractTests(unittest.TestCase):
             "personal_anime_imports",
             "personal_anime_syncs",
             "anime_metadata_cache",
+            "anime_metadata_publications",
         }
         self.assertTrue(expected_tables.issubset(Base.metadata.tables))
 
@@ -321,9 +323,28 @@ class AdditiveMigrationContractTests(unittest.TestCase):
                 "status",
                 "fulfilled_profile_id",
             },
+            "anime_metadata_publications": {
+                "user_id",
+                "mal_id",
+                "published_at",
+            },
         }
         for table_name, columns in expected_columns.items():
             self.assertTrue(columns.issubset(Base.metadata.tables[table_name].c.keys()))
+
+        publications = Base.metadata.tables["anime_metadata_publications"]
+        self.assertEqual(
+            {column.name for column in publications.primary_key.columns},
+            {"user_id", "mal_id"},
+        )
+        publication_foreign_keys = {
+            foreign_key.parent.name: (foreign_key.target_fullname, foreign_key.ondelete)
+            for foreign_key in publications.foreign_keys
+        }
+        self.assertEqual(publication_foreign_keys, {
+            "user_id": ("app_users.id", "CASCADE"),
+            "mal_id": ("anime_metadata_cache.mal_id", "CASCADE"),
+        })
 
         expected_unique_constraints = {
             "profile_syncs": {"unique_profile_sync_fingerprint"},
