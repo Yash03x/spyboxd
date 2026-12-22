@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REVISION = "20260313_0001"
 FOUNDATION_REVISION = "20260728_0002"
 BACKFILL_REVISION = "20260728_0003"
-HEAD_REVISION = "20261222_0025"
+HEAD_REVISION = "20261222_0026"
 TEST_DATABASE_NAME_PATTERN = re.compile(r"(?:^|[_-])(?:ci|test|testing)(?:$|[_-])")
 TEST_SCHEMA_NAME_PATTERN = re.compile(r"^spyboxd_migration_test_[0-9a-f]{24}$")
 
@@ -104,8 +104,9 @@ class AdditiveMigrationContractTests(unittest.TestCase):
         script = ScriptDirectory.from_config(config)
 
         self.assertEqual(script.get_heads(), [HEAD_REVISION])
+        self.assertEqual(script.get_revision(HEAD_REVISION).down_revision, "20261222_0025")
         self.assertEqual(
-            script.get_revision(HEAD_REVISION).down_revision, "20261221_0024"
+            script.get_revision("20261222_0025").down_revision, "20261221_0024"
         )
         self.assertEqual(
             script.get_revision("20261221_0024").down_revision, "20261003_0023"
@@ -198,6 +199,7 @@ class AdditiveMigrationContractTests(unittest.TestCase):
             "personal_anime_imports",
             "personal_anime_syncs",
             "anime_metadata_cache",
+            "anime_metadata_publications",
         }
         self.assertTrue(expected_tables.issubset(Base.metadata.tables))
 
@@ -321,9 +323,28 @@ class AdditiveMigrationContractTests(unittest.TestCase):
                 "status",
                 "fulfilled_profile_id",
             },
+            "anime_metadata_publications": {
+                "user_id",
+                "mal_id",
+                "published_at",
+            },
         }
         for table_name, columns in expected_columns.items():
             self.assertTrue(columns.issubset(Base.metadata.tables[table_name].c.keys()))
+
+        publications = Base.metadata.tables["anime_metadata_publications"]
+        self.assertEqual(
+            {column.name for column in publications.primary_key.columns},
+            {"user_id", "mal_id"},
+        )
+        publication_foreign_keys = {
+            foreign_key.parent.name: (foreign_key.target_fullname, foreign_key.ondelete)
+            for foreign_key in publications.foreign_keys
+        }
+        self.assertEqual(publication_foreign_keys, {
+            "user_id": ("app_users.id", "CASCADE"),
+            "mal_id": ("anime_metadata_cache.mal_id", "CASCADE"),
+        })
 
         expected_unique_constraints = {
             "profile_syncs": {"unique_profile_sync_fingerprint"},
@@ -475,6 +496,25 @@ class AdditiveMigrationPostgresTests(unittest.TestCase):
         cls._snapshot_legacy_application_reads()
         cls._upgrade("20260730_0008")
         cls._seed_pre_identity_app_user()
+        cls._upgrade("20261222_0025")
+        with cls.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO personal_anime_imports
+                    (user_id, source_hash, filename, mal_username, mal_user_id, payload)
+                VALUES
+                    (4001, 'first', 'old.xml', 'fixture', 5,
+                     jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('mal_id', 1)))),
+                    (4001, 'latest', 'latest.xml', 'fixture', 5,
+                     jsonb_build_object('entries', jsonb_build_array(
+                         jsonb_build_object('mal_id', 2), jsonb_build_object('mal_id', 3),
+                         jsonb_build_object('mal_id', 4))))
+            """))
+            connection.execute(text("""
+                INSERT INTO anime_metadata_cache (mal_id, payload, fetched_at, attempted_at)
+                VALUES (1, jsonb_build_object('source', 'fixture'), now(), now()),
+                       (2, jsonb_build_object('source', 'fixture'), now(), now()),
+                       (3, '{}', NULL, now())
+            """))
         cls._upgrade(HEAD_REVISION)
 
     @classmethod
@@ -835,6 +875,13 @@ class AdditiveMigrationPostgresTests(unittest.TestCase):
                     """
                 )
             )
+
+    def test_upgrade_preserves_only_latest_owner_coverage(self) -> None:
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.execute(text(
+                "SELECT user_id, mal_id FROM anime_metadata_publications"
+            )).all(), [(4001, 2)])
+            self.assertEqual(connection.scalar(text("SELECT count(*) FROM personal_anime_imports")), 2)
 
     def test_backfill_is_complete_without_changing_legacy_cardinality(self) -> None:
         with self.engine.connect() as connection:

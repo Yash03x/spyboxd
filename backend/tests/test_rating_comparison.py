@@ -796,14 +796,15 @@ def test_route_honours_the_limit_query_parameter(database: Session, client) -> N
     assert rejected.status_code == 422
 
 
-def test_route_refuses_an_untracked_profile(database: Session, client) -> None:
+def test_route_hides_an_untracked_profile(database: Session, client) -> None:
     _profile(database, "subject")
     user = _tracked_user(database, None)
     backend_main.app.dependency_overrides[backend_main.get_current_user] = lambda: user
 
     response = client().get("/api/profiles/subject/rating-comparison")
 
-    assert response.status_code == 403
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Profile not found"}
 
 
 def test_the_group_average_reports_its_own_denominator(database: Session) -> None:
