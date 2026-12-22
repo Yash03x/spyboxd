@@ -5,7 +5,11 @@ from typing import Dict, Optional
 from sqlalchemy.orm import Session
 
 from database.models import Movie
-from services.import_contracts import MovieIdentity, normalize_letterboxd_url
+from services.import_contracts import (
+    MovieIdentity,
+    normalize_letterboxd_film_url,
+    normalize_letterboxd_url,
+)
 
 
 def _usable_poster_url(value: Optional[str]) -> Optional[str]:
@@ -48,7 +52,7 @@ class MovieResolver:
                 title=identity.title,
                 normalized_title=identity.normalized_title,
                 release_year=identity.release_year,
-                letterboxd_url=normalize_letterboxd_url(identity.letterboxd_url),
+                letterboxd_url=normalize_letterboxd_film_url(identity.letterboxd_url),
                 poster_url=_usable_poster_url(identity.poster_url),
                 first_seen_profile_sync_id=self.profile_sync_id,
                 last_seen_profile_sync_id=self.profile_sync_id,
@@ -155,8 +159,11 @@ class MovieResolver:
         # Every source funnels through the resolver, so normalising here keeps
         # relative hrefs (data-item-link is site-relative) from reaching the
         # database and rendering as in-app links.
-        identity_url = normalize_letterboxd_url(identity.letterboxd_url)
-        if identity_url and (not movie.letterboxd_url or movie.letterboxd_url.startswith("/")):
+        identity_url = normalize_letterboxd_film_url(identity.letterboxd_url)
+        stored_url = normalize_letterboxd_film_url(movie.letterboxd_url)
+        if movie.letterboxd_url != stored_url:
+            movie.letterboxd_url = stored_url
+        if identity_url and not movie.letterboxd_url:
             movie.letterboxd_url = identity_url
         identity_poster = _usable_poster_url(identity.poster_url)
         if identity_poster and (

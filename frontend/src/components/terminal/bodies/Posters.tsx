@@ -3,6 +3,7 @@
 import { Film } from 'lucide-react';
 import Image from 'next/image';
 import React from 'react';
+import { canonicalLetterboxdFilmUrl } from '../../../lib/letterboxd';
 
 export interface PosterDatum {
   title: string;
@@ -55,42 +56,45 @@ export function PosterSlot({ url, alt }: { url?: string | null; alt: string }) {
 export default function Posters({ items }: { items: PosterDatum[] }) {
   return (
     <div>
-      {items.map((item, index) => (
-        <div
-          key={`${item.title}-${index}`}
-          className="grid items-center gap-3 border-b border-term-rule2 px-[var(--panel-inset)] py-2 hover:bg-term-panelhd"
-          style={{ gridTemplateColumns: '32px minmax(0,1fr) fit-content(36%)', opacity: item.dim ? 0.55 : 1 }}
-        >
-          <PosterSlot url={item.posterUrl} alt={item.title} />
-          <span className="min-w-0">
-            <span className="block font-term-sans text-sm font-medium text-term-ink">
-              {item.href ? (
-                <a href={item.href} target="_blank" rel="noreferrer">
-                  {item.title}
-                </a>
-              ) : (
-                item.title
-              )}
-            </span>
-            {item.sub !== undefined ? (
-              <span className="mt-[2px] block text-xs text-term-muted">{item.sub}</span>
-            ) : null}
-          </span>
-          <span className="text-right">
-            {item.right !== undefined ? (
-              <span
-                className="terminal-num block text-sm"
-                style={{ color: item.tone ?? 'var(--ink)' }}
-              >
-                {item.right}
+      {items.map((item, index) => {
+        const href = canonicalLetterboxdFilmUrl(item.href);
+        return (
+          <div
+            key={`${item.title}-${index}`}
+            className="grid items-center gap-3 border-b border-term-rule2 px-[var(--panel-inset)] py-2 hover:bg-term-panelhd"
+            style={{ gridTemplateColumns: '32px minmax(0,1fr) fit-content(36%)', opacity: item.dim ? 0.55 : 1 }}
+          >
+            <PosterSlot url={item.posterUrl} alt={item.title} />
+            <span className="min-w-0">
+              <span className="block font-term-sans text-sm font-medium text-term-ink">
+                {href ? (
+                  <a href={href} target="_blank" rel="noreferrer">
+                    {item.title}
+                  </a>
+                ) : (
+                  item.title
+                )}
               </span>
-            ) : null}
-            {item.rightCaption !== undefined ? (
-              <span className="mt-[2px] block text-xs text-term-muted">{item.rightCaption}</span>
-            ) : null}
-          </span>
-        </div>
-      ))}
+              {item.sub !== undefined ? (
+                <span className="mt-[2px] block text-xs text-term-muted">{item.sub}</span>
+              ) : null}
+            </span>
+            <span className="text-right">
+              {item.right !== undefined ? (
+                <span
+                  className="terminal-num block text-sm"
+                  style={{ color: item.tone ?? 'var(--ink)' }}
+                >
+                  {item.right}
+                </span>
+              ) : null}
+              {item.rightCaption !== undefined ? (
+                <span className="mt-[2px] block text-xs text-term-muted">{item.rightCaption}</span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

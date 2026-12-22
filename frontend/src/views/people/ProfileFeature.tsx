@@ -12,6 +12,7 @@ import { ScopeSwitch } from '../../components/terminal/StatusBar';
 import { useDiscovery } from '../../hooks/useDiscovery';
 import { useScopedProfiles } from '../../hooks/useScopedProfiles';
 import { explicitGroup, requestedProfiles } from '../../lib/profileParams';
+import { canonicalLetterboxdFilmUrl } from '../../lib/letterboxd';
 import { peopleApi, profileStatsApi } from '../../services/api';
 import { evidenceUrl } from '../../services/discoveryApi';
 
@@ -87,8 +88,9 @@ export default function ProfileFeature({ subject, available, subjectHref, compar
         }>
           {films.map(f => {
             const cover = <Poster src={f.poster_url} title={f.title} year={f.year} />;
-            return f.letterboxd_url?.startsWith('https://letterboxd.com/film/')
-              ? <a key={f.position} href={f.letterboxd_url} target="_blank" rel="noreferrer">{cover}</a>
+            const href = canonicalLetterboxdFilmUrl(f.letterboxd_url);
+            return href
+              ? <a key={f.position} href={href} target="_blank" rel="noreferrer">{cover}</a>
               : <a key={f.position} href="#insight-their-four-favourites-1">{cover}</a>;
           })}
         </FilmShelf>

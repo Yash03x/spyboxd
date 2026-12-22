@@ -9,11 +9,20 @@ import { panelState } from '../../components/terminal/states';
 import { getResearch, type ResearchOptions, type ResearchRow } from '../../services/researchApi';
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { toCsv } from '../../lib/csv';
+import { canonicalLetterboxdFilmUrl } from '../../lib/letterboxd';
 
 const CONTROL = 'min-w-0 max-w-full rounded-lg border border-term-rule bg-term-bg px-2 py-2 text-sm text-term-ink';
 const BUTTON = 'min-h-11 rounded-lg border border-term-rule px-3 py-2 text-sm text-term-accent disabled:opacity-50';
 const rating = (value: number | null) => value === null ? '—' : `${value.toFixed(2)}★`;
 const signed = (value: number) => `${value > 0 ? '+' : ''}${value}`;
+
+function researchFilmLink(row: ResearchRow) {
+  const label = `${row.title} (${row.year ?? '—'})`;
+  const href = canonicalLetterboxdFilmUrl(row.film_url);
+  return href
+    ? <a className="text-term-accent" href={href} target="_blank" rel="noreferrer">{label}</a>
+    : label;
+}
 
 function ComparisonProfiles({ available, value, onChange }: { available: string[]; value: string[]; onChange: (profiles: string[]) => void }) {
   // Controlled inputs must acknowledge a click in the same React update.
@@ -166,7 +175,7 @@ export default function ResearchTab({ profiles, available }: { profiles: string[
     <Panel title="THE EXACT WATCHES BEHIND THE NUMBERS" src="one row per active watch event" wide blurb="Filter or sort above, follow a film to its public page, or export every matching row—not just this page." caveat="A shared member's event appears once, labelled A / B. Source kind identifies the import surface. Dates and ratings are recorded observations, not proof people watched together.">
       <div id="research-evidence" tabIndex={-1} aria-label="Matching diary entries" role="group" className="flex scroll-mt-32 flex-wrap items-center gap-3 p-3 font-term-sans text-t11"><button className={BUTTON} disabled={!data || exporting || !data.evidence.total} onClick={exportEvidence}>{exporting ? 'Preparing export…' : `Export all ${data?.evidence.total ?? 0} matching watches (CSV)`}</button><span role="status">{exportMessage}</span></div>
       {pending ?? (data?.evidence.total ? <>
-        <Rows columns="90px 45px minmax(170px,2fr) minmax(120px,1fr) 58px 65px 110px" head={['DATE', 'GROUP', 'FILM', 'PROFILE', 'RATING', 'REWATCH', 'SOURCE']} rows={data.evidence.rows.map((row) => ({ cells: [cell(row.date), cell(row.groups.join('/')), cell(row.film_url?.startsWith('https://letterboxd.com/') ? <a className="text-term-accent" href={row.film_url} target="_blank" rel="noreferrer">{row.title} ({row.year ?? '—'})</a> : `${row.title} (${row.year ?? '—'})`, { wrap: true }), cell(`@${row.username}`, { wrap: true }), cell(rating(row.rating)), cell(row.rewatch ? 'Yes' : 'No'), cell(row.source_kind, { wrap: true })] }))} />
+        <Rows columns="90px 45px minmax(170px,2fr) minmax(120px,1fr) 58px 65px 110px" head={['DATE', 'GROUP', 'FILM', 'PROFILE', 'RATING', 'REWATCH', 'SOURCE']} rows={data.evidence.rows.map((row) => ({ cells: [cell(row.date), cell(row.groups.join('/')), cell(researchFilmLink(row), { wrap: true }), cell(`@${row.username}`, { wrap: true }), cell(rating(row.rating)), cell(row.rewatch ? 'Yes' : 'No'), cell(row.source_kind, { wrap: true })] }))} />
         <div className="flex flex-wrap items-center gap-3 p-3 font-term-sans text-t11"><button className={BUTTON} disabled={!page} onClick={() => update({ research_page: String(page - 1) })}>Previous evidence page</button><span>{Math.min(page * 50 + 1, data.evidence.total)}–{Math.min((page + 1) * 50, data.evidence.total)} of {data.evidence.total} events</span><button className={BUTTON} disabled={(page + 1) * 50 >= data.evidence.total} onClick={() => update({ research_page: String(page + 1) })}>Next evidence page</button></div>
       </> : <p className="p-3 font-term-sans text-t115">No diary events match these filters. Try a wider date range or clear the title/trait filter; this does not prove the profiles were inactive.</p>)}
     </Panel>

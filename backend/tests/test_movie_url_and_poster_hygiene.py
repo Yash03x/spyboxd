@@ -8,7 +8,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.models import Movie, Profile, ProfileSync
-from backend.services.import_contracts import MovieIdentity
+from backend.services.import_contracts import MovieIdentity, normalize_letterboxd_film_url
 from backend.services.movie_resolver import MovieResolver
 from scraper_html import EnhancedLetterboxdScraper
 
@@ -47,6 +47,65 @@ def test_relative_film_link_is_stored_absolute():
     movie = MovieResolver(db, profile_sync_id=1).resolve(_identity())
     assert movie.letterboxd_url == "https://letterboxd.com/film/the-dark-knight/"
     db.close()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("/film/the-dark-knight/", "https://letterboxd.com/film/the-dark-knight/"),
+        ("https://letterboxd.com/film/the-dark-knight", "https://letterboxd.com/film/the-dark-knight/"),
+        ("https://LETTERBOXD.com:443/film/the-dark-knight/", "https://letterboxd.com/film/the-dark-knight/"),
+    ],
+)
+def test_film_links_are_canonicalized(value, expected):
+    assert normalize_letterboxd_film_url(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "//attacker.example/film/the-dark-knight/",
+        "http://letterboxd.com/film/the-dark-knight/",
+        "javascript:alert(1)",
+        "data:text/html,attack",
+        "file:///film/the-dark-knight/",
+        "https://letterboxd.com.attacker.example/film/the-dark-knight/",
+        "https://letterboxd.com@attacker.example/film/the-dark-knight/",
+        "https://@letterboxd.com/film/the-dark-knight/",
+        "https://attacker@letterboxd.com/film/the-dark-knight/",
+        "https://letterboxd.com:444/film/the-dark-knight/",
+        "https://letterboxd.com:/film/the-dark-knight/",
+        "https://www.letterboxd.com/film/the-dark-knight/",
+        "https:\\letterboxd.com\\film\\the-dark-knight\\",
+        "https://letterboxd.com/member/film/the-dark-knight/",
+        "https://letterboxd.com/film/the-dark-knight/reviews/",
+        "https://letterboxd.com/film/placeholder/../the-dark-knight/",
+        "https://letterboxd.com/film/placeholder/%2e%2e/the-dark-knight/",
+        "https://letterboxd.com/film/the-dark-knight/?from=provider",
+        "https://letterboxd.com/film/the-dark-knight/?",
+        "https://letterboxd.com/film/the-dark-knight/#reviews",
+        "https://letterboxd.com/film/the%2Fdark-knight/",
+    ],
+)
+def test_noncanonical_film_links_are_rejected(value):
+    assert normalize_letterboxd_film_url(value) is None
+
+
+def test_resolver_does_not_persist_an_unsafe_film_link():
+    with _session() as db:
+        movie = MovieResolver(db, profile_sync_id=1).resolve(
+            _identity(letterboxd_url="https://attacker.example/film/the-dark-knight/")
+        )
+        assert movie.letterboxd_url is None
+
+
+def test_resolver_repairs_an_existing_unsafe_film_link():
+    with _session() as db:
+        resolver = MovieResolver(db, profile_sync_id=1)
+        movie = resolver.resolve(_identity())
+        movie.letterboxd_url = "https://attacker.example/film/the-dark-knight/"
+        resolver.resolve(_identity())
+        assert movie.letterboxd_url == "https://letterboxd.com/film/the-dark-knight/"
 
 
 def test_movie_id_repairs_only_a_split_key_with_matching_source_evidence():

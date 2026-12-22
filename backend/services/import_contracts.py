@@ -149,6 +149,44 @@ def normalize_letterboxd_url(value: Any) -> Optional[str]:
     return raw
 
 
+_LETTERBOXD_FILM_PATH = re.compile(r"^/film/[A-Za-z0-9][A-Za-z0-9-]*/?$")
+
+
+def normalize_letterboxd_film_url(value: Any) -> Optional[str]:
+    """Return a canonical public Letterboxd film URL or reject the value."""
+    raw = clean_text(value)
+    if (
+        not raw
+        or len(raw) > 500
+        or "\\" in raw
+        or any(delimiter in raw for delimiter in "?#;")
+        or any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw)
+    ):
+        return None
+
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme or parsed.netloc:
+            if (
+                parsed.scheme.casefold() != "https"
+                or not re.fullmatch(r"letterboxd\.com(?::443)?", parsed.netloc, re.IGNORECASE)
+                or (parsed.hostname or "").casefold() != "letterboxd.com"
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.port not in (None, 443)
+            ):
+                return None
+        elif not raw.startswith("/") or raw.startswith("//"):
+            return None
+    except ValueError:
+        return None
+
+    if parsed.params or parsed.query or parsed.fragment or not _LETTERBOXD_FILM_PATH.fullmatch(parsed.path):
+        return None
+    path = parsed.path if parsed.path.endswith("/") else f"{parsed.path}/"
+    return f"https://letterboxd.com{path}"
+
+
 def slug_from_url(value: Any) -> Optional[str]:
     raw = clean_text(value)
     if not raw:
@@ -185,7 +223,9 @@ def movie_identity_from_row(row: Mapping[str, Any]) -> Optional[MovieIdentity]:
     if not title:
         return None
 
-    url = normalize_letterboxd_url(first_value(row, ("Film_URL", "Film URL", "URL", "Letterboxd URI")))
+    url = normalize_letterboxd_film_url(
+        first_value(row, ("Film_URL", "Film URL", "URL", "Letterboxd URI"))
+    )
     slug = clean_text(first_value(row, ("Slug", "Film_Slug", "Letterboxd Slug")), max_length=250)
     if not slug:
         slug = slug_from_url(url)
