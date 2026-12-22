@@ -72,6 +72,7 @@ flowchart LR
 Spyboxd is deliberately explicit about what its sources can and cannot establish.
 
 - Full residential snapshots are the reconciliation source for public profile state. RSS is an additions-only freshness layer and cannot prove deletions or complete watch, list, favorite, or watchlist history.
+- Letterboxd ZIP limits apply to **one upload request**, not to each file separately. Defaults are 20 archives, 100 MiB compressed, 1,000 entries, 512 MiB expanded and 100 MiB per entry. If the combined request is too large, send smaller batches. The residential runner already sends one profile at a time. The server checks the entire batch against these limits before importing any profile.
 - Repeat diary entries are stored as individual watch events instead of being collapsed into one film-level date.
 - Missing or private Letterboxd fields are reported through coverage metadata rather than inferred.
 - Timing views describe temporal association and follow patterns, not influence or causality.
