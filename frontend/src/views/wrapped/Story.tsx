@@ -1,14 +1,13 @@
 'use client';
 
-import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Maximize, X } from 'lucide-react';
 
-import { Backdrop, Poster } from '../../components/cinema/Artwork';
+import { Backdrop } from '../../components/cinema/Artwork';
 import { openDialog } from '../../lib/openDialog';
 import { Wordmark } from '../../components/terminal/Rail';
 import type { WrappedReport } from '../../services/wrappedApi';
-import { evidenceUrl } from '../../services/discoveryApi';
+import { HighestRated } from './YearLead';
 import { chapterStory, type ChapterId } from './chapterStory';
 import { ExportMenu } from './ExportMenu';
 import { count, date } from './summary';
@@ -19,25 +18,6 @@ interface Props {
   chapters: Array<{ id: ChapterId; label: string }>;
   index: number;
   goTo: (chapter: ChapterId) => void;
-}
-
-function HighestRated({ data }: { data: WrappedReport }) {
-  const { current: y } = data;
-  if (!y.top_rated.length) return null;
-  const selection = {
-    from: y.year + '-01-01', to: y.through,
-    profiles: data.group.length ? data.group : [data.subject],
-  };
-  return <div className={styles.films}>
-    <div>{y.top_rated.map((f, index) => {
-      const cover = <Poster src={f.poster_url} title={f.title} year={f.year} />;
-      const label = `${f.title} · ${f.rating} stars`;
-      return f.movie_id ?
-        <Link key={f.movie_id} aria-label={label} href={evidenceUrl(selection, f.movie_id)} prefetch={false}>{cover}</Link>
-        : <span aria-label={label} key={index}>{cover}</span>;
-    })}</div>
-    <p>Highest rated in {y.year}</p>
-  </div>;
 }
 
 export default function Story({ data, chapters, index, goTo }: Props) {
@@ -60,9 +40,7 @@ export default function Story({ data, chapters, index, goTo }: Props) {
       setOpen(true);
       openDialog(dialog.current, event.currentTarget);
     }}>
-      <Backdrop src={picture} />
-      <span>{chapter.label}</span>
-      <strong><Maximize aria-hidden />Open full screen</strong>
+      <Maximize aria-hidden size={19} />Open full screen
     </button>
     <dialog ref={dialog} className={styles.projector} aria-label={`${y.year} Wrapped story`}
       onClose={event => {
@@ -113,7 +91,7 @@ export default function Story({ data, chapters, index, goTo }: Props) {
               <small>Jan 1 – {date(y.through)} · {y.year} vs {past.year} · {count(y.rated)} rated watches</small>
             </div>
           </div>
-          {index === 0 ? <HighestRated data={data} /> : <dl className={styles.metrics}>
+          {index === 0 ? <div className={styles.films}><HighestRated data={data} /></div> : <dl className={styles.metrics}>
             {story.metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
           </dl>}
         </div>

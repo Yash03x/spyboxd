@@ -13,7 +13,7 @@ function period(year: number, months: number[], twinName: string | null, left: s
     year, through: year + (full ? '-12-31' : '-12-14'), watches, films, rated: 150,
     reviewed: 32, liked: 83, rewatches: 40, repeat_plays: 29, average_rating: 3.8, median_rating: 4,
     stars: [0, 0, 0, 0, 0, 60, 0, 60, 0, 30], timed_watches: 150, runtime_minutes: 16754,
-    release_year_known: 134, new_releases: 14, median_minutes: 110,
+    no_spoken_language: 1, unknown_language: 1, release_year_known: 134, new_releases: 14, median_minutes: 110,
     active_days: 164, multi_watch_days: 40, busiest_day: year + '-10-20', busiest_count: 7,
     streak: { days: 12, start: year + '-09-02', end: year + '-09-13' },
     weekdays: [26, 22, 24, 31, 33, watches - 175, 39], months,
@@ -21,7 +21,31 @@ function period(year: number, months: number[], twinName: string | null, left: s
     repeat: { ...film, count: 3 }, oldest: film, newest: { ...film, year },
     longest: film, shortest: { ...film, title: 'Flash', minutes: 59 },
     top_rated: [{ ...film, rating: 5 }], most_logged: [{ ...film, count: 3 }],
+    evidence: Array.from({ length: 7 }, (_, i) => ({
+      ...film, movie_id: i + 1, title: i === 0 ? film.title : i === 6 ? '=Uncatalogued' : 'Tram ' + i,
+      poster_url: null, letterboxd_id: null, tmdb_url: i ? null : 'https://www.themoviedb.org/movie/123',
+      first: year + '-03-06', last: year + '-03-06', rating: i === 6 ? null : 4, watches: i === 0 ? 3 : 1,
+      no_spoken_language: i === 0, language_source: i === 0 ? 'https://example.org/language' : null,
+      contributions: i === 0
+        ? { no_spoken_language: 1, 'month:3': 2, 'month:4': 1, 'star:10': 2, 'star:8': 1, rewatches: 1, shared: 1 }
+        : { 'month:3': 1, solo: 1, ...(i === 6 ? { unknown_language: 1 } : {}) } as Record<string, number>,
+      traits: {
+        languages: i === 0 || i === 6 ? [] : ['EN'], genres: [year === 2026 ? 'Drama' : 'Comedy'], actors: ['J. Solo'], directors: ['R. Frost'],
+        origins: i < 2 ? ['Canada'] : [], shared_origins: i === 2 ? ['France', 'Spain'] : [],
+        coproductions: i < 2 ? ['France'] : [], countries: i < 3 ? ['France'] : [],
+        themes: i < 6 ? ['island', ...(i === 0 ? ['ghost'] : i === 1 ? ['ghost writer'] : [])] : [],
+        microgenres: i < 5 ? ['Drama · island', ...(i === 0 ? ['Drama · ghost'] : [])] : [],
+      },
+      genre_source: i === 0 ? 'https://example.org/genre' : null,
+      origin_source: i === 0 ? 'https://example.org/origin' : null,
+      theme_sources: i === 0 ? { ghost: { kind: 'reviewed' as const, source: 'Example review', url: 'https://example.org/review' } } : Object.create(null),
+    })),
     taste: {
+      origins: { ...trait('Canada', 2), locations: [{ label: 'Canada', code: 'CA', films: 2 }] },
+      shared_origins: { ...trait('France', 1), distinct: 2, locations: [
+        { label: 'France', code: 'FR', films: 1 }, { label: 'Spain', code: 'ES', films: 1 },
+      ] },
+      coproductions: { ...trait('France', 2), locations: [{ label: 'France', code: 'FR', films: 2 }] },
       genres: trait(year === 2026 ? 'Drama' : 'Comedy', 83), directors: trait('R. Frost', 6),
       languages: trait('FR', 3),
       countries: { ...trait('France', 3), locations: [{ label: 'France', code: 'FR', films: 3 }] },
@@ -73,18 +97,18 @@ export function wrappedFixture(url: URL): WrappedReport {
   const group = url.searchParams.has('group') ? url.searchParams.getAll('profiles') : [];
   const subject = url.searchParams.get('subject') ?? group[0];
   const twin = url.searchParams.getAll('profiles').find(name => name !== subject) ?? null;
-  const before = [12, 14, 17, 15, 21, 19, 17, 18, 19, 25, 21, 14];
+  const before = [12, 14, 17, 15, 21, 19, 17, 18, 19, 25, 21, 20];
   return {
     subject: group.length ? 'Group' : subject, group, minimum_shared: 5,
     unseen: [{ title: 'The First Train', year, rating: 4.2, ratings: 2100 }],
     evolution: {
-      traits: { countries: null, languages: null, themes: null, decades: null, directors: null,
+      traits: { origins: null, shared_origins: null, coproductions: null, countries: null, languages: null, themes: null, decades: null, directors: null,
         genres: { new: ['Drama'], gone: ['Comedy'], new_count: 1, gone_count: 1 }, microgenres: null },
       friendship: null, distance: null, explore: 0, age: 0, length: 0, rating: 0,
     },
     encore: { returning_films: 4, rated_both_years: 3, change_of_heart: { ...film, before: 3, after: 5 } },
     current: period(year, [14, 18, 21, 16, 24, 22, 17, 19, 26, 31, 23, 17], twin, subject, group, year < 2026),
-    previous: period(year - 1, before, twin, subject, group, year < 2026),
-    previous_full: year === 2026 ? period(year - 1, [...before.slice(0, -1), 20], twin, subject, group, true) : null,
+    previous: period(year - 1, before, twin, subject, group, true),
+    previous_full: null,
   };
 }

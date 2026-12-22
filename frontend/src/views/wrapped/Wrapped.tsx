@@ -1,11 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, ChevronDown } from 'lucide-react';
+import { ArrowRight, ChevronDown, List } from 'lucide-react';
 
 import { explicitGroup, requestedProfiles } from '../../lib/profileParams';
 import { useAdminScope } from '../../hooks/useAdminScope';
@@ -16,7 +16,9 @@ import { Changes, Circle, GroupAwards, Microgenres } from './Stories';
 import { getWrapped, type WrappedReport } from '../../services/wrappedApi';
 import { TheYear, Rhythm, Taste, Highlights, TwinChapter, AllStats } from './Chapters';
 import Story from './Story';
+import { YearLead } from './YearLead';
 import type { ChapterId } from './chapterStory';
+import { FilmInspector } from './Evidence';
 import { ExportMenu } from './ExportMenu';
 import { date } from './summary';
 import styles from './Wrapped.module.css';
@@ -32,6 +34,33 @@ const chaptersFor = (group: boolean) => [
   { id: 'changes', label: 'Changes', View: Changes },
   { id: 'stats', label: 'All stats', View: AllStats },
 ] satisfies Array<{ id: ChapterId; label: string; View: React.ComponentType<{ data: WrappedReport }> }>;
+
+function ChapterIndex({ chapters, index, href, through }: {
+  chapters: ReturnType<typeof chaptersFor>;
+  index: number;
+  href: (changes: Record<string, string>) => string;
+  through: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  function close() {
+    if (!expanded) return;
+    setExpanded(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  return <nav className={styles.chapters} aria-label="Wrapped chapters"
+    onKeyDown={event => { if (event.key === 'Escape') close(); }}>
+    <button ref={trigger} type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}
+      aria-label={'Choose chapter: ' + chapters[index].label}>
+      <List size={18} aria-hidden />{chapters[index].label}<ChevronDown size={18} aria-hidden />
+    </button>
+    <div>
+      {chapters.map((c, i) => <Link key={c.id} href={href({ chapter: c.id })} scroll={false} onClick={close}
+        aria-current={index === i ? 'page' : undefined}>{c.label}</Link>)}
+    </div>
+    <time dateTime={through}>{through}</time>
+  </nav>;
+}
 
 // Mount the full report only for print, not behind every chapter. The
 // browser snapshots synchronously when the user invokes its Print shortcut.
@@ -74,7 +103,7 @@ export default function Wrapped() {
   const requested = Number(params.get('wrapped_year'));
   const year = Number.isInteger(requested) && requested >= 1901 && requested <= latest ? requested : Math.min(latest, 2026);
   const index = Math.max(0, chapters.findIndex(c => c.id === params.get('chapter')));
-  const { View } = chapters[index];
+  const { View, id, label } = chapters[index];
   const next = chapters[(index + 1) % chapters.length];
 
   // Scope is wider than the group's six default chips. A monitored admin
@@ -136,29 +165,36 @@ export default function Wrapped() {
     </p> : isLoading || user.isPending || query.isLoading ? <p role="status">Reading both years…</p>
       : group && !valid ? <p className={styles.sheet}>Select 2–50 available profiles for Group Wrapped.</p>
       : !data ? <p className={styles.sheet}>No completed profiles here. <Link href="/data?tab=profiles">Check monitored profiles</Link></p> : <>
-        {!!data.current.watches && <Story key={JSON.stringify([group, scope, subject, year, effectiveScope])}
-          data={data} chapters={chapters} index={index}
-          goTo={chapter => window.history.replaceState(null, '', href({ chapter }))} />}
-        <nav className={styles.chapters} aria-label="Wrapped chapters">
-          {chapters.map((c, i) => <Link key={c.id} href={href({ chapter: c.id })} scroll={false}
-            aria-current={index === i ? 'page' : undefined}>{c.label}</Link>)}
-        </nav>
-        <div className={styles.screen} key={JSON.stringify([group, scope, subject, year, index])} aria-live="polite">
-          {!data.current.watches && index !== chapters.length - 1
-            ? <p className={styles.sheet}>No dated watches recorded for {group ? 'this group' : '@' + subject} in {year}. Try another year or open All stats to see {year - 1}.</p>
-            : <View data={data} />}
+        <div className={styles.program}>
+          <ChapterIndex chapters={chapters} index={index} href={href} through={data.current.through} />
+          <div className={styles.content}>
+            {!!data.current.watches && <>
+              {id === 'year' && <YearLead data={data} />}
+              <div className={styles.actions}>
+                {id !== 'year' && <h2>{label}</h2>}
+                <Story key={JSON.stringify([group, scope, subject, year, effectiveScope])}
+                  data={data} chapters={chapters} index={index}
+                  goTo={chapter => window.history.replaceState(null, '', href({ chapter }))} />
+                <Link className={styles.next} href={href({ chapter: next.id })} scroll={false}>
+                  {index === chapters.length - 1 ? 'Start again' : 'Next: ' + next.label}<ArrowRight size={19} aria-hidden />
+                </Link>
+              </div>
+            </>}
+            <div className={styles.screen} key={JSON.stringify([group, scope, subject, year, index])} aria-live="polite">
+              {!data.current.watches && id !== 'stats'
+                ? <p className={styles.sheet}>No dated watches recorded for {group ? 'this group' : '@' + subject} in {year}. Try another year or open All stats to see {year - 1}.</p>
+                : <FilmInspector data={data}><View data={data} /></FilmInspector>}
+            </div>
+          </div>
         </div>
         <footer className={styles.footer}>
           <div>
             <p>Diary dates · {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. {data.current.rated} rated of {data.current.watches} watches.</p>
-            <p>Compared through {date(data.previous.through)}, {year - 1}. Undated films excluded. <Link href="/data?tab=refreshes">Check coverage</Link></p>
+            <p>Compared with all of {year - 1}. Undated films excluded. <Link href="/data?tab=refreshes">Check coverage</Link></p>
           </div>
-          <Link className={styles.next} href={href({ chapter: next.id })}>
-            {index === chapters.length - 1 ? 'Start again' : 'Next: ' + next.label}<ArrowRight size={20} aria-hidden />
-          </Link>
         </footer>
         {printing && <div className={styles.print}>
-          <p>Diary dates for {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. Compared through {date(data.previous.through)}, {year - 1}. Undated films excluded.</p>
+          <p>Diary dates for {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. Compared with all of {year - 1}. Undated films excluded.</p>
           {chapters.map(c => data.current.watches || c.id === 'stats'
             ? <div key={c.id}><h2>{c.label}</h2><c.View data={data} print /></div> : null)}
         </div>}

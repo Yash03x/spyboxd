@@ -99,7 +99,7 @@ def _awards(records, films, keys):
     return candidates, summary(favourite), summary(split) if len(set(split[1].values())) > 1 else None
 
 
-def social(members, subject, films):
+def social(members, subject, films, contributions):
     """subject=None means an explicitly selected group, never the full library."""
     records = {name: record(members[name]) for name in sorted(members, key=str.casefold)}
     peers = [name for name in records if name != subject]
@@ -114,6 +114,13 @@ def social(members, subject, films):
         mine, theirs = records[subject][1], records[best["username"]][1]
         shared = sorted(mine.keys() & theirs.keys(),
                         key=lambda i: (-abs(mine[i] - theirs[i]), films[i]["title"], i))
+        for key in shared:
+            contributions[key]["twin_rated"] = 1
+            if mine[key] == theirs[key]:
+                contributions[key]["twin_exact"] = 1
+        for key, days in records[subject][0].items():
+            if days & records[best["username"]][0].get(key, set()):
+                contributions[key]["twin_same_day"] = 1
         twin = {**best, "evidence": [
             {**film_title(films[i]), "rating": mine[i], "their_rating": theirs[i]} for i in shared
         ]}
@@ -146,6 +153,28 @@ def social(members, subject, films):
          and (not subject or day in records[subject][0][k])),
         key=lambda item: (-item[2], item[1], item[0]),
     )
+    # Store only flags on titles already present in the report. Never add
+    # a peer-only film or copy a peer's dates, ratings or profile IDs.
+    if overlap:
+        for key in records[overlap["left"]][0].keys() & records[overlap["username"]][0].keys():
+            contributions[key]["overlap"] = 1
+    for key in keys:
+        if len(first[key]) >= 2:
+            contributions[key]["shared"] = 1
+        elif len(records) >= 2:
+            contributions[key]["solo"] = 1
+    for key in eligible:
+        contributions[key]["popular"] = 1
+    for key, _, n in coincidences:
+        contributions[key]["same_day"] = 1
+        if n >= 3:
+            contributions[key]["three_same_day"] = 1
+    for key, ratings in candidates:
+        contributions[key]["contenders"] = 1
+        if max(ratings.values()) - min(ratings.values()) >= 2:
+            contributions[key]["divisive"] = 1
+        if min(ratings.values()) >= 4:
+            contributions[key]["loved"] = 1
     social_stats.update({
         "solo": len(solo) if len(records) >= 2 else None,
         "solo_examples": [label(films[i]) for i in solo[:5]] if len(records) >= 2 else [],
@@ -161,19 +190,26 @@ def social(members, subject, films):
 
     leaders = defaultdict(list)
     echoes = defaultdict(list)
+    lead_films, shadow_films = defaultdict(list), defaultdict(list)
     for key in sorted(keys):
         days = first[key]
         first_day = min(days.values())
         earliest = [name for name, day in days.items() if day == first_day]
         if len(days) >= 3 and len(earliest) == 1:
             leaders[earliest[0]].append(label(films[key]))
+            lead_films[earliest[0]].append(key)
         if subject:
             for name, day in days.items():
                 lag = (day - days[subject]).days
                 if 1 <= lag <= 7:
                     echoes[name].append({"film": label(films[key]), "days": lag})
+                    shadow_films[name].append(key)
     leader = subject or max(sorted(leaders), key=lambda name: len(leaders[name]), default=None)
     shadow = max(sorted(echoes), key=lambda name: len(echoes[name]), default=None)
+    for key in lead_films[leader]:
+        contributions[key]["first_count"] = 1
+    for key in shadow_films[shadow]:
+        contributions[key]["shadow_count"] = 1
     social_stats.update({
         "leader": leader,
         "first_count": len(leaders[leader]) if leader else 0,
@@ -186,6 +222,7 @@ def social(members, subject, films):
         for i, rating in records[subject][1].items():
             others = [records[p][1][i] for p in peers if i in records[p][1]]
             if others:
+                contributions[i]["peer_sample"] = 1
                 offsets.append(rating - mean(others))
     social_stats.update({
         "peer_sample": len(offsets),

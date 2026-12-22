@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy.orm import Session
 
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm, WatchEvent
+from services.content_traits import review_for_movie
 from services.profile_stats import (
     MARATHON_MAX_FILMS_WITHOUT_RUNTIME,
     MARATHON_MAX_HOURS,
@@ -36,6 +37,7 @@ def _dated_events(
             WatchEvent.watched_date,
             Movie.title,
             MovieEnrichment.runtime_minutes,
+            Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
         )
         .join(Movie, Movie.id == WatchEvent.movie_id)
         .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
@@ -46,7 +48,7 @@ def _dated_events(
         )
         .all()
     )
-    return [(row[0], row[1], row[2] or "", row[3] or None) for row in rows]
+    return [(row[0], row[1], row[2] or "", review_for_movie(row).runtime_for(row[3])[0]) for row in rows]
 
 
 def _undated_count(db: Session, profile_ids: Sequence[int]) -> int:

@@ -23,6 +23,7 @@ from database.models import (
     WatchEvent,
     WatchlistItem,
 )
+from services.content_traits import film_review
 
 
 # TMDB buries one or two directors in a crew list that routinely runs past two
@@ -60,7 +61,7 @@ def _library(db: Session, profile_ids: Sequence[int], *enrichment_columns):
             Movie.title,
             Movie.release_year,
             Movie.poster_url,
-            Movie.tmdb_id,
+            func.coalesce(Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id).label("tmdb_id"),
             MovieEnrichment.movie_id.label("enrichment_movie_id"),
             *enrichment_columns,
         )
@@ -125,7 +126,7 @@ def _films_held(db: Session, profile_ids: Sequence[int], *enrichment_columns):
             Movie.title,
             Movie.release_year,
             Movie.poster_url,
-            Movie.tmdb_id,
+            func.coalesce(Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id).label("tmdb_id"),
             MovieEnrichment.movie_id.label("enrichment_movie_id"),
             *enrichment_columns,
         )
@@ -249,7 +250,7 @@ def build_runtime(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     """
 
     profile_ids = [profile.id for profile in profiles]
-    rows = _library(db, profile_ids, MovieEnrichment.runtime_minutes)
+    rows = _library(db, profile_ids, MovieEnrichment.runtime_minutes, *_identity_columns())
     coverage = _coverage(rows)
 
     watched: Counter[str] = Counter()
@@ -259,15 +260,12 @@ def build_runtime(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         # let every unmeasured film land in the shortest band -- the panel
         # reported a taste for films under 90 minutes that was really a gap in
         # enrichment. A runtime of zero is an absence.
-        if (
-            row.enrichment_movie_id is None
-            or not row.runtime_minutes
-            or row.movie_id in seen
-        ):
+        runtime = _runtime(row)
+        if not runtime or row.movie_id in seen:
             continue
         seen.add(row.movie_id)
         for label, low, high in RUNTIME_BANDS:
-            if row.runtime_minutes >= low and (high is None or row.runtime_minutes <= high):
+            if runtime >= low and (high is None or runtime <= high):
                 watched[label] += 1
                 break
 
@@ -277,8 +275,10 @@ def build_runtime(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         # film four people had queued arrived as four, so QUEUED and WATCHED
         # were different units printed as one ratio.
         queue_rows = (
-            db.query(MovieEnrichment.movie_id, MovieEnrichment.runtime_minutes)
-            .join(WatchlistItem, WatchlistItem.movie_id == MovieEnrichment.movie_id)
+            db.query(WatchlistItem.movie_id, MovieEnrichment.runtime_minutes, *_identity_columns())
+            .select_from(WatchlistItem)
+            .join(Movie, Movie.id == WatchlistItem.movie_id)
+            .outerjoin(MovieEnrichment, Movie.id == MovieEnrichment.movie_id)
             .filter(WatchlistItem.profile_id.in_(profile_ids), WatchlistItem.removed_at.is_(None))
             .distinct()
             .all()
@@ -287,7 +287,8 @@ def build_runtime(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         # accepts alongside a matching ORDER BY and SQLite does not implement
         # at all -- the shape of bug this repository has shipped before.
         queued_seen: set[int] = set()
-        for movie_id, runtime in queue_rows:
+        for row in queue_rows:
+            movie_id, runtime = row.movie_id, _runtime(row)
             if not runtime or movie_id in queued_seen:
                 continue
             queued_seen.add(movie_id)
@@ -323,6 +324,26 @@ def build_runtime(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     }
 
 
+def _identity_columns():
+    return (Movie.letterboxd_id, Movie.tmdb_id.label("movie_provider_id"),
+            Movie.tmdb_tv_id, Movie.tmdb_episode_id)
+
+
+def _language_columns():
+    return (*_identity_columns(), MovieEnrichment.original_language)
+
+
+def _runtime(row):
+    review = film_review(row.letterboxd_id, row.movie_provider_id, row.tmdb_tv_id, row.tmdb_episode_id)
+    return review.runtime_for(row.runtime_minutes)[0]
+
+
+def _spoken_language(row):
+    review = film_review(row.letterboxd_id, row.movie_provider_id, row.tmdb_tv_id, row.tmdb_episode_id)
+    language, _ = review.language_for(row.original_language)
+    return language if language != "xx" else None
+
+
 def build_atlas(db: Session, profiles: Sequence[Profile], *, limit: int = 12) -> Dict[str, Any]:
     """Countries, and how much of the library needs reading."""
 
@@ -330,7 +351,7 @@ def build_atlas(db: Session, profiles: Sequence[Profile], *, limit: int = 12) ->
         db,
         [profile.id for profile in profiles],
         MovieEnrichment.production_countries,
-        MovieEnrichment.original_language,
+        *_language_columns(),
     )
     coverage = _coverage(rows)
 
@@ -345,8 +366,8 @@ def build_atlas(db: Session, profiles: Sequence[Profile], *, limit: int = 12) ->
             name = (country.get("name") if isinstance(country, dict) else str(country)) or ""
             if name.strip():
                 countries[name.strip()] += 1
-        if row.original_language:
-            languages[row.original_language] += 1
+        if language := _spoken_language(row):
+            languages[language] += 1
 
     measured = sum(languages.values())
     non_english = measured - languages.get("en", 0)
@@ -359,8 +380,8 @@ def build_atlas(db: Session, profiles: Sequence[Profile], *, limit: int = 12) ->
         "subtitled_share": round(non_english / measured, 4) if measured else None,
         "coverage": coverage,
         "caveat": (
-            f"{_cap_sentence(coverage)} Subtitled share is by original language, so an English-"
-            "language film made abroad counts as a country here and as English there."
+            f"{_cap_sentence(coverage)} Non-English share uses the primary language credit. "
+            "Silent films and missing credits are excluded. Subtitle use isn't recorded."
         ),
     }
 
@@ -661,20 +682,21 @@ def build_language_ladder(db: Session, profiles: Sequence[Profile]) -> Dict[str,
         return {"years": [], "caveat": "No profiles selected."}
 
     rows = (
-        db.query(WatchEvent.watched_date, MovieEnrichment.original_language)
+        db.query(WatchEvent.watched_date, *_language_columns())
+        .join(Movie, Movie.id == WatchEvent.movie_id)
         .join(MovieEnrichment, MovieEnrichment.movie_id == WatchEvent.movie_id)
         .filter(
             WatchEvent.profile_id.in_(profile_ids),
             WatchEvent.superseded_at.is_(None),
             WatchEvent.watched_date.isnot(None),
-            MovieEnrichment.original_language.isnot(None),
         )
         .all()
     )
 
     by_year: Dict[int, List[str]] = defaultdict(list)
-    for watched_date, language in rows:
-        by_year[watched_date.year].append(language)
+    for row in rows:
+        if language := _spoken_language(row):
+            by_year[row.watched_date.year].append(language)
 
     years = [
         {
@@ -690,7 +712,7 @@ def build_language_ladder(db: Session, profiles: Sequence[Profile]) -> Dict[str,
     return {
         "years": years,
         "caveat": (
-            f"Measured over {len(rows):,} dated watches whose film carries an original language. "
+            f"Measured over {sum(map(len, by_year.values())):,} dated watches with a primary spoken language. "
             "Years with fewer than ten such watches are dropped rather than shown as a share built "
             "from a handful."
         ),

@@ -24,7 +24,6 @@ import {
   activityApi,
   changesApi,
   dashboardApi,
-  type GroupSignalPair,
   type ProfileInfo,
   type RecentChange,
 } from '../../services/api';
@@ -126,32 +125,6 @@ function describeChange(change: RecentChange): { what: string; where: string; hr
   }
 }
 
-/** Build the co-watch matrix from the pairs the group-signals endpoint returns. */
-function matrixFromPairs(usernames: string[], pairs: GroupSignalPair[]) {
-  const size = usernames.length;
-  const index = new Map(usernames.map((name, position) => [name.toLowerCase(), position]));
-  const overlaps: number[][] = Array.from({ length: size }, () => Array(size).fill(0));
-  const gaps: (number | null)[][] = Array.from({ length: size }, () => Array(size).fill(null));
-
-  pairs.forEach((pair) => {
-    const [left, right] = pair.profiles;
-    const i = index.get((left ?? '').toLowerCase());
-    const j = index.get((right ?? '').toLowerCase());
-    if (i === undefined || j === undefined) return;
-    overlaps[i][j] = pair.shared_titles;
-    overlaps[j][i] = pair.shared_titles;
-    // A gap over fewer shared ratings than the evidence floor renders as the
-    // same dash as "no comparable ratings" — a 0.00 built on one rating is a
-    // coincidence wearing a measurement's clothes, and the caveat already
-    // tells the reader what the dash means.
-    const measurable = pair.rating_overlap_count >= MIN_RATED_OVERLAP;
-    gaps[i][j] = measurable ? pair.average_rating_gap : null;
-    gaps[j][i] = measurable ? pair.average_rating_gap : null;
-  });
-
-  return { overlaps, gaps };
-}
-
 export default function OverviewTab() {
   const { effectiveScope, userReady } = useAdminScope();
   const profilesQuery = useScopedProfiles();
@@ -227,12 +200,13 @@ export default function OverviewTab() {
   const matrixUsernames = profiles
     .filter((profile) => profile.scraping_status === 'completed')
     .map((profile) => profile.username);
-  const matrix = matrixFromPairs(matrixUsernames, pairs);
+  const completed = new Set(matrixUsernames.map(name => name.toLowerCase()));
+  const matrixPairs = pairs.filter(pair => pair.profiles.every(name => completed.has(name.toLowerCase())));
   // Ranked among pairs with enough shared ratings to mean something. Sorted
   // raw, this crown was won by a 0.00 gap resting on three shared ratings —
   // the runner-up had one — while the caveat attributed the agreement to the
   // pair's 89 shared films.
-  const closest = withRatedEvidence(pairs).sort(
+  const closest = withRatedEvidence(matrixPairs).sort(
     (a, b) => (a.average_rating_gap ?? 9) - (b.average_rating_gap ?? 9),
   )[0];
 
@@ -321,29 +295,29 @@ export default function OverviewTab() {
       <Panel
         placement="matrix"
         title="WHO WATCHES WITH WHOM"
-        src="watch_events pairs"
+        src="Shared films · ratings"
         wide
-        blurb="Above the diagonal: films both have seen. Below it: how far apart their stars land on those same films. One grid answers both questions people actually ask."
+        blurb="Above the diagonal: shared films. Below: average star gap on films both rated. A smaller gap means closer ratings."
         caveat={
           closest
-            ? `${closest.profiles.join(' and ')} are the closest pair here: agreeing within ${(closest.average_rating_gap ?? 0).toFixed(2)} of a star across ${closest.rating_overlap_count.toLocaleString()} shared ratings, on ${closest.shared_titles.toLocaleString()} shared films. Every pair in the selection is drawn — a dash above the diagonal is a pair with no shared film, and below it a pair with fewer than ${MIN_RATED_OVERLAP} shared ratings, which is too few to call a distance.`
+            ? `${closest.profiles.join(' and ')} are the closest pair here: an average gap of ${(closest.average_rating_gap ?? 0).toFixed(2)} stars across ${closest.rating_overlap_count.toLocaleString()} shared ratings, on ${closest.shared_titles.toLocaleString()} shared films.`
             : `No pair shares ${MIN_RATED_OVERLAP} rated films yet, so nobody is called closest on this grid.`
         }
       >
         {panelState({
           isLoading: analyticsQuery.isLoading || profilesQuery.isLoading,
-          error: analyticsQuery.error,
-          isEmpty: usernames.length < 2 || pairs.length === 0,
-          onRetry: () => analyticsQuery.refetch(),
+          error: profilesQuery.error || analyticsQuery.error,
+          isEmpty: matrixUsernames.length < 2,
+          onRetry: () => profilesQuery.error ? profilesQuery.refetch() : analyticsQuery.refetch(),
           errorTitle: 'The co-watch grid could not be built',
           errorBody: 'Pair overlap comes from the group-signals aggregate, which did not answer.',
           empty: {
             title: 'Two profiles are needed',
-            body: 'Overlap and star distance are both pair measures. Monitor a second profile and this grid fills in on the next load.',
+            body: 'Select at least two profiles with completed imports to compare their films and ratings.',
             cta: { label: 'CHOOSE WHO TO MONITOR', href: sectionHref('data', 'profiles') },
           },
         }) ?? (
-          <CoWatchMatrix labels={matrixUsernames} overlaps={matrix.overlaps} gaps={matrix.gaps} />
+          <CoWatchMatrix key={JSON.stringify(matrixUsernames)} labels={matrixUsernames} pairs={matrixPairs} />
         )}
       </Panel>
 

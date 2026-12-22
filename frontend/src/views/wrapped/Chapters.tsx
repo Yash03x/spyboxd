@@ -1,19 +1,25 @@
+import { useState } from 'react';
 import Link from 'next/link';
+import { Search } from 'lucide-react';
 import type { WrappedReport, WrappedYear } from '../../services/wrappedApi';
 import { Calendar, Discoveries } from './DeepDive';
+import { YearLead } from './YearLead';
+import { Inspect } from './Evidence';
 import { Countries } from './Countries';
-import { count, credits, date, traitName, days, dimensions, duration, headings, headline, months, peak, stats, title } from './summary';
+import { count, credits, date, traitName, days, dimensions, duration, headings, months, peak, stats, title } from './summary';
 import styles from './Wrapped.module.css';
 
 function Bars({ labels, values }: { labels: string[]; values: Array<number | null> }) {
   const max = Math.max(1, ...values.map(value => value ?? 0));
-  return <ol className={styles.bars}>
-    {values.map((n, i) => <li key={labels[i]}>
-      <span className="sr-only">{labels[i]}: {n ?? 'outside this period'}</span>
+  return <ol className={styles.bars} aria-label={labels === months ? "Month by month" : "Watches by weekday"}>
+    {values.map((n, i) => <li key={labels[i]} data-peak={n === max || undefined}>
+      {n ? <Inspect field="films" byWatch metric={labels[i]} contribution={labels === months ? 'month:' + (i + 1) : 'day:' + i}>
+        <span className="sr-only">{labels[i]}: {n} {n === 1 ? 'watch' : 'watches'}</span>
+      </Inspect> : <span className="sr-only">{labels[i]}: {n ?? 'outside this period'}</span>}
       <span aria-hidden style={{ height: Math.max(0, (n ?? 0) * 100 / max) + '%' }}>
         <b>{n ?? '–'}</b>
       </span>
-      <small aria-hidden>{labels[i].slice(0, labels.length > 7 ? 1 : 3)}</small>
+      <small aria-hidden>{labels[i].slice(0, 3)}</small>
     </li>)}
   </ol>;
 }
@@ -24,29 +30,27 @@ function Strip({ items }: { items: [string, string | number][] }) {
   </dl>;
 }
 
-export function TheYear({ data }: { data: WrappedReport }) {
+export function TheYear({ data, print }: { data: WrappedReport; print?: boolean }) {
   const y = data.current;
   const i = peak(y.months);
-  const partial = y.through.slice(5) !== '12-31';
-  return <div className={styles.ticket}>
-    <div>
-      <h2>Diary watches</h2>
-      <p className={styles.number}>{count(y.watches)}<span aria-hidden>.</span></p>
-      <p className={styles.story}>{headline(data)}</p>
-      {y.cinema.persona && <p className={styles.note}><strong>{y.cinema.persona.name}.</strong> {y.cinema.persona.why}</p>}
-      <Strip items={[
-        ['Unique films', count(y.films)], ['Active days', y.active_days],
-        ['Avg rating', y.average_rating?.toFixed(2) ?? '—'],
-      ]} />
+  const tied = y.months.filter(n => n === y.months[i]).length > 1;
+  return <>
+    {print && <YearLead data={data} />}
+    <div className={styles.peak}>
+      <div>
+        <h2>{months[i]} {tied ? 'joint peak' : 'peak'}</h2>
+        <p>{y.months[i]} diary {y.months[i] === 1 ? 'watch' : 'watches'}</p>
+      </div>
+      <div>
+        <Bars labels={months} values={y.months} />
+        {y.months.includes(null) && <small>Dashes mark future months.</small>}
+      </div>
     </div>
-    <div>
-      <h2>Month by month</h2>
-      <p className={styles.feature}>{months[i]}</p>
-      <p className={styles.mono}>{y.months[i]} {y.months[i] === 1 ? 'watch' : 'watches'} · {y.months.filter(n => n === y.months[i]).length > 1 ? 'joint peak' : 'busiest month'}</p>
-      <Bars labels={months} values={y.months} />
-      {partial && <small>Through {date(y.through)}.{y.months.includes(null) && ' Dashes mark future months.'}</small>}
+    <div className={styles.afterword}>
+      {y.cinema.persona && <p><strong>{y.cinema.persona.name}.</strong> {y.cinema.persona.why}</p>}
+      <p>{y.average_rating == null ? 'No rated watches' : <><strong>{y.average_rating.toFixed(2)} ★</strong> average across {count(y.rated)} rated {y.rated === 1 ? 'watch' : 'watches'}</>}</p>
     </div>
-  </div>;
+  </>;
 }
 
 export function Rhythm({ data: { current: y, previous: before }, print }: { data: WrappedReport; print?: boolean }) {
@@ -81,7 +85,7 @@ export function Taste({ data: { current: y, previous: before }, print }: { data:
   const changed = lead && old && old.label !== lead.label && lead.films >= 5 && old.films >= 5 &&
     lead.films !== second?.films && old.films !== runner?.films;
   return <>
-    <Countries y={y} print={print} />
+    <Countries y={y} previous={before} print={print} />
     <div className={styles.ticket}>
     <div>
       <h2>Most watched genre</h2>
@@ -101,9 +105,10 @@ export function Taste({ data: { current: y, previous: before }, print }: { data:
         return <details key={key} className={styles.detail} open={print}>
           <summary>{traitName(key)} · {distinct || '—'}{top.length ? ' / ' + top[0].label : ''}</summary>
           <p>{known_films} of {y.films} films have {traitName(key)}.</p>
-          {top.slice(0, 5).map(t => <p key={t.label}>{t.label} · {t.films}</p>)}
+          <Inspect field={key} prominent>Browse all {traitName(key)}</Inspect>
+          {top.slice(0, 5).map(t => <p key={t.label}><Inspect field={key} label={t.label}>{t.label} · {t.films}</Inspect></p>)}
           {!!highest.length && <h3>Highest rated</h3>}
-          {highest.slice(0, 5).map(t => <p key={t.label}>{t.label} · {t.average} ★ ({t.films} films)</p>)}
+          {highest.slice(0, 5).map(t => <p key={t.label}><Inspect field={key} label={t.label} rated>{t.label} · {t.average} ★ ({t.films} films)</Inspect></p>)}
         </details>;
       })}
     </div>
@@ -125,8 +130,8 @@ export function Highlights({ data: { current: y, previous: before, encore, group
         <summary>Most logged films · up to ten</summary>
         {y.most_logged.map((f, i) => <p key={i}>{title(f)} · {f.count} watches</p>)}
       </details>}
-      {swing ? <p><strong>{group.length ? 'Biggest group rating shift:' : 'Biggest change of heart:'}</strong> {title(swing)} went from {swing.before} ★ in {before.year} to {swing.after} ★ in {y.year}. {group.length ? 'Viewer means' : 'Last rating per film'} across {encore.rated_both_years} rated in both periods.</p>
-        : encore.returning_films > 0 && <p>{encore.returning_films} {encore.returning_films === 1 ? 'film appears' : 'films appear'} in both years’ diaries through {date(y.through)}.</p>}
+      {swing ? <p><strong>{group.length ? 'Biggest group rating shift:' : 'Biggest change of heart:'}</strong> {title(swing)} went from {swing.before} ★ in {before.year} to {swing.after} ★ in {y.year}. {group.length ? 'Viewer means' : 'Last rating per film'} across {encore.rated_both_years} rated in both years.</p>
+        : encore.returning_films > 0 && <p>{encore.returning_films} {encore.returning_films === 1 ? 'film appears' : 'films appear'} in both years’ diaries.</p>}
       <p className={styles.note}>First: {title(y.first)} · {date(y.first?.date ?? null)}<br />Latest: {title(y.last)} · {date(y.last?.date ?? null)}</p>
     </div>
     <div>
@@ -135,7 +140,9 @@ export function Highlights({ data: { current: y, previous: before, encore, group
         <ol className={styles.list}>{y.top_rated.map((film, i) =>
           <li key={i}><span>{title(film)}</span><strong>{film.rating} ★</strong></li>)}</ol>
         <p className={styles.note}>{group.length ? 'Mean of each viewer’s last rating per film' : 'Last diary rating per film'} in {y.year}. Ties sorted by title.</p>
-        <p className={styles.story}>{y.stars[9]} five-star {y.stars[9] === 1 ? 'entry' : 'entries'} out of {y.rated} rated watches.</p>
+        <p className={styles.story}>{y.stars[9] ? <Inspect field="films" byWatch metric="5 ★" contribution="star:10">
+          {y.stars[9]} five-star {y.stars[9] === 1 ? 'entry' : 'entries'}
+        </Inspect> : '0 five-star entries'} out of {y.rated} rated watches.</p>
         {Math.abs(change) >= 0.25 && <p>The average moved {change > 0 ? 'up' : 'down'} {Math.abs(change).toFixed(2)} stars from {before.year}.</p>}
       </> : <p>No rated entries in this period.</p>}
     </div>
@@ -200,20 +207,35 @@ function research(data: WrappedReport, period: WrappedYear) {
   return '/films?' + params;
 }
 
-export function AllStats({ data }: { data: WrappedReport }) {
+export function AllStats({ data, print }: { data: WrappedReport; print?: boolean }) {
+  const [filter, setFilter] = useState('');
+  const term = print ? '' : filter.trim().toLowerCase();
+  const rows = stats(data);
+  const visible = term ? rows.filter(({ label }) => label.toLowerCase().includes(term)) : rows;
   const lists = new URLSearchParams({ tab: 'lists' });
   (data.group.length ? data.group : [data.subject]).forEach(name => lists.append('profiles', name));
   return <div className={styles.sheet}>
-    <h2>All stats</h2>
-    <p>Diary counts include repeat watches. Marked rewatches can refer to an earlier year. Taste counts use distinct films. A dash means not available or outside the period.</p>
-    <p>Inspect diary entries: <Link href={research(data, data.current)}>{data.current.year}</Link> · <Link href={research(data, data.previous_full ?? data.previous)}>{data.previous.year}</Link></p>
-    <p><Link href={'/tonight?' + lists}>Check all-time progress on imported public lists</Link></p>
-    <table className={styles.table}>
-      <caption>Calendar periods for {data.group.length ? data.group.length + ' profiles' : '@' + data.subject}, starting January 1</caption>
+    {!data.current.watches && <h2>All stats</h2>}
+    {!print && <div className={styles.find}>
+      <label>
+        <Search size={17} aria-hidden />
+        <input type="search" aria-label="Find a measure" placeholder="Find a measure" value={filter}
+          onChange={event => setFilter(event.target.value)} />
+      </label>
+      <span role="status">{term ? visible.length + ' of ' : ''}{rows.length} measures</span>
+      <span>Diary: <Link href={research(data, data.current)}>{data.current.year}</Link> · <Link href={research(data, data.previous)}>{data.previous.year}</Link></span>
+    </div>}
+    <Inspect field="films" prominent>Browse contributing films</Inspect>
+    <table className={styles.table + ' ' + styles.comparisons}>
+      <caption>Diary totals for {data.group.length ? data.group.length + ' profiles' : '@' + data.subject}, starting January 1</caption>
       <thead><tr>{headings(data).map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-      <tbody>{stats(data).map(([label, ...cells]) => <tr key={label}>
-        <th scope="row">{label}</th>{cells.map((cell, i) => <td key={i}>{cell ?? '—'}</td>)}
+      <tbody>{visible.map(({ label, cells, target }) => <tr key={label}>
+        <th scope="row">{target && !print ? <Inspect {...target} past={!cells[0] && !!cells[1]}>{label}</Inspect> : label}</th>
+        {cells.map((cell, i) => <td key={i}>{cell ?? '—'}</td>)}
       </tr>)}</tbody>
     </table>
+    {!visible.length && <p>No matching measures. <button onClick={() => setFilter('')}>Clear search</button></p>}
+    <p>Diary watches include repeats. Marked rewatches can refer to an earlier year. Taste counts use distinct films. A dash means unavailable.</p>
+    <p><Link href={'/tonight?' + lists}>Check all-time progress on imported public lists</Link></p>
   </div>;
 }

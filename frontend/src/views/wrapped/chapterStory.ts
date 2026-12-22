@@ -1,5 +1,5 @@
 import type { WrappedReport } from '../../services/wrappedApi';
-import { count, date, duration, headline, title } from './summary';
+import { count, countryCount, date, duration, headline, title } from './summary';
 
 export type ChapterId = 'year' | 'rhythm' | 'taste' | 'microgenres' | 'highlights' | 'twin' | 'circle' | 'changes' | 'stats';
 
@@ -21,9 +21,9 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
   const { current: y, previous: past, encore } = report;
   const { taste, social, twin } = y;
   const group = report.group.length > 0;
-  const context = (n: number) => past.watches
-    ? `${count(n)} through ${date(past.through)}, ${past.year}`
-    : 'No entries recorded for the prior period';
+  const context = (n: number | null) => past.watches
+    ? n === null ? `Not recorded in ${past.year}` : `${count(n)} in all of ${past.year}`
+    : 'No entries recorded last year';
   const base: ShareLine[] = [
     ['Unique films', count(y.films)], ['Active days', y.active_days],
     ['Avg rating', y.average_rating?.toFixed(2) ?? '—'], ['Five stars', y.stars[9]],
@@ -44,20 +44,21 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
       };
     case 'taste':
       return {
-        id, value: count(taste.countries.distinct), measure: 'production countries', context: context(past.taste.countries.distinct),
-        detail: taste.genres.top.length ? `${taste.genres.top[0].label} led the way with ${taste.genres.top[0].films} films. Country data: ${taste.countries.known_films} of ${y.films} films.`
+        id, value: countryCount(y, 'origins')?.toString() ?? '—', measure: 'primary countries of origin', context: context(countryCount(past, 'origins')),
+        detail: taste.genres.top.length ? `${taste.genres.top[0].label} led the way with ${taste.genres.top[0].films} films. One recorded origin: ${taste.origins.known_films} of ${y.films} films. Shared origins count separately.`
           : 'Only films with catalogued metadata contribute to these counts.',
-        metrics: [['Films mapped', taste.countries.known_films], ['Languages', taste.languages.distinct], ['Genres', taste.genres.distinct],
-          ['Directors', taste.directors.distinct], ['Actors', taste.actors.distinct], ['Decades', taste.decades.distinct]],
+        metrics: [['Primary films', taste.origins.known_films], ['Shared origins', countryCount(y, 'shared_origins') ?? '—'],
+          ['Co-prod. countries', countryCount(y, 'coproductions') ?? '—'], ['All production', countryCount(y, 'countries') ?? '—'],
+          ['Languages', taste.languages.distinct || '—'], ['Genres', taste.genres.distinct || '—']],
       };
     case 'microgenres': {
       const micro = taste.microgenres;
       const lead = micro.top[0];
       return {
-        id, value: count(micro.distinct), measure: 'microgenres', context: context(past.taste.microgenres.distinct),
+        id, value: micro.known_films ? count(micro.distinct) : '—', measure: 'microgenres', context: context(past.taste.microgenres.distinct || null),
         detail: lead ? `${lead.label} appeared in ${lead.films} films. These are overlapping genre and theme tags.`
           : 'No genre and theme combinations found in the available metadata.',
-        metrics: [['Films tagged', micro.known_films], ['Themes', taste.themes.distinct], ['Genres', taste.genres.distinct],
+        metrics: [['Films tagged', micro.known_films], ['Themes', taste.themes.distinct || '—'], ['Genres', taste.genres.distinct || '—'],
           ['Top tag films', lead?.films ?? '—'], ['Films', y.films], ['New tags', report.evolution.traits.microgenres?.new_count ?? '—']],
       };
     }
@@ -95,9 +96,9 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
     case 'changes':
       return {
         id, value: count(encore.returning_films), measure: 'films in both years',
-        context: `${encore.rated_both_years} rated in both periods`,
+        context: `${encore.rated_both_years} rated in both years`,
         detail: encore.change_of_heart ? `${title(encore.change_of_heart)} went from ${encore.change_of_heart.before}★ to ${encore.change_of_heart.after}★.`
-          : 'Comparisons use the same calendar window in both years.',
+          : `${y.year} vs ${past.year}`,
         metrics: [['Films now', y.films], ['Films prior', past.films], ['Rated both', encore.rated_both_years],
           ['New genres', report.evolution.traits.genres?.new_count ?? '—'],
           ['New themes', report.evolution.traits.themes?.new_count ?? '—'], ['Returning', encore.returning_films]],
@@ -105,7 +106,7 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
     case 'stats':
       return {
         id, value: count(y.films), measure: 'unique films', context: context(past.films),
-        detail: `${count(y.watches)} diary watches in ${y.year}. ${count(past.watches)} in the comparison period.`,
+        detail: `${count(y.watches)} diary watches in ${y.year}. ${count(past.watches)} in all of ${past.year}.`,
         metrics: [['Watches', y.watches], ...base.slice(1)],
       };
   }

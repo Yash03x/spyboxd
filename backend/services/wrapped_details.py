@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from statistics import mean, median
 
 from services.content_traits import catalogue_labels
+from services.countries import COUNTRY_TRAITS
 from services.wrapped_social import closer, label
 
 SEASONS = ("Winter", "Spring", "Summer", "Autumn")
@@ -75,7 +76,7 @@ def _top(counter):
     return min(counter, key=lambda k: (-counter[k], k), default=None)
 
 
-def habits(events, films, end):
+def habits(events, films, end, contributions, busiest, day_streak):
     days = Counter()
     minutes = Counter()
     rated_days = defaultdict(list)
@@ -86,15 +87,35 @@ def habits(events, films, end):
     for row in events:
         day = row.watched_date
         days[day] += 1
-        seasons[SEASONS[day.month % 12 // 3]] += 1
+        season = SEASONS[day.month % 12 // 3]
+        seasons[season] += 1
+        counts = contributions[row.movie_id]
+        counts[f"month:{day.month}"] += 1
+        counts[f"day:{day.weekday()}"] += 1
+        counts[f"season:{season}"] += 1
+        counts["rewatches" if row.is_rewatch else "not_rewatch"] += 1
+        counts["reviewed" if row.has_review else "unreviewed"] += 1
+        if row.is_liked:
+            counts["liked"] += 1
+        if day == busiest:
+            counts["busiest_count"] += 1
+        if day_streak["start"] <= day <= day_streak["end"]:
+            counts["streak"] += 1
         duration = films[row.movie_id]["minutes"]
+        counts["timed_watches" if duration else "untimed"] += 1
         if duration:
             minutes[day] += duration
         if row.rating is not None:
             rated_days[day].append(row.rating)
             (weekend if day.weekday() >= 5 else weekday).append(row.rating)
+            counts["rated"] += 1
+            counts[f"star:{int(row.rating * 2)}"] += 1
+            counts["weekend_rated" if day.weekday() >= 5 else "weekday_rated"] += 1
+        else:
+            counts["unrated"] += 1
         key = (row.profile_id, row.movie_id)
         if key in last:
+            counts["repeat_plays"] += 1
             gap = (day - last[key]).days
             if fastest is None or gap < fastest["days"]:
                 fastest = {"film": label(films[row.movie_id]), "days": gap,
@@ -126,6 +147,17 @@ def habits(events, films, end):
             if offset >= 6 and (not week or total > week["watches"]):
                 week = {"start": day - timedelta(days=6), "end": day, "watches": total}
     longest = _top(minutes)
+    for row in events:
+        day = row.watched_date
+        counts = contributions[row.movie_id]
+        if week and week["start"] <= day <= week["end"]:
+            counts["week"] += 1
+        if longest == day and films[row.movie_id]["minutes"]:
+            counts["marathon"] += 1
+        if days[day] >= 2:
+            counts["multi"] += 1
+        if days[day] in (2, 3):
+            counts["double" if days[day] == 2 else "triple"] += 1
     # Calendar weeks start on Monday; clip both ends to this comparison window.
     cursor = date(end.year, 1, 1)
     weeks, run, streak = [], 0, 0
@@ -160,7 +192,7 @@ def _best(by_label):
     return None
 
 
-def cinema(first_dates, latest, films, year, social):
+def cinema(first_dates, latest, films, year, social, contributions):
     actors, genres = defaultdict(list), defaultdict(list)
     delays, ages, sizes = [], [], []
     gaps = []
@@ -172,11 +204,18 @@ def cinema(first_dates, latest, films, year, social):
         film = films[i]
         traits = film["traits"]
         if film["year"] and film["year"] <= year:
+            contributions[i]["age_sample"] = 1
             ages.append(year - film["year"])
         if film["release"] and film["release"] <= day:
+            contributions[i]["delay_sample"] = 1
             delays.append((day - film["release"]).days)
         if film["audience"] and film["audience"] > 0:
             sizes.append(film["audience"])
+            contributions[i]["audience_sample"] = 1
+            if film["audience"] >= 100000:
+                contributions[i]["mainstream"] = 1
+            elif film["audience"] < 10000:
+                contributions[i]["obscure"] = 1
         rare.update(traits["microgenres"])
         seen_countries.update(traits["countries"])
         known_genres.update(traits["genres"])
@@ -188,14 +227,18 @@ def cinema(first_dates, latest, films, year, social):
         for genre in traits["genres"]:
             genres[genre].append(latest[i])
         if film["crowd"] is not None:
+            contributions[i]["crowd_sample"] = 1
             gaps.append({"film": label(film), "rating": round(latest[i], 2),
                          "crowd": round(film["crowd"], 2), "gap": round(latest[i] - film["crowd"], 2)})
 
     # A film outside the top three genres gets one exploration credit.
     # This definition works independently for each year without a third year of data.
     core = sorted(known_genres, key=lambda g: (-known_genres[g], g))[:3]
-    outside = sum(bool(films[i]["traits"]["genres"]) and
-                  not set(core).intersection(films[i]["traits"]["genres"]) for i in first_dates)
+    outside = 0
+    for i in first_dates:
+        if films[i]["traits"]["genres"] and not set(core).intersection(films[i]["traits"]["genres"]):
+            contributions[i]["outside"] = 1
+            outside += 1
     explore = round(100 * outside / tagged, 1) if tagged else None
     niche = sorted(rare, key=lambda k: (rare[k], k))
     gaps.sort(key=lambda item: (-abs(item["gap"]), item["film"]))
@@ -225,7 +268,7 @@ def cinema(first_dates, latest, films, year, social):
 
 def evolution(current, previous, films, now_ids, then_ids):
     changes = {}
-    for dimension in ("directors", "countries", "languages", "genres", "decades", "themes", "microgenres"):
+    for dimension in ("directors", *COUNTRY_TRAITS, "languages", "genres", "decades", "themes", "microgenres"):
         def counts(keys):
             return Counter(value for k in keys for value in films[k]["traits"][dimension])
 

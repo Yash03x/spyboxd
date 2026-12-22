@@ -1,7 +1,6 @@
 """Two calendar years of diary evidence, independent of today's film-state ratings."""
 from __future__ import annotations
 
-from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from statistics import mean, median
@@ -9,12 +8,21 @@ from statistics import mean, median
 from sqlalchemy import func
 
 from database.models import Movie, MovieEnrichment, WatchEvent
-from services.content_traits import catalogue_labels, film_themes, microgenres
+from services.content_traits import catalogue_labels, film_review, microgenres, theme_evidence
+from services.countries import COUNTRY_TRAITS, country_traits
 from services.film_artwork import backdrop_url, film_poster_url
 from services.insights import InsightRequestError, InsightsService
 from services.wrapped_activity import activity_query, summarize_activity, unseen_query
 from services.wrapped_details import cinema, credit_traits, evolution, habits, releases
 from services.wrapped_social import MIN_SHARED, film_title as _title, label, social
+
+
+def _tmdb_url(row):
+    if row.tmdb_id:
+        return f"https://www.themoviedb.org/movie/{row.tmdb_id}"
+    if row.tmdb_tv_id:
+        return f"https://www.themoviedb.org/tv/{row.tmdb_tv_id}"
+    return None
 
 
 def _films(db, ids):
@@ -24,7 +32,9 @@ def _films(db, ids):
     meta = MovieEnrichment
     rows = (
         db.query(
-            Movie.id, Movie.title, Movie.release_year, meta.runtime_minutes, meta.genres,
+            Movie.id, Movie.title, Movie.release_year, Movie.letterboxd_id, Movie.tmdb_id, Movie.tmdb_tv_id, Movie.tmdb_episode_id,
+            meta.runtime_minutes, meta.genres,
+            func.coalesce(meta.origin_countries, meta.raw_payload["details"]["origin_country"]).label("origins"),
             Movie.poster_url, meta.poster_path, meta.backdrop_path,
             meta.production_countries, meta.original_language, meta.keywords, meta.release_date,
             meta.production_companies, meta.collection_name,
@@ -37,26 +47,30 @@ def _films(db, ids):
     films = {}
     for row in rows:
         credits = row.credits if isinstance(row.credits, dict) else {}
-        themes = film_themes(row.keywords)
+        review = film_review(row.letterboxd_id, row.tmdb_id, row.tmdb_tv_id, row.tmdb_episode_id)
+        themes, sources = theme_evidence(row.keywords, review)
+        genres = review.genres_for(row.genres)
+        origins, origin_source = review.origin_for(row.origins)
+        language, language_source = review.language_for(row.original_language)
+        minutes, runtime_source = review.runtime_for(row.runtime_minutes)
+        country_labels, codes = country_traits(origins, row.production_countries)
         films[row.id] = {
-            "title": row.title, "year": row.release_year, "minutes": row.runtime_minutes or None,
+            "title": row.title, "year": row.release_year, "minutes": minutes, "runtime_source": runtime_source,
             "poster_url": film_poster_url(row, row), "backdrop_url": backdrop_url(row.backdrop_path),
             "release": row.release_date, "audience": row.letterboxd_rating_count,
             "crowd": row.letterboxd_average_rating or None,
-            "country_codes": {
-                " ".join(c["name"].split()): c["iso_3166_1"].upper()
-                for c in (row.production_countries or []) if isinstance(c, dict)
-                and isinstance(c.get("name"), str) and isinstance(c.get("iso_3166_1"), str)
-                and len(c["iso_3166_1"]) == 2
-            } if isinstance(row.production_countries, list) else {},
+            "country_codes": codes, "theme_sources": sources,
+            "letterboxd_id": row.letterboxd_id, "tmdb_url": _tmdb_url(row) or review.episode_url,
+            "language_source": language_source, "no_spoken_language": language == "xx",
+            "origin_source": origin_source, "genre_source": review.genres_url if not catalogue_labels(row.genres) else None,
             "traits": {
+                **country_labels,
                 **credit_traits(credits, row.production_companies, row.collection_name),
-                "genres": catalogue_labels(row.genres),
-                "countries": catalogue_labels(row.production_countries),
-                "languages": [row.original_language.upper()] if row.original_language else [],
+                "genres": genres,
+                "languages": [language.upper()] if language and language != "xx" else [],
                 "decades": [f"{row.release_year // 10 * 10}s"] if row.release_year else [],
                 "themes": themes,
-                "microgenres": microgenres(row.genres, themes),
+                "microgenres": microgenres(genres, themes),
             },
         }
     return films
@@ -75,7 +89,7 @@ def _streak(counts):
 
 def _taste(unique_ids, films, latest):
     result = {}
-    for dimension in ("genres", "directors", "countries", "languages", "decades", "themes", "microgenres",
+    for dimension in ("genres", "directors", *COUNTRY_TRAITS, "languages", "decades", "themes", "microgenres",
                       "actors", "actor_director", "cinematographers", "composers", "writers", "studios",
                       "franchises", "producers", "editors", "designers", "costumes", "sound", "animation"):
         titles = defaultdict(list)
@@ -105,12 +119,30 @@ def _taste(unique_ids, films, latest):
             result[dimension]["examples"] = {
                 k: [label(films[i]) for i in titles[k][:5]] for k in labels
             }
-        if dimension == "countries":
+        if dimension in COUNTRY_TRAITS:
             codes = {k: v for i in unique_ids for k, v in films[i]["country_codes"].items()}
             result[dimension]["locations"] = [
                 {"label": k, "code": codes.get(k), "films": len(titles[k])} for k in ranked
             ]
     return result
+
+
+def _catalogue_evidence(watches, films, latest, first_dates, last_dates, contributions):
+    """The same distinct films that feed rankings, even outside the preview limits.
+
+    Explicit membership avoids a second, subtly different client-side tagger.
+    Never attach peer rows, profile IDs, reviews or personal tags here.
+    """
+    return [{
+        "movie_id": key, **_title(films[key]), "watches": n,
+        "first": first_dates[key], "last": last_dates[key],
+        "contributions": dict(contributions[key]),
+        "rating": round(latest[key], 4) if key in latest else None,
+        **{field: films[key][field] for field in (
+            "minutes", "poster_url", "letterboxd_id", "tmdb_url", "genre_source", "origin_source",
+            "runtime_source", "language_source", "no_spoken_language", "traits", "theme_sources",
+        )},
+    } for key, n in watches.items()]
 
 
 def _film_scores(events):
@@ -126,7 +158,7 @@ def _film_scores(events):
 
 
 def _encore(current, previous, films):
-    """Compare like calendar windows. A return is not necessarily a marked rewatch."""
+    """Compare against the entire previous year. A return is not necessarily a marked rewatch."""
     now_days, now = {r.movie_id for r in current}, _film_scores(current)
     then_days, then = {r.movie_id for r in previous}, _film_scores(previous)
     rated = now.keys() & then.keys()
@@ -154,10 +186,26 @@ def _year(end, events, members, subject, films, activity):
     per_person = Counter((row.profile_id, row.movie_id) for row in events)
     repeat = max(watches, key=watches.get, default=None)
     latest = _film_scores(events)
-    first_dates = {}
+    first_dates, last_dates = {}, {}
     for row in events:
         first_dates.setdefault(row.movie_id, row.watched_date)
-    network = social(members, subject, films)
+        last_dates[row.movie_id] = row.watched_date
+    # Membership is derived from the same scoped events as each statistic.
+    # Watch counts may exceed one per title. All other keys are film flags.
+    contributions = {key: Counter() for key in watches}
+    for key in watches:
+        if films[key]["no_spoken_language"]:
+            contributions[key]["no_spoken_language"] = 1
+        elif not films[key]["traits"]["languages"]:
+            contributions[key]["unknown_language"] = 1
+    for key in dated:
+        contributions[key]["release_year_known"] = 1
+        if films[key]["year"] == end.year:
+            contributions[key]["new_releases"] = 1
+    network = social(members, subject, films, contributions)
+    streak = _streak(days)
+    calendar = habits(events, films, end, contributions, busiest, streak)
+    screening = cinema(first_dates, latest, films, end.year, network["social"], contributions)
     top_rated = sorted(latest, key=lambda i: (-latest[i], films[i]["title"].casefold(), i))[:5]
 
     def bookend(event):
@@ -183,10 +231,12 @@ def _year(end, events, members, subject, films, activity):
         "runtime_minutes": sum(minutes) if minutes else None, "timed_watches": len(minutes),
         "median_minutes": median(minutes) if minutes else None,
         "release_year_known": len(dated),
+        "no_spoken_language": sum(contributions[k]["no_spoken_language"] for k in watches),
+        "unknown_language": sum(contributions[k]["unknown_language"] for k in watches),
         "new_releases": sum(films[key]["year"] == end.year for key in dated),
         "active_days": len(days),
         "multi_watch_days": sum(count >= 2 for count in days.values()),
-        "streak": _streak(days), "busiest_day": busiest,
+        "streak": streak, "busiest_day": busiest,
         "busiest_count": days[busiest] if busiest else 0,
         "weekdays": [weekdays[i] for i in range(7)],
         "months": [months[i] if i <= end.month else None for i in range(1, 13)],
@@ -204,10 +254,11 @@ def _year(end, events, members, subject, films, activity):
             "poster_url": films[key]["poster_url"], "backdrop_url": films[key]["backdrop_url"],
         } for key in top_rated],
         "taste": _taste(watches, films, latest),
+        "evidence": _catalogue_evidence(watches, films, latest, first_dates, last_dates, contributions),
         "activity": summarize_activity(activity, events, end),
         "releases": releases(watches, latest, films, end.year),
-        "habits": habits(events, films, end),
-        "cinema": cinema(first_dates, latest, films, end.year, network["social"]),
+        "habits": calendar,
+        "cinema": screening,
         **network,
     }
 
@@ -230,7 +281,6 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
 
     end = min(today, date(year, 12, 31))
     previous_end = date(year - 1, 12, 31)
-    matched_end = date(year - 1, end.month, min(end.day, monthrange(year - 1, end.month)[1]))
     event = WatchEvent
     records = (
         service.db.query(
@@ -253,18 +303,18 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
     unseen = [dict(row) for row in service.db.execute(unseen_query(ids, year)).mappings()]
     name = None if group else person.username
 
-    def rows(cutoff):
-        return [r for r in selected if r.watched_date.year == cutoff.year and r.watched_date <= cutoff]
-
-    def summarize(cutoff):
+    # The query already bounds the selected year at today. All comparisons,
+    # including peer matches and repeat films, use the whole prior calendar year.
+    def summarize(cutoff, rows):
         diaries = {username: [] for username in names.values()}
         for row in records:
-            if row.watched_date.year == cutoff.year and row.watched_date <= cutoff:
+            if row.watched_date.year == cutoff.year:
                 diaries[names[row.profile_id]].append(row)
-        return _year(cutoff, rows(cutoff), diaries, name, films, activity)
+        return _year(cutoff, rows, diaries, name, films, activity)
 
-    current, previous = summarize(end), summarize(matched_end)
-    now, before = rows(end), rows(matched_end)
+    now = [r for r in selected if r.watched_date.year == year]
+    before = [r for r in selected if r.watched_date.year == year - 1]
+    current, previous = summarize(end, now), summarize(previous_end, before)
     return {
         "subject": name or "Group", "minimum_shared": MIN_SHARED,
         "unseen": unseen,
@@ -273,5 +323,5 @@ def build_wrapped(service: InsightsService, subject: str | None, year: int, *, p
         "evolution": evolution(current, previous, films, {r.movie_id for r in now},
                                {r.movie_id for r in before}),
         "current": current, "previous": previous,
-        "previous_full": summarize(previous_end) if matched_end < previous_end else None,
+        "previous_full": None,  # Legacy clients expect a nullable extra period.
     }

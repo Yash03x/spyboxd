@@ -518,7 +518,8 @@ def _known_alias(db: Session, profile_id: int, item: RSSFeedItem) -> Optional[Mo
     conflict = db.query(other.id).filter(
         other.id != Movie.id,
         other.letterboxd_slug == item.letterboxd_slug,
-        or_(other.letterboxd_id.isnot(None), other.tmdb_id.isnot(None)),
+        or_(other.letterboxd_id.isnot(None), other.tmdb_id.isnot(None),
+            other.tmdb_tv_id.isnot(None), other.tmdb_episode_id.isnot(None)),
     ).exists()
     return (
         db.query(Movie)
@@ -725,14 +726,6 @@ def _next_review_occurrence(
     return int(query.scalar() or 0) + 1
 
 
-def _set_movie_tmdb_id(db: Session, movie: Movie, tmdb_id: Optional[int]) -> None:
-    if not tmdb_id or movie.tmdb_id:
-        return
-    conflict = db.query(Movie.id).filter(Movie.tmdb_id == tmdb_id, Movie.id != movie.id).first()
-    if conflict is None:
-        movie.tmdb_id = tmdb_id
-
-
 def _upsert_rss_items(
     db: Session,
     *,
@@ -797,7 +790,9 @@ def _upsert_rss_items(
             movie.poster_url = item.poster_url
         movie.last_seen_profile_sync_id = sync.id
         applied.append(item)
-        _set_movie_tmdb_id(db, movie, item.tmdb_id)
+        # A feed's movieId can refer to a retired record or to the wrong
+        # media type. It may corroborate a known alias, but cannot create or
+        # resurrect a provider link. Only the identity-aware job does that.
         profile_film, profile_film_created = _find_or_create_profile_film(
             db,
             profile_id=profile.id,

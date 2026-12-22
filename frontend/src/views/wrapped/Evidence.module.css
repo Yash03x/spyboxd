@@ -1,0 +1,80 @@
+.dialog {
+  margin: auto;
+  padding: clamp(14px, 2.4vw, 26px);
+  border: 1px solid var(--rule3);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--panel);
+  width: min(94vw, 680px);
+  max-width: none;
+  max-height: 90dvh;
+  font-size: 16px;
+  line-height: 1.4;
+  overscroll-behavior: contain;
+  box-shadow: 0 25px 100px #0007;
+}
+.dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.dialog::backdrop { background: rgb(12 8 6 / 75%); }
+.dialog header, .years, .tools, .selected {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.dialog header { margin-bottom: 12px; }
+.dialog h2, .dialog h3 { font-weight: 720; font-size: clamp(18px, 3vw, 24px); letter-spacing: -.025em; }
+.dialog h3 { width: 100%; }
+.dialog button, .dialog select, .dialog input {
+  cursor: pointer; display: flex; align-items: center; text-align: left; min-height: 44px;
+  color: inherit; background: transparent; padding: 6px; border: 0; border-radius: 6px; font: inherit;
+}
+.dialog button:hover { background: var(--track); }
+.dialog header button { flex: 0 0 44px; justify-content: center; }
+.tools select, .tools input { border: 1px solid var(--rule3); background: var(--bg); width: 100%; }
+.tools select { flex: 1; text-transform: capitalize; min-width: 0; text-overflow: ellipsis; }
+.tools label { position: relative; flex: 1.25; min-width: 0; }
+.tools input { padding-left: 32px; cursor: text; }
+.tools svg { position: absolute; left: 10px; top: 14px; }
+.selected { flex-wrap: wrap; gap: 2px; margin-bottom: 12px; }
+.selected > button { color: var(--accent); font-size: .9em; }
+.years { width: 100%; margin-top: 6px; }
+.years button { flex: 1; justify-content: center; border: 1px solid var(--rule3); font-weight: 650; text-align: center; }
+.years button[aria-pressed=true] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.results { height: min(52dvh, 585px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.dialog .option, .legend {
+  display: grid; width: 100%; align-items: center;
+  grid-template-columns: minmax(0, 1fr) repeat(2, 4em);
+  font-variant-numeric: tabular-nums; gap: 4px; padding: 10px 6px;
+  border-bottom: 1px solid var(--rule); border-radius: 0;
+}
+.option b, .legend span:first-of-type { color: var(--accent2); text-align: right; }
+.option span:last-child, .legend span:last-child { color: var(--ink3); text-align: right; }
+.legend { padding-top: 18px; }
+.help { padding-block: 10px; font-size: .9em; color: var(--ink3); }
+.film { display: grid; align-items: start; grid-template-columns: 58px 1fr; gap: 16px; padding-block: 14px; border-bottom: 1px solid var(--rule); }
+.film strong { color: var(--ink); }
+.film p { color: var(--ink3); font-size: .88em; margin: .2em 0; }
+.film a { color: var(--accent); }
+.film a:hover { text-decoration: underline; }
+.film div > a { font-weight: 700; color: var(--ink); }
+.film svg { display: inline; }
+.dialog .more { margin: 8px auto; color: var(--accent); }
+button.inspect.inspect {
+  display: inline-flex; gap: .25em; vertical-align: baseline; align-items: center;
+  font: inherit; border: 0; border-radius: 0; min-height: 0; max-width: 100%; padding: 2px 0;
+  color: inherit; background: none; cursor: pointer; text-align: left;
+  text-decoration: underline dotted var(--ink3); text-underline-offset: .25em;
+}
+button.inspect.inspect:hover { color: var(--accent); background: transparent; text-decoration-style: solid; }
+.inspect svg { color: var(--accent); flex-shrink: 0; }
+button.browse.browse { display: inline-flex; align-items: center; gap: 8px; margin-block: 10px; min-height: 44px; cursor: pointer; }
+@media (max-width: 580px) {
+  .dialog { width: 100vw; max-height: 96dvh; margin-block-end: 0; border-radius: 16px 16px 0 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .tools { flex-direction: column; align-items: stretch; }
+  .tools input, .tools select { flex: auto; }
+  .years button { font-size: 14px; }
+  .film { gap: 12px; grid-template-columns: 48px 1fr; }
+  .dialog .option, .legend { grid-template-columns: minmax(0, 1fr) repeat(2, 3.2em); }
+  button.inspect.inspect { min-height: 36px; }
+}
+@media (max-height: 640px) {
+  .dialog[open] { display: block; overflow-y: auto; }
+  .results { height: auto; overflow: visible; }
+}

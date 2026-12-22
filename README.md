@@ -165,9 +165,9 @@ profile and year (default 2026), or select **Group** and edit the group. The
 authenticated `GET /api/wrapped` requires a subject for Personal or an explicit
 selection of 2–50 completed profiles for Group (`group=true` and repeated
 `profiles`). Only active diary events count as watches and use the watch date.
-The current year ends today (UTC); comparisons
-stop at the same calendar date a year earlier, clamping leap day to February 28.
-**All stats** also includes the full prior year when different. Counts describe
+The current year ends today (UTC); completed years end on December 31.
+All chapters, **All stats** and exports compare with the entire previous
+calendar year, January 1 through December 31. Counts describe
 the recorded diary, not import completeness. Runtime and ratings use known
 entries; catalogue traits count distinct films once per label.
 
@@ -190,8 +190,9 @@ three or more raters (two for a pair), counting each person's last score once.
 
 **Taste** and **Microgenres** rank distinct films. Highest-rated labels need
 three rated films, weighting films equally after averaging viewers. Spyboxd
-pairs genres with filtered catalogue keywords, independently of Nanocrowd.
-Changes compare recorded labels, not lifetime discoveries. The country map
+pairs a film's recorded genres with its normalized themes, independently of
+Nanocrowd. Changes compare recorded labels, not lifetime discoveries. Missing
+tags cannot prove that a story lacked a theme. The country map
 shows presence, not volume; the ranked list also includes unmapped places.
 The local outline is derived from [Natural Earth 1:110m countries v5.1.2](https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson)
 (public domain, Equal Earth projection, simplified to integer SVG coordinates).
@@ -203,6 +204,22 @@ current imported queues, excluding films in any selected member's active
 film state or diary. Franchise counts have no presumed completion totals.
 All-time list progress covers imported public lists only.
 
+The chapter index collapses into a picker on small screens. In **All stats**,
+search by measure name; the two year headers stay visible while scrolling.
+Select a month, weekday, linked measure or label to see its contributing films.
+Switch years, search the full list and follow a title to the scoped diary in
+Research. Counts of qualifying watches can exceed the number of films; dates
+on the film card span the year, and film ratings use each viewer's last rated
+watch. A repeat play requires another watch by the **same person** that year,
+not merely a second viewer. Search never limits PDF, CSV or JSON exports.
+
+The country views distinguish one explicit origin, shared origins (no
+ordering), extra production credits, and **all** production credits. A
+co-production here is an additional production country only when at least
+one credited origin is also a production country. Production without that
+overlap is still shown under all production countries. Do not infer origin
+from filming locations, release markets, language or billing order.
+
 **Open full screen** presents the same report one chapter at a time. Swipe,
 use the arrow keys or choose a chapter; Escape returns to the detailed view.
 The full-screen export menu also offers a 1080 × 1350 PNG of the current
@@ -210,7 +227,9 @@ chapter with aggregate numbers only. Share cards never embed third-party images.
 
 **Export** creates a 1080 × 1350 summary PNG without handles or film titles,
 or personal files with names: print all chapters to PDF, save a side-by-side
-CSV or download the full JSON including the twin's rating evidence.
+CSV, save the contributing films CSV (including credits, tags, matching counts
+and sources), or download the full JSON including the twin's rating evidence.
+Keep named files and film-by-film evidence private.
 
 Films → **Research** compares a chosen date range with the immediately preceding,
 equal-length period. Select an optional second group to compare like-for-like
@@ -244,6 +263,51 @@ diary counts and dates to the individual watches. It distinguishes broken
 links from missing dates, metadata and unavailable import surfaces. A recent RSS read
 does not establish full-history freshness. Refresh source data only through the
 supported full-sync/export and opt-in metadata jobs; preserve blocked snapshots.
+
+### Catalogue identity and source coverage
+
+RSS can corroborate an existing alias, but cannot create or restore a TMDB link.
+The separate metadata job checks the main Letterboxd identity and movie/TV
+namespace, not related titles. For a feed-only slug it requires an active record,
+a canonical slug with an exact title and year, and unclaimed numeric IDs. An
+unavailable or conflicting lookup does not justify a popularity-based substitute.
+An individual episode needs its own external ID and episode coordinates. A
+series runtime is used only when explicitly supplied or when every regular
+episode of an ended single-season series has a verified duration.
+
+After a backup and migration through `20261221_0024`, inspect existing caches:
+`PYTHONPATH=backend .venv/bin/python scripts/backfill_origins.py --dry-run`.
+Run with `--apply` to copy only explicit TMDB origin arrays into missing cache
+fields. This does not fetch new data. The read-only audit above checks ID and
+origin drift, duplicate labels, source links and coverage separately. Internal
+consistency alone cannot prove that a provider linked the correct film.
+
+Optional private editorial corrections live in the gitignored
+`data/catalogue/reviewed-themes.json` (JSON array, owner-readable only).
+Use a string `letterboxd_id`, `type` (`movie`, `tv` or `episode`) and numeric
+`tmdb_id`; for an episode include `coordinates: [show_id, season, episode]`.
+For an exact Letterboxd title with no TMDB record use `type: "letterboxd"`
+without a TMDB ID. Do not copy parent series metadata onto individual episodes.
+
+- `synopsis`: short reviewed theme labels anchored to the specific entry, not
+  text from the synopsis. An optional `review` has `source`, `url` and `themes`.
+- `letterboxd_genres` or a movie's `genre_credit` (`url`, `genres`) fills an
+  empty genre list only. Provider genres take precedence when available.
+- `language` needs the raw `previous` code (or null), reviewed `code` and
+  HTTPS source `url`. Use the explicit primary language only. `xx` means no
+  spoken language, not an unknown language; neither counts in spoken-language
+  shares. The audit separates raw cache gaps from the effective catalogue.
+- `runtime` includes positive integer `minutes` and an HTTPS `url` for the
+  specific edition. This fills only missing/zero provider runtimes. Leave
+  unresolved cuts unmeasured rather than averaging disagreeing sources.
+- `origin` includes ISO code lists `previous` and `countries`, and the HTTPS
+  evidence `url`. A changed provider set invalidates this correction. Use empty
+  `countries` for conflicting evidence, not an arbitrary first country.
+
+Keep profile names, personal tags and review text out of these records.
+Back up separately from the database, restart the API after validation and
+check coverage again. A duplicate identity or malformed catalogue disables
+the entire local overlay; the underlying provider cache is never rewritten.
 
 For release checks, run backend tests against a **separate disposable database**
 using `SPYBOXD_TEST_DATABASE_URL`; never point that variable at the live database.
@@ -299,8 +363,9 @@ unknown release status is not treated as proof of availability.
 
 **Films → Microgenres** explores individual and selected-group plot themes with
 viewer counts, scored samples, exact film examples and optional taste-alignment
-ordering. Plot themes use TMDB keywords with common production labels removed;
-microgenres combine one recorded genre with one theme. The minimum category
+ordering. Plot themes use TMDB keywords with common production labels removed,
+explicit alias and subtype rules (not substring matches), and optional reviewed
+credits. Microgenres pair one genre with one theme, excluding self-pairs. The minimum category
 size counts distinct films, independently of how many profiles watched them.
 These are inspectable Spyboxd categories, independent of Nanocrowd's licensed
 audience-reaction dataset; they do not infer emotional reactions from a synopsis.

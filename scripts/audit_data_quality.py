@@ -7,6 +7,7 @@ invented diary entries. Exit 1 only for broken invariants, not source sparsity.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from database.connection import engine
+from services.content_traits import film_review, microgenres, theme_evidence
+from services.countries import country_traits
 from sqlalchemy import text
 
 
@@ -61,8 +64,72 @@ CHECKS = {
 }
 
 
+def catalogue_audit(connection):
+    """Scan once per catalogue row (including archives), never per viewer.
+
+    Internal consistency checks cannot establish that an external source is
+    correct. An unlinked title is a coverage gap, not a conflicting link.
+    """
+    failures = dict.fromkeys(("provider_identity_drift", "origin_cache_drift", "duplicate_traits"), 0)
+    stats = Counter()
+    rows = connection.execute(text("""
+        SELECT m.letterboxd_id, m.tmdb_id, m.tmdb_tv_id, m.tmdb_episode_id, m.imdb_id,
+               e.movie_id AS cached, e.genres, e.keywords, e.origin_countries, e.production_countries,
+               e.original_language, e.runtime_minutes,
+               e.raw_payload #>> '{details,id}' AS details_id,
+               e.raw_payload #>> '{details,imdb_id}' AS film_imdb,
+               e.raw_payload #>> '{details,external_ids,imdb_id}' AS external_imdb,
+               e.raw_payload #>> '{watch_providers,id}' AS provider_id,
+               e.raw_payload #> '{details,origin_country}' AS source_origin,
+               e.raw_payload #> '{_spyboxd,film_link}' AS proof
+        FROM movies m LEFT JOIN movie_enrichments e ON m.id=e.movie_id
+    """)).mappings()
+    for r in rows:
+        stats["titles"] += 1
+        stats["cached"] += r["cached"] is not None
+        kind = "episode" if r["tmdb_episode_id"] else "tv" if r["tmdb_tv_id"] else "movie"
+        target = r["tmdb_episode_id"] or r["tmdb_tv_id"] or r["tmdb_id"]
+        proof = r["proof"] if isinstance(r["proof"], dict) else {}
+        stats["stored_crosslinks"] += bool(proof)
+        ids = (r["imdb_id"], r["film_imdb"], r["external_imdb"], proof.get("imdb_id"))
+        conflict = len({str(i) for i in ids if i}) > 1 or any(
+            i and i != str(target) for i in (r["details_id"], r["provider_id"])
+        )
+        if proof:
+            conflict |= (proof.get("letterboxd_id"), proof.get("media_type"), proof.get("tmdb_id")) != (
+                r["letterboxd_id"], kind, target,
+            )
+        failures["provider_identity_drift"] += conflict
+        source = r["source_origin"] if isinstance(r["source_origin"], list) else []
+        origin = r["origin_countries"] if r["origin_countries"] is not None else source
+        failures["origin_cache_drift"] += origin != source
+        review = film_review(r["letterboxd_id"], r["tmdb_id"], r["tmdb_tv_id"], r["tmdb_episode_id"])
+        origin, origin_source = review.origin_for(origin)
+        stats["reviewed_origins"] += bool(origin_source)
+        minutes, runtime_source = review.runtime_for(r["runtime_minutes"])
+        stats["reviewed_runtimes"] += bool(runtime_source)
+        stats["with_runtime"] += bool(minutes)
+        language, language_source = review.language_for(r["original_language"])
+        stats["reviewed_languages"] += bool(language_source)
+        stats["spoken_language"] += bool(language and language != "xx")
+        stats["no_spoken_language"] += language == "xx"
+        stats["unknown_language"] += not language
+        countries, _ = country_traits(origin, r["production_countries"])
+        stats["single_origin"] += bool(countries["origins"])
+        stats["shared_origins"] += bool(countries["shared_origins"])
+        stats["unknown_origin"] += not (countries["origins"] or countries["shared_origins"])
+        themes, _ = theme_evidence(r["keywords"], review)
+        combinations = microgenres(review.genres_for(r["genres"]), themes)
+        stats["with_themes"] += bool(themes)
+        stats["with_microgenres"] += bool(combinations)
+        failures["duplicate_traits"] += len(set(themes)) != len(themes) or len(set(combinations)) != len(combinations)
+    return failures, dict(stats)
+
+
 def audit(connection):
     failures = {name: connection.execute(text(query)).scalar_one() for name, query in CHECKS.items()}
+    mismatches, catalogue = catalogue_audit(connection)
+    failures.update(mismatches)
     profiles = [dict(row) for row in connection.execute(text("""
         WITH films AS (
           SELECT profile_id, COUNT(*) films, COUNT(*) FILTER (WHERE rating IS NOT NULL) rated,
@@ -101,11 +168,12 @@ def audit(connection):
     return {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "invariant_failures": failures, "profiles": profiles, "metadata": metadata,
-        "datasets_requiring_review": datasets,
+        "datasets_requiring_review": datasets, "catalogue": catalogue,
         "notes": [
             "Film state is one profile-film pair; diary events are individual watches, including rewatches.",
             "A missing watch date may mean the person never logged a diary entry. Do not infer a date from a film release or import timestamp.",
             "Non-authoritative or unequal dataset row counts require source-contract review; they are not automatically a failed import.",
+            "Catalogue counts include archived titles. Stored crosslinks count direct page proofs, not every verified match.",
         ],
     }
 
@@ -120,6 +188,6 @@ if __name__ == "__main__":
     rendered = json.dumps(result, indent=2, default=str)
     if args.output:
         args.output.write_text(rendered + "\n")
-    print(json.dumps({key: result[key] for key in ("checked_at", "invariant_failures", "metadata")}, indent=2))
+    print(json.dumps({key: result[key] for key in ("checked_at", "invariant_failures", "metadata", "catalogue")}, indent=2))
     print(f"Profiles: {len(result['profiles'])}; datasets requiring review: {len(result['datasets_requiring_review'])}")
     raise SystemExit(1 if any(result["invariant_failures"].values()) else 0)

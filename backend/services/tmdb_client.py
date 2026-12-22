@@ -92,7 +92,7 @@ def select_best_movie_match(
         return None
     wanted_markers = _numbered_title_markers(title)
 
-    ranked: List[tuple[float, float, Dict[str, Any]]] = []
+    plausible: dict[int, Dict[str, Any]] = {}
     for raw_result in results:
         result = dict(raw_result)
         try:
@@ -158,25 +158,11 @@ def select_best_movie_match(
         elif not exact_title and title_similarity < 0.96:
             continue
 
-        try:
-            popularity = max(float(result.get("popularity") or 0.0), 0.0)
-        except (TypeError, ValueError):
-            popularity = 0.0
+        plausible[tmdb_id] = result
 
-        score = (100.0 if exact_title else title_similarity * 60.0)
-        if exact_year:
-            score += 30.0
-        elif near_year:
-            score += 12.0
-        elif release_year is None or candidate_year is None:
-            score += 2.0
-        score += min(math.log1p(popularity), 8.0)
-        ranked.append((score, popularity, result))
-
-    if not ranked:
-        return None
-    ranked.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
-    return ranked[0][2]
+    # Popularity and result order cannot disambiguate namesakes. The
+    # caller may try a wider year, but never accept a tie on narrower data.
+    return next(iter(plausible.values())) if len(plausible) == 1 else None
 
 
 class TMDBClient:
@@ -274,8 +260,9 @@ class TMDBClient:
         release_year: Optional[int] = None,
         language: str = DEFAULT_LANGUAGE,
     ) -> Optional[Dict[str, Any]]:
+        narrow = self.search_movies(title, release_year=release_year, language=language)
         match = select_best_movie_match(
-            self.search_movies(title, release_year=release_year, language=language),
+            narrow,
             title=title,
             release_year=release_year,
         )
@@ -289,7 +276,7 @@ class TMDBClient:
         # Retry without the server-side year filter only after the narrow
         # search fails, then apply the same conservative title/year matcher.
         return select_best_movie_match(
-            self.search_movies(title, language=language),
+            narrow + self.search_movies(title, language=language),
             title=title,
             release_year=release_year,
         )
@@ -310,6 +297,29 @@ class TMDBClient:
 
     def get_movie_watch_providers(self, tmdb_id: int) -> Dict[str, Any]:
         return self._get(f"/movie/{int(tmdb_id)}/watch/providers")
+
+    def get_tv_details(self, tv_id: int, *, language: str = DEFAULT_LANGUAGE) -> Dict[str, Any]:
+        return self._get(f"/tv/{int(tv_id)}", params={
+            "append_to_response": "credits,keywords,external_ids", "language": language,
+        })
+
+    def get_first_season(self, tv_id: int) -> Dict[str, Any]:
+        return self._get(f"/tv/{int(tv_id)}/season/1")
+
+    def find_imdb(self, imdb_id: str) -> Dict[str, Any]:
+        if not re.fullmatch(r"tt[0-9]{5,12}", imdb_id):
+            raise TMDBError("Invalid IMDb identifier")
+        return self._get(f"/find/{imdb_id}", params={"external_source": "imdb_id"})
+
+    def get_episode_details(self, show_id: int, season: int, episode: int, *,
+                            language: str = DEFAULT_LANGUAGE) -> Dict[str, Any]:
+        if not (show_id > 0 and season >= 0 and episode > 0):
+            raise TMDBError("Invalid episode coordinates")
+        return self._get(f"/tv/{int(show_id)}/season/{int(season)}/episode/{int(episode)}",
+                         params={"append_to_response": "credits,external_ids", "language": language})
+
+    def get_tv_watch_providers(self, tv_id: int) -> Dict[str, Any]:
+        return self._get(f"/tv/{int(tv_id)}/watch/providers")
 
     def _get(self, path: str, *, params: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         request_params = {

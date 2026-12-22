@@ -402,6 +402,22 @@ def test_poll_requires_authoritative_films_and_diary_before_fetch(database):
     assert database.query(ProfileSync).count() == 0
 
 
+def test_feed_hint_never_reinstates_a_retired_or_unverified_provider_link(database):
+    profile = _seed_authoritative_baseline(database)
+    film = database.get(Movie, 10)
+    film.letterboxd_id = "12345"
+    film.imdb_id = "tt1000001"
+    film.tmdb_lookup_attempted_at = datetime(2026, 7, 28, tzinfo=timezone.utc)
+    database.commit()
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(HEAT_ITEM, ARRIVAL_ITEM))))
+    assert result["status"] == "updated"
+    assert result["watch_events_created"] == 1
+    database.expire_all()
+    assert database.get(Movie, 10).imdb_id == "tt1000001"
+    assert database.query(Movie).count() == 2
+    assert database.query(Movie).filter(Movie.tmdb_id.isnot(None)).count() == 0
+
+
 def test_poll_is_additive_sanitized_and_idempotent(database):
     profile = _seed_authoritative_baseline(database)
     body = _feed(ARRIVAL_ITEM, HEAT_ITEM, list_item=True)
@@ -1070,6 +1086,39 @@ def _identity_failures(db):
     return {name: db.execute(text(CHECKS[name])).scalar_one() for name in (
         "mislinked_events", "mislinked_ratings", "misowned_source_ids", "diary_rollup_drift",
     )}
+
+
+def test_catalogue_audit_flags_provider_drift_not_sparse_tags(postgres_rss):
+    from backend.database.models import MovieEnrichment
+    from scripts.audit_data_quality import catalogue_audit
+
+    db = postgres_rss
+    _seed_authoritative_baseline(db)
+    m = db.get(Movie, 10)
+    m.letterboxd_id, m.tmdb_tv_id, m.imdb_id = "135", 750, "tt1234567"
+    db.add(Movie(id=20, canonical_key="letterboxd:246", letterboxd_id="246", title="The Tram",
+                 normalized_title="the tram", tmdb_id=750))
+    db.flush()
+    link = {"letterboxd_id": "135", "media_type": "tv", "tmdb_id": 750, "imdb_id": m.imdb_id}
+    meta = MovieEnrichment(movie_id=10, origin_countries=["CA", "FR"], genres=["Drama"],
+        keywords=["roadtrip", "road trip"], raw_payload={
+            "_spyboxd": {"film_link": link}, "details": {"id": 750, "origin_country": ["CA", "FR"]},
+        })
+    db.add(meta)
+    db.flush()
+    failures, stats = catalogue_audit(db)
+    assert not any(failures.values())
+    assert stats == {"titles": 2, "cached": 1, "stored_crosslinks": 1, "single_origin": 0, "shared_origins": 1,
+                     "unknown_origin": 1, "with_themes": 1, "with_microgenres": 1, "reviewed_origins": 0,
+                     "reviewed_runtimes": 0, "with_runtime": 0,
+                     "reviewed_languages": 0, "spoken_language": 0, "no_spoken_language": 0, "unknown_language": 2}
+    for bad in ({"_spyboxd": {"film_link": {**link, "media_type": "movie"}}},
+                {"_spyboxd": {"film_link": {**link, "letterboxd_id": "246"}}},
+                {"watch_providers": {"id": 800}}):
+        meta.raw_payload = {"details": {"id": 750, "origin_country": ["GB"]}, **bad}
+        db.flush()
+        failures, _ = catalogue_audit(db)
+        assert failures["origin_cache_drift"] == failures["provider_identity_drift"] == 1
 
 
 def test_audit_catches_historical_slug_transfer_even_when_all_foreign_keys_agree(postgres_rss):

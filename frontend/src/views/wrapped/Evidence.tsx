@@ -1,0 +1,212 @@
+import Link from 'next/link';
+import { ArrowUpRight, ChevronRight, Search, X } from 'lucide-react';
+import { createContext, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Poster } from '../../components/cinema/Artwork';
+import { openDialog } from '../../lib/openDialog';
+import { evidenceUrl } from '../../services/discoveryApi';
+import type { FilmEvidence, TraitKey, WrappedReport, WrappedYear } from '../../services/wrappedApi';
+import { count, credits, date, dimensions, periods, title, traitName, unknownOrigins, type InspectTarget as Target } from './summary';
+import styles from './Evidence.module.css';
+
+const Context = createContext<((target: Target, button: HTMLButtonElement) => void) | null>(null);
+const categories = [...dimensions, ...credits];
+const pageSize = 24;
+
+// One dialog per report. The print tree is deliberately outside this provider.
+export function FilmInspector({ data, children }: { data: WrappedReport; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [target, setTarget] = useState<Target | null>(null);
+  function open(next: Target, trigger: HTMLButtonElement) {
+    setTarget(next);
+    openDialog(ref.current, trigger);
+  }
+  return <Context.Provider value={open}>
+    {children}
+    <dialog aria-labelledby={titleId} ref={ref} className={styles.dialog}
+      onClose={() => setTarget(null)}>
+      <header>
+        <h2 id={titleId}>Films behind the numbers</h2>
+        <button type="button" aria-label="Close film list" onClick={() => ref.current?.close()}><X size={20} /></button>
+      </header>
+      {target && <Explorer data={data} initial={target} />}
+    </dialog>
+  </Context.Provider>;
+}
+
+export function Inspect({ children, prominent, ...target }: Target & { children: ReactNode; prominent?: boolean }) {
+  const open = useContext(Context);
+  if (!open) return prominent ? null : <>{children}</>;
+  return <button type="button" className={prominent ? styles.browse : styles.inspect}
+    aria-haspopup="dialog" onClick={e => open(target, e.currentTarget)}>
+    {prominent && <Search size={16} aria-hidden />}{children}
+    {!prominent && <ChevronRight size={14} aria-hidden />}
+  </button>;
+}
+
+function matching(y: WrappedYear, other: WrappedYear, query: Target) {
+  // Cross-year membership belongs to the comparison, not either year's record.
+  const ratedBoth = query.contribution === 'rated_both_years';
+  const shared = ratedBoth || query.contribution === 'returning_films'
+    ? new Set(other.evidence.filter(f => !ratedBoth || f.rating !== null).map(f => f.movie_id)) : null;
+  return y.evidence.filter(film => {
+    if (query.rated && film.rating === null) return false;
+    if (shared) return shared.has(film.movie_id) && (!ratedBoth || film.rating !== null);
+    if (query.field === 'films') return !query.contribution || !!film.contributions?.[query.contribution];
+    const values = film.traits[query.field];
+    if (query.all) return !!values?.length;
+    if (query.missing && query.field === 'languages') return !values?.length && !film.no_spoken_language;
+    if (query.missing && query.field === 'origins') return !values?.length && !film.traits.shared_origins?.length;
+    if (query.missing) return !values?.length;
+    return !!values?.includes(query.label ?? '');
+  });
+}
+
+function choices(data: WrappedReport, field: TraitKey) {
+  const labels = new Map<string, number[]>();
+  periods(data).forEach((y, index) => {
+    for (const film of y.evidence) {
+      for (const name of film.traits[field] ?? []) {
+        const counts = labels.get(name) ?? [0, 0];
+        counts[index]++;
+        labels.set(name, counts);
+      }
+    }
+  });
+  return [...labels].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1] || a[0].localeCompare(b[0]));
+}
+
+function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
+  const [target, setTarget] = useState(initial);
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(pageSize);
+  const scroll = useRef<HTMLDivElement>(null);
+  const selected = !!(target.label || target.missing || target.all || target.field === 'films');
+  const years = periods(data);
+  const all = useMemo(() => selected || target.field === 'films' ? [] : choices(data, target.field), [data, selected, target.field]);
+  const term = search.trim().toLowerCase();
+  const labels = term ? all.filter(([name]) => name.toLowerCase().includes(term)) : all;
+  const samples = selected ? years.map((y, i) => matching(y, years[1 - i], target)) : [[], []];
+  const index = target.past ? 1 : 0;
+  const year = years[index];
+  const films = samples[index].filter(f => !term || title(f)?.toLowerCase().includes(term));
+  const metric = target.byWatch ? target.contribution : undefined;
+  const matchingWatches = metric ? films.reduce((sum, film) => sum + film.contributions[metric], 0) : 0;
+  const size = selected ? films.length : labels.length;
+  const missing = (y: WrappedYear) => target.field === 'films' ? 0
+    : target.field === 'origins' ? unknownOrigins(y)
+    : target.field === 'languages' ? y.unknown_language : y.films - y.taste[target.field].known_films;
+  const gap = target.field === 'origins' ? 'Unknown origin'
+    : target.field === 'languages' ? 'Language unknown' : 'No recorded label';
+  function reset(next: Target) {
+    setSearch('');
+    setLimit(pageSize);
+    setTarget(next);
+    scroll.current?.scrollTo(0, 0);
+    scroll.current?.closest('dialog')?.scrollTo(0, 0);
+  }
+  return <>
+    <div className={styles.tools}>
+      <select value={target.field} aria-label="Film statistic" onChange={e => reset({ field: e.target.value as Target['field'] })}>
+        <option value="films">{target.metric ? 'Diary' : 'All diary films'}</option>
+        {categories.map(key => <option value={key} key={key}>{traitName(key)}</option>)}
+      </select>
+      <label>
+        <Search size={16} aria-hidden />
+        <input type="search" value={search} onChange={e => {
+          setSearch(e.target.value); setLimit(pageSize); scroll.current?.scrollTo(0, 0);
+        }} aria-label={selected ? 'Search contributing films' : 'Find a label'}
+          placeholder={selected ? 'Search contributing films' : 'Find a label'} />
+      </label>
+    </div>
+    {selected ? <div className={styles.selected}>
+      {target.field !== 'films' && <button type="button" onClick={() => reset({ field: target.field })}>‹ All labels</button>}
+      {target.contribution && <button type="button" onClick={() => reset({ field: 'films', past: target.past })}>‹ All diary films</button>}
+      <h3>{target.field === 'films' ? target.metric ?? 'All diary films' : target.missing ? gap
+        : target.all ? 'Films with ' + traitName(target.field) : target.label}</h3>
+      <div className={styles.years}>
+        {years.map((y, i) => <button key={y.year} type="button" aria-pressed={i === index}
+          onClick={() => reset({ ...target, past: i === 1 })}>
+          {y.year} · {count(samples[i].length)} {target.rated && 'rated '}{samples[i].length === 1 ? 'film' : 'films'}
+        </button>)}
+      </div>
+      {target.rated && <button type="button" onClick={() => reset({ ...target, rated: false })}>Include unrated films</button>}
+    </div> : <div className={styles.legend}><strong>{count(labels.length)} labels</strong>
+      <span>{data.current.year}</span><span>{data.previous.year}</span></div>}
+    <div ref={scroll} className={styles.results} aria-live="polite">
+      {selected ? <>
+        {metric && !!films.length && <p className={styles.help}>
+          {count(matchingWatches)} matching {matchingWatches === 1 ? 'watch' : 'watches'} across {count(films.length)} {films.length === 1 ? 'film' : 'films'}.
+          {' '}Dates below cover the whole year.
+        </p>}
+        {(target.field === 'themes' || target.field === 'microgenres') && <p className={styles.help}>
+          {count(year.films - missing(year))} of {count(year.films)} films have at least one {target.field === 'themes' ? 'theme' : 'microgenre'}.
+          {' '}Individual tags can still be missing.
+        </p>}
+        {films.slice(0, limit).map(film => <FilmRow key={film.movie_id} {...{ data, year, film, target }} />)}
+        {!films.length && <p className={styles.help}>{term ? 'No matching titles.' : 'No films recorded for this selection.'}</p>}
+      </> : <>
+        {labels.slice(0, limit).map(([label, counts]) => <button className={styles.option} key={label} type="button"
+          onClick={() => reset({ field: target.field, label, past: !counts[0] })}>
+          <span>{label}</span><b>{counts[0]}</b><span>{counts[1]}</span>
+        </button>)}
+        {!labels.length && <p className={styles.help}>No matching labels. Some films have incomplete metadata.</p>}
+        {!term && target.field === 'languages' && years.some(y => y.no_spoken_language > 0) &&
+          <button className={styles.option} type="button" onClick={() => reset({
+            field: 'films', metric: 'No spoken language', contribution: 'no_spoken_language', past: !data.current.no_spoken_language,
+          })}>
+            <span>No spoken language</span><b>{data.current.no_spoken_language}</b><span>{data.previous.no_spoken_language}</span>
+          </button>}
+        {!term && !['shared_origins', 'coproductions'].includes(target.field) &&
+          years.some(missing) && <button className={styles.option} type="button"
+            onClick={() => reset({ field: target.field, missing: true, past: !missing(data.current) })}>
+            <span>{gap}</span><b>{missing(data.current)}</b><span>{missing(data.previous)}</span>
+          </button>}
+      </>}
+      {size > limit && <button type="button" className={styles.more} onClick={() => setLimit(limit + pageSize)}>
+        Show more · {count(size - limit)} remaining</button>}
+    </div>
+  </>;
+}
+
+function FilmRow({ data, year, film, target }: {
+  data: WrappedReport; year: WrappedYear; film: FilmEvidence; target: Target;
+}) {
+  const { traits, rating, first, last } = film;
+  const url = evidenceUrl({ from: year.year + '-01-01', to: year.through,
+    profiles: data.group.length ? data.group : [data.subject] }, film.movie_id);
+  const key = target.field === 'microgenres' ? target.label?.split(' · ').slice(1).join(' · ')
+    : target.field === 'themes' ? target.label : null;
+  const source = key && Object.hasOwn(film.theme_sources, key) ? film.theme_sources[key] : null;
+  const origin = traits.origins?.length ? 'Origin: ' + traits.origins.join(', ')
+    : traits.shared_origins?.length ? 'Shared origin: ' + traits.shared_origins.join(', ') : 'Origin unknown';
+  const sourceLinks = [
+    { href: film.origin_source, label: 'Origin source' },
+    { href: film.genre_source, label: 'Genre source' },
+    { href: film.runtime_source, label: 'Runtime source' },
+    { href: film.language_source, label: 'Language source' },
+    { href: film.tmdb_url, label: key && !source ? 'TMDB keyword' : 'TMDB credits' },
+  ].filter(({ href }) => href && href !== source?.url);
+  const productionOnly = !traits.coproductions?.length && traits.countries?.some(country =>
+    !traits.origins?.includes(country) && !traits.shared_origins?.includes(country));
+  return <article className={styles.film}>
+    <Poster title={film.title} year={film.year} src={film.poster_url} />
+    <div>
+      <Link prefetch={false} href={url}>{title(film)} <ArrowUpRight size={14} aria-hidden /></Link>
+      <p>{target.byWatch && target.contribution && <strong>{film.contributions[target.contribution]} of {film.watches} matched · </strong>}
+        {date(first)}{first !== last && ' – ' + date(last)} · {film.watches === 1 ? '1 watch' : film.watches + ' watches'}
+        {!target.contribution?.startsWith('star:') && rating != null &&
+          ' · ' + (data.group.length ? 'Group mean ' : 'Latest rating ') + Number(rating.toFixed(2)) + ' ★'}
+        {film.minutes && ' · ' + film.minutes + ' min'}</p>
+      <p>{film.no_spoken_language ? 'No spoken language' : traits.languages?.length
+        ? 'Primary language: ' + traits.languages.join(', ') : 'Language unknown'} · {origin}{!!traits.coproductions?.length && ' · Co-production: ' + traits.coproductions.join(', ')}
+        {productionOnly && ' · Production: ' + traits.countries?.join(', ')}</p>
+      <p>{source && (source.kind === 'reviewed' ? 'Reviewed theme · ' : source.kind === 'alias' ? 'Also tagged as ' : 'From tag: ')}
+        {source?.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.source}</a> : source?.source}
+        {sourceLinks.map(({ href, label }, i) => <span key={label}>
+          {(source || i > 0) && ' · '}<a href={href ?? undefined} target="_blank" rel="noreferrer">{label}</a>
+        </span>)}
+      </p>
+    </div>
+  </article>;
+}
