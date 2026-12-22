@@ -139,7 +139,9 @@ class EnhancedLetterboxdScraper:
             self._curl_impersonation = True
         else:
             self.session = cloudscraper.create_scraper(
-                browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False}
+                browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False},
+                # Only the checked redirect loop below may make follow-up requests.
+                disableCloudflareV1=True,
             )
             self._curl_impersonation = False
         self.session.headers.update({'Accept-Language': 'en-US,en;q=0.9'})
@@ -187,7 +189,7 @@ class EnhancedLetterboxdScraper:
                         break
 
                     location = (getattr(response, 'headers', {}) or {}).get('Location')
-                    if not location:
+                    if not location or not location.strip():
                         raise ScrapeValidationError(
                             "Letterboxd returned a redirect without a Location header"
                         )
@@ -251,7 +253,8 @@ class EnhancedLetterboxdScraper:
             raise ScrapeValidationError("Scraper request URLs cannot contain credentials")
         if hostname is None or hostname.casefold() != EnhancedLetterboxdScraper._ALLOWED_FETCH_HOST:
             raise ScrapeValidationError("Scraper requests must stay on letterboxd.com")
-        if port not in (None, 443):
+        host = EnhancedLetterboxdScraper._ALLOWED_FETCH_HOST
+        if port not in (None, 443) or parsed.netloc.casefold() not in (host, f"{host}:443"):
             raise ScrapeValidationError("Scraper requests require the Letterboxd HTTPS port")
         return url
 

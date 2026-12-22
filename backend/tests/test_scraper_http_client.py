@@ -35,7 +35,8 @@ def test_scraper_preserves_transport_managed_headers(monkeypatch, tmp_path, use_
         factory.assert_called_once_with(impersonate='chrome')
     else:
         factory.assert_called_once_with(
-            browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False}
+            browser={'browser': 'chrome', 'platform': 'darwin', 'mobile': False},
+            disableCloudflareV1=True,
         )
 
 
@@ -66,6 +67,7 @@ def _scraper_with_session(session):
         'https://letterboxd.com.attacker.example/viewer/films/',
         'https://user:secret@letterboxd.com/viewer/films/',
         'https://letterboxd.com:444/viewer/films/',
+        'https://letterboxd.com:/viewer/films/',
         'https://127.0.0.1/admin',
         'https://169.254.169.254/latest/meta-data/',
         'https://192.168.1.10/admin',
