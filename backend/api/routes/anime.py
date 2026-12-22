@@ -7,7 +7,10 @@ from pydantic import BaseModel, StrictBool
 
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
-from services.anime_export import AnimeImportError, MAX_UPLOAD_BYTES, compare_snapshots, import_snapshot, snapshot_response
+from services.anime_export import (
+    AnimeImportError, AnimeStorageLimit, MAX_UPLOAD_BYTES,
+    compare_snapshots, import_snapshot, snapshot_response,
+)
 from services.anime_metadata import add_metadata
 from services.mal_client import MALError
 from services.personal_anime_sync import SyncUnavailable, set_enabled, sync_owner, sync_status
@@ -58,6 +61,8 @@ def post_sync(response: Response, db: Session = Depends(get_db), user: ClerkUser
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return sync_owner(db, owner.id)
+    except AnimeStorageLimit as exc:
+        raise HTTPException(409, str(exc), headers={"Cache-Control": "private, no-store"}) from exc
     except SyncUnavailable as exc:
         db.rollback()
         raise HTTPException(exc.status, str(exc)) from exc
@@ -101,15 +106,17 @@ def post_anime_import(
 ):
     owner = ensure_app_user(db, user)
     response.headers["Cache-Control"] = "private, no-store"
-    today = _today(timezone)
+    _today(timezone)  # Preserve validation of the existing import API parameter.
     try:
         content = file.file.read(MAX_UPLOAD_BYTES + 1)
         snapshot, created = import_snapshot(db, owner, content, file.filename or "animelist.xml")
+    except AnimeStorageLimit as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc), headers={"Cache-Control": "private, no-store"}) from exc
     except AnimeImportError as exc:
         db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(400, str(exc), headers={"Cache-Control": "private, no-store"}) from exc
     finally:
         file.file.close()
     return {"created": created, "imported_snapshot_id": snapshot.id,
-            "message": "Anime export imported privately." if created else "This export was already imported; no duplicate data was added.",
-            **add_metadata(db, snapshot_response(db, owner.id, today=today), owner_id=owner.id)}
+            "message": "Anime export imported privately." if created else "This export was already imported; no duplicate data was added."}

@@ -86,6 +86,40 @@ def test_empty_duplicate_or_invalid_responses_never_replace_a_good_snapshot(db, 
     assert aware(state.next_sync_at) > datetime.now(timezone.utc)
 
 
+def test_sync_and_xml_share_quota_without_replacing_history_or_stalling_lease(db, monkeypatch):
+    from services import anime_export
+
+    seed(db)
+    sync_owner(db, 1, client=Client())
+    monkeypatch.setattr(anime_export, 'MAX_SNAPSHOTS_PER_OWNER', 2)
+    allow_retry(db)
+    assert not sync_owner(db, 1, client=Client())["created"]
+    previous_id = latest_snapshot(db, 1).id
+    last_success = db.get(PersonalAnimeSync, 1).last_success_at
+    allow_retry(db)
+    monkeypatch.setenv('MAL_CLIENT_ID', 'fixture')
+    monkeypatch.setattr(MALClient, 'fetch_private_list', lambda *_: [_entry(list_status={'score': 5})])
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: ClerkUser('owner', 'session')
+    with TestClient(app) as client:
+        for result in (
+            client.post('/api/anime/import', files={'file': ('next.xml', xml_export([]))}),
+            client.post('/api/anime/sync'),
+        ):
+            assert result.status_code == 409
+            assert result.headers['cache-control'] == 'private, no-store'
+            assert 'storage limit' in result.json()['detail']
+        assert client.get('/api/anime').json()['snapshot']['id'] == previous_id
+        assert client.get('/api/anime').json()['snapshot']['fingerprint_basis'] == 'normalized list and predecessor snapshot'
+    assert db.query(PersonalAnimeImport).count() == 2
+    state = db.get(PersonalAnimeSync, 1)
+    assert 'storage limit' in state.last_error and state.lease_token is None
+    assert aware(state.last_success_at) == aware(last_success)
+    assert aware(state.next_sync_at) > datetime.now(timezone.utc) + timedelta(hours=5)
+
+
 def test_newer_upload_during_network_fetch_wins(db):
     seed(db)
     def upload():

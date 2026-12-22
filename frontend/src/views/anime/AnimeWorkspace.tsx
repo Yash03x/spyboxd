@@ -157,7 +157,15 @@ function Library({ data, pending, href }: { data?: AnimeData; pending: ReactNode
         <dl className="grid gap-2 sm:grid-cols-2"><div><dt className="text-term-muted">{data!.snapshot.source === 'MAL API' ? 'Source' : 'Source file'}</dt><dd className="m-0 break-all">{data!.snapshot.filename}</dd></div><div><dt className="text-term-muted">Saved into this app</dt><dd className="m-0">{when(data!.snapshot.imported_at)}</dd></div><div><dt className="text-term-muted">Date coverage</dt><dd className="m-0">{data!.summary.dated_completions} / {data!.summary.completed} completed titles have usable finish dates.</dd></div><div><dt className="text-term-muted">Identity & reconciliation</dt><dd className="m-0">{data!.snapshot.source === 'MAL API' ? 'Unique MAL IDs and entry fields validated; all API pages fetched before saving. The API supplies no separate list-total reconciliation.' : 'Unique MAL IDs; XML total and supplied status counts validated before import.'}</dd></div></dl>
         <ul className="my-4 list-disc space-y-2 pl-5">{data!.limitations.map((note) => <li key={note}>{note}</li>)}</ul>
         <div className="flex flex-wrap gap-3">{Object.entries(data!.summary.issues).filter(([, count]) => count > 0).map(([key, count]) => <Link key={key} className={BUTTON} href={href({ tab: 'library', anime_issue: key })}>{issues[key] ?? key}: {count}</Link>)}<Link className={BUTTON} href={href({ tab: 'library', anime_year: 'undated' })}>Missing finish dates: {data!.summary.undated_completions}</Link></div>
-        <details className="mt-4"><summary className="cursor-pointer py-2 text-term-accent">Import history & source fingerprint</summary><p className="break-all text-t10 text-term-muted">{data!.snapshot.source === 'MAL API' ? 'SHA-256 (normalized list and predecessor snapshot)' : 'SHA-256 (decompressed XML)'}: {data!.snapshot.sha256}</p><p className="text-t11">Prior snapshots are retained privately. Viewing one does not replace your latest list. Last 20 saved snapshots:</p><ul className="list-disc space-y-2 pl-5">{data!.history.map((row) => <li key={row.id}><Link className="text-term-accent" href={animeHref({ tab: 'library', anime_snapshot: row.id })}>{when(row.imported_at)} · {row.titles} titles{row.id === data!.snapshot.id ? ' · viewing' : ''}</Link></li>)}</ul><Link href="/anime?tab=library" className="text-term-accent">Return to latest list</Link></details>
+        <details className="mt-4">
+          <summary className="cursor-pointer py-2 text-term-accent">Import history & source fingerprint</summary>
+          <p className="break-all text-t10 text-term-muted">
+            SHA-256 ({data!.snapshot.fingerprint_basis ?? (data!.snapshot.source === 'MAL API' ? 'normalized list and predecessor snapshot' : 'decompressed XML')}): {data!.snapshot.sha256}
+          </p>
+          <p className="text-t11">Your 20 most recent snapshots appear here. If storage fills up, new imports stop and your history stays intact.</p>
+          <ul className="list-disc space-y-2 pl-5">{data!.history.map((row) => <li key={row.id}><Link className="text-term-accent" href={animeHref({ tab: 'library', anime_snapshot: row.id })}>{when(row.imported_at)} · {row.titles} titles{row.id === data!.snapshot.id ? ' · viewing' : ''}</Link></li>)}</ul>
+          <Link href="/anime?tab=library" className="text-term-accent">Return to latest list</Link>
+        </details>
       </div>}
     </Panel>
   </PanelCollection>;
@@ -186,8 +194,10 @@ export default function AnimeWorkspace() {
     setUploading(true);
     try {
       const result = await importAnime(file);
-      queryClient.setQueryData(['personal-anime', userId, 'latest'], result);
-      await queryClient.invalidateQueries({ queryKey: ['personal-anime', userId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['personal-anime', userId] }),
+        queryClient.invalidateQueries({ queryKey: ['personal-anime-sync', userId] }),
+      ]);
       window.history.pushState(null, '', '/anime?tab=overview');
       setMessage(result.message);
     } catch (error) { setUploadError(error instanceof Error ? error.message : 'Import failed. Your previous snapshot is unchanged.'); }

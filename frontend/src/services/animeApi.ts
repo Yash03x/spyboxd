@@ -49,7 +49,7 @@ export interface AnimeSummary {
   known_queue_remaining: number; queue_unknown_length: number; issues: Record<string, number>; as_of: string;
 }
 export interface AnimeData {
-  snapshot: { id: number; username: string; filename: string; imported_at: string; sha256: string; exported_at: null; private: true; source?: string; fetched_at?: string | null };
+  snapshot: { id: number; username: string; filename: string; imported_at: string; sha256: string; fingerprint_basis?: string; exported_at: null; private: true; source?: string; fetched_at?: string | null };
   entries: AnimeEntry[]; summary: AnimeSummary;
   history: AnimeSnapshot[];
   limitations: string[];
@@ -60,7 +60,8 @@ export type AnimeResponse = AnimeData | { snapshot: null };
 export async function getAnime(snapshotId?: number): Promise<AnimeResponse> {
   return (await api.get('/api/anime', { params: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(snapshotId ? { snapshot_id: snapshotId } : {}) } })).data;
 }
-export async function importAnime(file: File): Promise<AnimeData & { created: boolean; message: string }> {
+export interface AnimeImportResult { created: boolean; imported_snapshot_id: number; message: string }
+export async function importAnime(file: File): Promise<AnimeImportResult> {
   const form = new FormData();
   form.append('file', file);
   return (await api.post('/api/anime/import', form, { headers: { 'Content-Type': 'multipart/form-data' }, params: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } })).data;

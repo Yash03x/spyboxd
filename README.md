@@ -559,10 +559,15 @@ Exports are stored in `personal_anime_imports`, scoped to the authenticated
 `app_users` owner. There is **no global-admin read override**, no automatic
 Letterboxd-profile association, and no MAL network request or API key requirement.
 Nothing is bundled into the frontend or copied into the repository. A valid new
-export adds an immutable snapshot; identical decompressed XML is idempotent, and
-the last 20 snapshots are browseable in **My Library → Source & Data Quality**.
+export adds an immutable snapshot; a digest of validated list contents makes
+compression, XML formatting and entry order idempotent. The last 20 are shown in
+**My Library → Source & Data Quality**. Manual imports and automatic sync share
+a per-owner limit of 512 snapshots and 256 MiB of encoded JSON payloads.
+New snapshots that would exceed either limit are refused (HTTP 409) without
+deleting history. Duplicate imports and unchanged checks still work at the limit.
 Older duplicates do not replace a newer snapshot. A workspace is bound to the
-first imported MAL account ID. Existing film data is untouched.
+first imported MAL account ID. Existing film data is untouched. Import responses
+are bounded acknowledgements; the client reloads the private workspace separately.
 
 The importer bounds compressed uploads to 4 MiB, decompressed XML to 12 MiB and
 20,000 entries. It rejects DTD/entities, malformed or duplicate IDs, unsupported
