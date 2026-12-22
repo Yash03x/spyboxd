@@ -8,7 +8,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.models import Movie, Profile, ProfileSync
-from backend.services.import_contracts import MovieIdentity, normalize_letterboxd_film_url
+from backend.services.import_contracts import MovieIdentity, movie_identity_from_row, normalize_letterboxd_film_url
 from backend.services.movie_resolver import MovieResolver
 from scraper_html import EnhancedLetterboxdScraper
 
@@ -53,6 +53,7 @@ def test_relative_film_link_is_stored_absolute():
     ("value", "expected"),
     [
         ("/film/the-dark-knight/", "https://letterboxd.com/film/the-dark-knight/"),
+        ("/film/film:12345", "https://letterboxd.com/film/film:12345/"),
         ("https://letterboxd.com/film/the-dark-knight", "https://letterboxd.com/film/the-dark-knight/"),
         ("https://LETTERBOXD.com:443/film/the-dark-knight/", "https://letterboxd.com/film/the-dark-knight/"),
     ],
@@ -65,6 +66,11 @@ def test_film_links_are_canonicalized(value, expected):
     "value",
     [
         "//attacker.example/film/the-dark-knight/",
+        "/film/film:0/",
+        "/film/film:01234/",
+        "/film/film%3A1234/",
+        "/film/film:123456789012345678/",
+        "/film/film:not-a-number/",
         "http://letterboxd.com/film/the-dark-knight/",
         "javascript:alert(1)",
         "data:text/html,attack",
@@ -89,6 +95,21 @@ def test_film_links_are_canonicalized(value, expected):
 )
 def test_noncanonical_film_links_are_rejected(value):
     assert normalize_letterboxd_film_url(value) is None
+
+
+def test_numeric_film_link_must_agree_with_the_source_id():
+    row = {"Name": "Future film", "Film_ID": "12345", "Film_URL": "/film/film:12345/"}
+    identity = movie_identity_from_row(row)
+    assert identity.letterboxd_slug == "film:12345"
+    with _session() as db:
+        resolver = MovieResolver(db, profile_sync_id=1)
+        movie = resolver.resolve(identity)
+        assert movie.letterboxd_url == "https://letterboxd.com/film/film:12345/"
+        mismatch = movie_identity_from_row({**row, "Film_URL": "/film/film:23456/", "Slug": "film:23456"})
+        assert mismatch.letterboxd_url is None
+        assert mismatch.letterboxd_slug is None
+        assert resolver.resolve(mismatch).letterboxd_url == movie.letterboxd_url
+        assert movie.letterboxd_url == "https://letterboxd.com/film/film:12345/"
 
 
 def test_resolver_does_not_persist_an_unsafe_film_link():

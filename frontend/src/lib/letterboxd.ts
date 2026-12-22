@@ -1,4 +1,5 @@
-const FILM_PATH = /^\/film\/[A-Za-z0-9][A-Za-z0-9-]*\/?$/;
+// Some titles have a numeric permalink before receiving a named slug.
+const FILM_PATH = /^\/film\/(?:[A-Za-z0-9][A-Za-z0-9-]{0,249}|film:[1-9][0-9]{0,16})\/?$/;
 
 /** Keep provider-backed film links on Letterboxd's canonical public origin. */
 export function canonicalLetterboxdFilmUrl(value: unknown): string | null {
