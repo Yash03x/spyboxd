@@ -152,10 +152,34 @@ def _read_official_list_export(path: Path) -> Optional[Tuple[Dict[str, Any], pd.
     return metadata, items
 
 
-def _detect_source_kind(source_files: Dict[str, Dict[str, Any]]) -> str:
-    if "films_comprehensive.csv" in source_files:
+def _detect_source_kind(
+    source_files: Dict[str, Dict[str, Any]],
+    *,
+    profile_info: Dict[str, Any],
+    ratings: pd.DataFrame,
+    diary: pd.DataFrame,
+) -> str:
+    """Derive provenance from observed files instead of uploader metadata."""
+    source_names = set(source_files)
+    has_owner_export_file = bool(
+        source_names & {"watched.csv", "comments.csv", "likes/films.csv"}
+        or any(
+            name.startswith(("deleted/", "orphaned/"))
+            for name in source_names
+        )
+    )
+    has_owner_profile_field = any(
+        name in profile_info for name in ("Pronoun", "Pronouns")
+    )
+    has_export_activity_date = any(
+        frame is not None and "Date" in frame.columns
+        for frame in (ratings, diary)
+    )
+    if has_owner_export_file or has_owner_profile_field or has_export_activity_date:
+        return "letterboxd_export"
+    if "films_comprehensive.csv" in source_names:
         return "full_html_upload"
-    if "watched.csv" in source_files or "ratings.csv" in source_files:
+    if "ratings.csv" in source_names:
         return "letterboxd_export"
     return "uploaded_csv_bundle"
 
@@ -413,7 +437,18 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
     # reject on the next request.
     effective_username = canonical_profile_username(effective_username)
 
-    source_kind = str(scrape_manifest.get("source_kind") or _detect_source_kind(source_files))
+    source_kind = _detect_source_kind(
+        source_files,
+        profile_info=profile_info,
+        ratings=ratings,
+        diary=loaded.get("diary", pd.DataFrame()),
+    )
+    claimed_source_kind = clean_text(scrape_manifest.get("source_kind"), max_length=50)
+    if strict_sources and claimed_source_kind and claimed_source_kind != source_kind:
+        raise ValueError(
+            f"Manifest source_kind {claimed_source_kind!r} does not match observed "
+            f"bundle provenance {source_kind!r}"
+        )
     source_fingerprint = bundle_fingerprint(effective_username, source_files.values())
     manifest = {
         **scrape_manifest,
