@@ -1,6 +1,30 @@
 import { expect, test } from '@playwright/test';
 
-import { installApiMocks } from './fixtures/api';
+import { installApiMocks, obscurity, ratingComparison } from './fixtures/api';
+
+test('removing a monitored peer refreshes the same subject’s comparisons', async ({ page }) => {
+  await installApiMocks(page, { profileCount: 3 });
+  await page.goto('/people?tab=one&subject=alpha');
+  const audience = page.locator('section', { hasText: 'HOW FAR OFF THE MAP THEY WATCH' }).first();
+  const ratings = page.locator('section', { hasText: 'WHERE THEY SIT AGAINST THE CROWD' }).first();
+  await expect(audience.getByText('79', { exact: true })).toBeVisible();
+  await expect(ratings.getByText('+0.31', { exact: true })).toBeVisible();
+
+  // Use client-side navigation so the five-minute query cache survives.
+  await page.getByRole('link', { name: '06 Data' }).click();
+  await page.getByRole('button', { name: 'Stop monitoring bravo', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Monitor bravo', exact: true })).toBeVisible();
+  await page.route('**/api/profiles/alpha/obscurity*', route => route.fulfill({
+    json: { ...obscurity, index: { ...obscurity.index, percentile_vs_group: 100 } },
+  }));
+  await page.route('**/api/profiles/alpha/rating-comparison*', route => route.fulfill({
+    json: { ...ratingComparison, summary: { ...ratingComparison.summary, group_delta: null } },
+  }));
+  await page.goBack();
+  await expect(audience.getByText('100', { exact: true })).toBeVisible();
+  await expect(ratings.getByText('+0.31', { exact: true })).toHaveCount(0);
+  await expect(ratings.getByText('—', { exact: true }).first()).toBeVisible();
+});
 
 test('an empty profile set guides the user to Data', async ({ page }) => {
   await installApiMocks(page, { profileCount: 0 });

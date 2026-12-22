@@ -1,11 +1,11 @@
 """How one profile rates against the circle it actually shares films with.
 
 Letterboxd shows a member their own rating beside its site-wide average and
-nothing else. We hold every tracked profile's rating for the same films, so a
-film can also carry a *local* average -- what this member's own circle thought
-of it -- and that is the comparison Letterboxd structurally cannot make. The
-same film therefore gets two reference points: the group, and Letterboxd's own
-crowd.
+nothing else. We hold each authorized tracked profile's rating for the same
+films, so a film can also carry a *local* average -- what this member's own
+circle thought of it -- and that is the comparison Letterboxd structurally
+cannot make. The same film therefore gets two reference points: the group, and
+Letterboxd's own crowd.
 
 Two rules keep the local comparison honest.
 
@@ -42,7 +42,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import false, select
 from sqlalchemy.orm import Session, aliased, load_only
 
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm
@@ -148,8 +148,13 @@ def _letterboxd_average(value: Any) -> Optional[float]:
     return average if average is not None and average > 0 else None
 
 
-def _other_ratings_by_movie(db: Session, profile_id: int) -> Dict[int, List[float]]:
-    """Every *other* tracked profile's rating for the films in this library.
+def _other_ratings_by_movie(
+    db: Session,
+    profile_id: int,
+    *,
+    authorized_profile_ids: Sequence[int],
+) -> Dict[int, List[float]]:
+    """Every *other* authorized profile's rating for films in this library.
 
     Restricted to the films this profile actually holds by subquery, so a large
     shared movie table never leaves the database. Only active, completed
@@ -167,6 +172,11 @@ def _other_ratings_by_movie(db: Session, profile_id: int) -> Dict[int, List[floa
         .join(Profile, Profile.id == ProfileFilm.profile_id)
         .filter(
             ProfileFilm.profile_id != profile_id,
+            (
+                ProfileFilm.profile_id.in_(authorized_profile_ids)
+                if authorized_profile_ids
+                else false()
+            ),
             ProfileFilm.removed_at.is_(None),
             ProfileFilm.rating.isnot(None),
             Profile.is_active.is_(True),
@@ -183,7 +193,12 @@ def _other_ratings_by_movie(db: Session, profile_id: int) -> Dict[int, List[floa
     return grouped
 
 
-def _library_rows(db: Session, profile_id: int) -> List[_FilmRow]:
+def _library_rows(
+    db: Session,
+    profile_id: int,
+    *,
+    authorized_profile_ids: Sequence[int],
+) -> List[_FilmRow]:
     """Bulk-load the profile's library, its own ratings, and the site average.
 
     Only the columns this comparison reads are selected, so a large library
@@ -205,7 +220,11 @@ def _library_rows(db: Session, profile_id: int) -> List[_FilmRow]:
         )
         .all()
     )
-    others = _other_ratings_by_movie(db, profile_id)
+    others = _other_ratings_by_movie(
+        db,
+        profile_id,
+        authorized_profile_ids=authorized_profile_ids,
+    )
     return [
         _FilmRow(
             movie_id=int(row.movie_id),
@@ -318,23 +337,33 @@ def build_rating_comparison(
     db: Session,
     profile: Profile,
     *,
+    authorized_profile_ids: Sequence[int],
     limit: int = DEFAULT_LIMIT,
 ) -> Dict[str, Any]:
     """Compare one profile's ratings with its circle and with Letterboxd.
 
-    ``summary.group_delta`` is the mean of ``profile rating - group average``
-    over every compared film, where each group average is taken over the other
-    profiles who rated that film and never over this one. ``lean`` reads that
-    delta against a half-star-noise threshold, and ``agreement`` correlates the
-    two rating sequences over the same films.
+    ``authorized_profile_ids`` is required so callers cannot silently treat the
+    whole database as the group. ``summary.group_delta`` is the mean of
+    ``profile rating - group average`` over every compared film, where each
+    group average is taken over the other authorized profiles who rated that
+    film and never over this one. ``lean`` reads that delta against a
+    half-star-noise threshold, and ``agreement`` correlates the two rating
+    sequences over the same films.
 
     ``most_generous`` and ``most_harsh`` only ever contain films whose delta
     actually points that way: a uniformly harsh profile has no generous films,
     and returning its least-harsh ones under that heading would be a lie.
     """
 
+    authorized_profile_ids = tuple(
+        {int(profile_id) for profile_id in authorized_profile_ids}
+    )
     limit = _clamp_limit(limit)
-    rows = _library_rows(db, profile.id)
+    rows = _library_rows(
+        db,
+        profile.id,
+        authorized_profile_ids=authorized_profile_ids,
+    )
 
     rated = [row for row in rows if row.profile_rating is not None]
     compared = [row for row in rows if row.is_compared]

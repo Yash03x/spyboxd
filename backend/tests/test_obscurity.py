@@ -37,7 +37,7 @@ from services.obscurity import (
     _clamp_limit,
     _percentile_vs_group,
     _share_at_or_below,
-    build_obscurity_index,
+    build_obscurity_index as _build_obscurity_index,
 )
 
 
@@ -55,6 +55,27 @@ TABLES = (
     UserTrackedProfile.__table__,
     ProfileAccessRequest.__table__,
 )
+
+
+def build_obscurity_index(
+    database: Session,
+    profile: Profile,
+    *,
+    authorized_profile_ids: Optional[list[int]] = None,
+    **kwargs: Any,
+):
+    """Keep metric tests scoped to every profile they explicitly created."""
+
+    if authorized_profile_ids is None:
+        authorized_profile_ids = [
+            profile_id for (profile_id,) in database.query(Profile.id)
+        ]
+    return _build_obscurity_index(
+        database,
+        profile,
+        authorized_profile_ids=authorized_profile_ids,
+        **kwargs,
+    )
 
 
 @pytest.fixture()
@@ -638,15 +659,22 @@ def client(database: Session):
     yield app
 
 
-def _tracked_user(database: Session, profile: Optional[Profile]) -> ClerkUser:
+def _tracked_user(
+    database: Session,
+    profile: Optional[Profile],
+    *additional_profiles: Profile,
+) -> ClerkUser:
     app_user = AppUser(clerk_user_id="user_one", primary_profile_required=False)
     database.add(app_user)
     database.flush()
-    if profile is not None:
+    tracked_profiles = ([profile] if profile is not None else []) + list(
+        additional_profiles
+    )
+    for tracked_profile in tracked_profiles:
         database.add(
             UserTrackedProfile(
                 user_id=app_user.id,
-                profile_id=profile.id,
+                profile_id=tracked_profile.id,
                 source="direct",
             )
         )
@@ -662,8 +690,9 @@ def _tracked_user(database: Session, profile: Optional[Profile]) -> ClerkUser:
 def test_route_serves_the_frozen_contract(database: Session, client) -> None:
     subject = _profile(database, "subject")
     _library(database, subject, [500, 900], distribution=_CROWD)
-    _library(database, _profile(database, "other"), [90_000] * 3)
-    user = _tracked_user(database, subject)
+    other = _profile(database, "other")
+    _library(database, other, [90_000] * 3)
+    user = _tracked_user(database, subject, other)
     client.dependency_overrides[get_current_user] = lambda: user
 
     response = TestClient(client).get("/api/profiles/subject/obscurity?limit=10")
@@ -711,6 +740,75 @@ def test_route_serves_the_frozen_contract(database: Session, client) -> None:
         "crowd_average",
     }
     assert payload["index"]["lean"] == "obscure"
+
+
+def test_route_percentile_uses_only_profiles_the_caller_can_access(
+    database: Session,
+    client,
+) -> None:
+    subject = _profile(database, "subject")
+    visible = _profile(database, "visible")
+    hidden = _profile(database, "hidden")
+    _library(database, subject, [500] * 3)
+    _library(database, visible, [1_000] * 3)
+    _library(database, hidden, [100] * 3)
+    user = _tracked_user(database, subject, visible)
+    client.dependency_overrides[get_current_user] = lambda: user
+    http = TestClient(client)
+
+    scoped = http.get("/api/profiles/subject/obscurity").json()
+
+    assert scoped["index"]["percentile_vs_group"] == 100.0
+    assert scoped["index"]["lean"] == "obscure"
+
+    app_user = (
+        database.query(AppUser)
+        .filter(AppUser.clerk_user_id == user.user_id)
+        .one()
+    )
+    database.add(
+        UserTrackedProfile(
+            user_id=app_user.id,
+            profile_id=hidden.id,
+            source="direct",
+        )
+    )
+    database.commit()
+
+    expanded = http.get("/api/profiles/subject/obscurity").json()
+
+    assert expanded["index"]["percentile_vs_group"] == 50.0
+    assert expanded["index"]["lean"] == "balanced"
+
+    database.query(UserTrackedProfile).filter_by(
+        user_id=app_user.id, profile_id=hidden.id
+    ).delete()
+    database.commit()
+    assert http.get("/api/profiles/subject/obscurity").json() == scoped
+
+    # Admins retain access to the full library without tracking each peer.
+    user.is_admin = True
+    assert http.get("/api/profiles/subject/obscurity").json() == expanded
+
+
+def test_empty_authorized_group_preserves_subject_obscurity_metrics(
+    database: Session,
+) -> None:
+    subject = _profile(database, "subject")
+    hidden = _profile(database, "hidden")
+    _library(database, subject, [400, 600])
+    _library(database, hidden, [1_000] * 3)
+
+    payload = build_obscurity_index(
+        database,
+        subject,
+        authorized_profile_ids=[],
+    )
+
+    assert payload["index"]["median_rating_count"] == 500
+    assert payload["index"]["percentile_vs_group"] is None
+    assert payload["index"]["lean"] is None
+    assert [entry["rating_count"] for entry in payload["most_obscure"]] == [400, 600]
 
 
 def test_route_honours_the_limit_query_parameter(database: Session, client) -> None:

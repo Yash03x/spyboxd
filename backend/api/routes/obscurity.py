@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
 from services.obscurity import DEFAULT_LIMIT, MAX_LIMIT, build_obscurity_index
-from services.profile_access import require_profile_access
+from services.profile_access import accessible_profiles, require_profile_access
 
 
 router = APIRouter(prefix="/api", tags=["obscurity"])
@@ -29,10 +29,10 @@ def get_profile_obscurity(
     ``mean_rating_count`` sits beside it so that skew stays visible.
 
     ``percentile_vs_group`` places that median against every *other* tracked
-    profile's median, as an obscurity percentile: 100 means every other tracked
-    profile watches bigger films. ``lean`` is read straight off it, so the label
-    and the number can never disagree, and both are null when there is no other
-    profile to compare against.
+    profile the caller may access, as an obscurity percentile: 100 means every
+    other authorized profile watches bigger films. ``lean`` is read straight
+    off it, so the label and the number can never disagree, and both are null
+    when there is no other profile to compare against.
 
     Letterboxd itself never shows any of this. It publishes a film's rating
     count on that film's page and never aggregates those counts across a
@@ -48,4 +48,12 @@ def get_profile_obscurity(
     """
 
     profile = require_profile_access(db, user, username)
-    return build_obscurity_index(db, profile, limit=limit)
+    authorized_profile_ids = [
+        visible_profile.id for visible_profile in accessible_profiles(db, user)
+    ]
+    return build_obscurity_index(
+        db,
+        profile,
+        authorized_profile_ids=authorized_profile_ids,
+        limit=limit,
+    )
