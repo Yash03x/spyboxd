@@ -126,6 +126,7 @@ class OriginReview:
     previous: frozenset[str]
     countries: tuple[str, ...]
     url: str
+    alternate_url: str | None = None
 
     def applies(self, current):
         current = [] if current is None else current
@@ -142,7 +143,14 @@ def _read_origin(entry):
         if (not isinstance(codes, list) or not all(isinstance(code, str)
                 and re.fullmatch(r"[A-Z]{2}", code) for code in codes) or len(set(codes)) != len(codes)):
             raise ValueError
-    return OriginReview(frozenset(entry["previous"]), tuple(entry["countries"]), _source_url(entry.get("url")))
+    url = _source_url(entry.get("url"))
+    alternate = None
+    if "alternate_url" in entry:
+        alternate = _source_url(entry["alternate_url"])
+        if (not entry["previous"] or not entry["countries"] or alternate == url
+                or set(entry["previous"]) == set(entry["countries"])):
+            raise ValueError
+    return OriginReview(frozenset(entry["previous"]), tuple(entry["countries"]), url, alternate)
 
 
 @dataclass(frozen=True)
@@ -171,6 +179,9 @@ class FilmReview:
     language: LanguageReview | None = None
     runtime: tuple[int, str] | None = None
     exclude_keywords: frozenset[str] = frozenset()
+    runtime_basis: str | None = None
+    alternate_runtime: tuple[int, str] | None = None
+    episode_seconds: tuple[int, ...] = ()
 
     def runtime_for(self, provider):
         if provider and provider > 0:
@@ -219,6 +230,36 @@ def _source_url(link):
     return link
 
 
+def _read_runtime(credit, kind):
+    bases = {"streaming_cut": "Streaming cut", "feature_cut": "Feature cut", "season_one": "Season 1 total"}
+    if not isinstance(credit, dict) or set(credit) - {
+            "minutes", "url", "basis", "episode_seconds", "alternate_minutes", "alternate_url"}:
+        raise ValueError
+    minutes = credit.get("minutes")
+    if type(minutes) is not int or not 1 <= minutes <= 10080:
+        raise ValueError
+    url = _source_url(credit.get("url"))
+    basis = credit.get("basis")
+    if basis is not None and basis not in bases:
+        raise ValueError
+    episodes = credit.get("episode_seconds")
+    if basis == "season_one":
+        if (kind != "tv" or not isinstance(episodes, list) or not 1 <= len(episodes) <= 500
+                or not all(type(s) is int and s > 0 for s in episodes) or (sum(episodes) + 30) // 60 != minutes):
+            raise ValueError
+    elif "episode_seconds" in credit:
+        raise ValueError
+    alternate = None
+    if "alternate_minutes" in credit or "alternate_url" in credit:
+        other = credit.get("alternate_minutes")
+        link = _source_url(credit.get("alternate_url"))
+        if (basis not in ("streaming_cut", "feature_cut") or type(other) is not int
+                or not 1 <= other <= 10080 or other == minutes or link == url):
+            raise ValueError
+        alternate = (other, link)
+    return (minutes, url), bases.get(basis), alternate, tuple(episodes or ())
+
+
 def _read_review(record):
     if not isinstance(record, dict):
         raise ValueError
@@ -260,13 +301,10 @@ def _read_review(record):
         genres, url = _labels(credit.get("genres"), genres=True), _source_url(credit.get("url"))
     origin = _read_origin(record["origin"]) if "origin" in record else None
     language = _read_language(record["language"]) if "language" in record else None
-    runtime = None
+    runtime = basis = alternate = None
+    episodes = ()
     if "runtime" in record:
-        credit = record["runtime"]
-        if (not isinstance(credit, dict) or type(credit.get("minutes")) is not int
-                or not 1 <= credit["minutes"] <= 10080):
-            raise ValueError
-        runtime = (credit["minutes"], _source_url(credit.get("url")))
+        runtime, basis, alternate, episodes = _read_runtime(record["runtime"], kind)
     excluded = frozenset()
     if "exclude_keywords" in record:
         # Exact title-specific provider labels. They never suppress an editorial
@@ -280,7 +318,10 @@ def _read_review(record):
             raise ValueError
     if not sources and not genres and not origin and not language and not runtime and not excluded:
         raise ValueError
-    return (kind, mid, lid), FilmReview(genres, url if genres else None, tuple(sources), episode_url, origin, language, runtime, excluded)
+    return (kind, mid, lid), FilmReview(
+        genres, url if genres else None, tuple(sources), episode_url, origin, language, runtime, excluded,
+        runtime_basis=basis, alternate_runtime=alternate, episode_seconds=episodes,
+    )
 
 
 THEME_RULES = "film-themes-v2"

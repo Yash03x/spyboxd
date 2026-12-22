@@ -35,6 +35,7 @@ type Credit = 'actors' | 'actor_director' | 'cinematographers' | 'composers' | '
   | 'producers' | 'editors' | 'designers' | 'costumes' | 'sound' | 'animation';
 
 export type TraitKey = Dimension | Credit;
+type ThemeSources = Record<string, { kind: 'alias' | 'subtype' | 'reviewed'; source: string; url?: string }>;
 export type FilmEvidence = Film & {
   movie_id: number; letterboxd_id: string | null; tmdb_url: string | null;
   poster_url: string | null; minutes: number | null;
@@ -43,7 +44,14 @@ export type FilmEvidence = Film & {
   traits: Partial<Record<TraitKey, string[]>>;
   runtime_basis?: string | null; runtime_source?: string | null; language_source?: string | null; no_spoken_language?: boolean;
   origin_source?: string | null; genre_source?: string | null;
-  theme_sources: Record<string, { kind: 'alias' | 'subtype' | 'reviewed'; source: string; url?: string }>;
+  theme_sources: ThemeSources;
+  pair_status?: 'reviewed' | 'pending' | 'changed';
+  catalogue_tags?: { themes: string[]; microgenres: string[]; theme_sources: ThemeSources; keywords: string[] };
+  credit_notes?: {
+    origin?: { codes: string[]; url: string };
+    runtime?: { minutes: number; url: string };
+    episode_seconds?: number[];
+  };
 };
 
 export interface WrappedYear {
@@ -129,6 +137,7 @@ export interface WrappedYear {
 export interface WrappedReport {
   catalogue?: {
     rules: string; reviews: 'pinned' | 'provider_only' | 'unverified';
+    pair_review?: { rules: string; reviewed: number; pending: number; changed: number; pairs: number };
     intake?: Record<string, 'pending' | 'review'>;
     checkpoint?: { status: 'not_configured' | 'unavailable' | 'changed' | 'unchanged';
       checked?: number; changes?: Record<string, string[]> };

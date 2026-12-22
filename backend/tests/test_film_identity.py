@@ -121,6 +121,12 @@ def test_verified_tv_replacement_clears_old_metadata_and_keeps_stable_key(monkey
         from services.catalogue_checkpoint import film_record
         from services.wrapped import _films
         checked = film_record(_films(db, [1])[1])
+        # A synopsis can change the editorial decision without altering a
+        # single keyword. Roll it back before the new text becomes visible.
+        with pytest.raises(CatalogueReviewRequired, match="review required: pair_basis"), db.begin_nested():
+            _persist_prepared(db, replace(refreshed, details={**refreshed.details, "overview": "A new plot."}),
+                              checkpoint={**checked, "pairings": "approved"}, **kwargs)
+        assert not meta.overview
         extra = {**refreshed.details, "keywords": {"results": [{"name": "steps"}, {"name": "sea"}]}}
         with pytest.raises(CatalogueReviewRequired, match="review required: themes") as pending, db.begin_nested():
             _persist_prepared(db, replace(refreshed, details=extra), checkpoint=checked, **kwargs)

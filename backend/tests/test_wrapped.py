@@ -588,3 +588,98 @@ def test_incomplete_checks_follow_diary_scope_not_peer_visibility(diary):
     service.db.get(Movie, 1).intake_status = "verified"
     service.db.flush()
     assert not run(service)["catalogue"]["intake"]
+
+
+def test_reviewed_pairs_are_scoped_distinct_and_not_cross_products(diary, tmp_path, monkeypatch):
+    import json
+    from hashlib import sha256
+
+    from scripts.check_wrapped_catalogue import activate, pair_candidate, save_new
+    from services import catalogue_checkpoint as checks
+    from services.wrapped import _films
+    from services.wrapped_pairs import RULES, read_register, select_pairs
+
+    service, add = diary
+    db = service.db
+    directory = tmp_path.resolve()
+    monkeypatch.setattr(checks, "DIRECTORY", directory)
+    monkeypatch.setattr(checks, "REVIEW_STATUS", "pinned")
+    for i, plot in [(1, "A spirit haunts an island."), (2, "A ghost writer completes a memoir.")]:
+        movie = db.get(Movie, i)
+        movie.letterboxd_id, movie.tmdb_id = str(10 + i), i
+        db.add(MovieEnrichment(
+            movie_id=i, genres=["Drama", "Horror"], keywords=["ghost writer", "island", "sequel"],
+            overview=plot, raw_payload={"details": {"id": i, "overview": plot}},
+        ))
+    add(1, 1, 2, "2025-12-31")
+    add(1, 1, 3)
+    add(1, 1, 4, "2026-03-10", is_rewatch=True)
+    add(2, 1, 5)
+    add(2, 2, 3)
+    db.flush()
+    films = _films(db, [1, 2])
+    target = pair_candidate(1, films[1])
+    assert target["basis"] and target["type"] == "movie" and "overview" not in target
+    record = {k: target[k] for k in ("letterboxd_id", "tmdb_id", "type", "basis")}
+    record.update(pairs=[["Horror", "ghost"], ["Drama", "island"]],
+                  sources={"ghost": {"source": "Film journal", "url": "https://example.org/article"}})
+    path = directory / "reviewed-pairs-2026.json"
+    path.write_text(json.dumps({"rules": RULES, "year": 2026, "films": [record]}))
+    pin = path.with_suffix(".sha256")
+    pin.write_text(sha256(path.read_bytes()).hexdigest())
+    register = read_register(directory, 2026)
+    select_pairs({1: films[1]}, register)  # 2 was previously on a watchlist only
+    saved = checks.checkpoint_path(directory, 2026, "proof")
+    save_new(saved, {"version": checks.VERSION, "year": 2026, "rules": checks.rules_for(register),
+                     "films": {str(i): checks.film_record(f) for i, f in films.items()}})
+    activate(directory, 2026, "proof", sha256(saved.read_bytes()).hexdigest())
+    monkeypatch.setenv("SPYBOXD_REVIEWED_WRAPPED_YEARS", "2026")
+    assert "pairings" in checks.refresh_checkpoint()["1"]
+
+    result = run(service)
+    assert result["catalogue"]["pair_review"] == dict(rules=RULES, reviewed=1, pairs=2, changed=0, pending=0)
+    assert result["catalogue"]["checkpoint"]["status"] == "unchanged"
+    assert "A spirit haunts" not in repr(result) and target["basis"] not in repr(result)
+    for year in ("current", "previous"):
+        evidence, = result[year]["evidence"]
+        assert evidence["traits"]["microgenres"] == ["Drama · island", "Horror · ghost"]
+        assert evidence["traits"]["themes"] == ["ghost", "island"]
+        assert evidence["theme_sources"]["ghost"]["source"] == "Film journal"
+        assert evidence["theme_sources"]["island"]["source"] == "TMDB synopsis and tags"
+        assert "Horror · ghost writer" in evidence["catalogue_tags"]["microgenres"]
+        assert "sequel" in evidence["catalogue_tags"]["keywords"]
+        assert "sequel" not in evidence["catalogue_tags"]["themes"]
+        assert result[year]["taste"]["microgenres"]["top"] == [
+            {"label": k, "films": 1} for k in evidence["traits"]["microgenres"]]
+    group = run(service, group=True, profiles=["alpha", "bravo"])
+    assert group["catalogue"]["pair_review"]["pending"] == 1
+    assert group["catalogue"]["checkpoint"]["changes"] == {"2": ["pairings"]}
+    assert group["current"]["watches"] == 4 and group["current"]["taste"]["themes"]["known_films"] == 1
+    pending = next(f for f in group["current"]["evidence"] if f["movie_id"] == 2)
+    assert pending["pair_status"] == "pending" and not pending["traits"]["microgenres"]
+    assert "ghost writer" in pending["catalogue_tags"]["themes"]
+
+    db.get(Movie, 1).intake_status = "review"
+    assert run(service)["catalogue"]["pair_review"]["pending"] == 1
+    db.get(Movie, 1).intake_status = "verified"
+    db.get(MovieEnrichment, 1).overview = "A different work."
+    stale = run(service)
+    assert stale["catalogue"]["pair_review"]["changed"] == 1
+    assert stale["catalogue"]["checkpoint"]["changes"] == {"1": ["pairings"]}
+    assert stale["current"]["watches"] == 2 and stale["current"]["taste"]["themes"]["distinct"] == 0
+    assert not stale["previous"]["taste"]["microgenres"]["top"]
+    # Neither a modified file nor removal of both files can silently restore
+    # generated rankings while the reviewed edition is active.
+    path.write_text("{}")
+    with pytest.raises(InsightRequestError) as err:
+        run(service, profiles=["bravo"])
+    assert err.value.status_code == 403
+    with pytest.raises(InsightRequestError) as err:
+        run(service)
+    assert err.value.status_code == 503
+    path.unlink()
+    pin.unlink()
+    monkeypatch.delenv("SPYBOXD_REVIEWED_WRAPPED_YEARS")
+    with pytest.raises(InsightRequestError) as err:
+        run(service)
+    assert err.value.status_code == 503

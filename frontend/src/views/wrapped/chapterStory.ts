@@ -55,7 +55,8 @@ export function chapterStory(report: WrappedReport, id: ChapterId): Story {
       const micro = taste.microgenres;
       const lead = micro.top[0];
       return {
-        id, value: micro.known_films ? count(micro.distinct) : '—', measure: 'microgenres', context: context(past.taste.microgenres.distinct || null),
+        id, value: micro.known_films ? count(micro.distinct) : '—',
+        measure: report.catalogue?.pair_review ? 'reviewed microgenres' : 'microgenres', context: context(past.taste.microgenres.distinct || null),
         detail: lead ? `${lead.label} appeared in ${lead.films} ${lead.films === 1 ? 'film' : 'films'}. These are overlapping genre and theme tags.`
           : 'No genre and theme combinations found in the available metadata.',
         metrics: [['Films tagged', micro.known_films], ['Themes', taste.themes.distinct || '—'], ['Genres', taste.genres.distinct || '—'],

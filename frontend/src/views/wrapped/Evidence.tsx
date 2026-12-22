@@ -44,6 +44,15 @@ export function Inspect({ children, prominent, ...target }: Target & { children:
   </button>;
 }
 
+function labelsFor(film: FilmEvidence, field: TraitKey, original?: boolean) {
+  const tags = film.catalogue_tags;
+  if (original && tags) {
+    if (field === 'themes') return [...new Set([...tags.themes, ...tags.keywords])];
+    if (field === 'microgenres') return tags.microgenres;
+  }
+  return film.traits[field];
+}
+
 function matching(y: WrappedYear, other: WrappedYear, query: Target) {
   // Cross-year membership belongs to the comparison, not either year's record.
   const ratedBoth = query.contribution === 'rated_both_years';
@@ -53,7 +62,7 @@ function matching(y: WrappedYear, other: WrappedYear, query: Target) {
     if (query.rated && film.rating === null) return false;
     if (shared) return shared.has(film.movie_id) && (!ratedBoth || film.rating !== null);
     if (query.field === 'films') return !query.contribution || !!film.contributions?.[query.contribution];
-    const values = film.traits[query.field];
+    const values = labelsFor(film, query.field, query.original);
     if (query.all) return !!values?.length;
     if (query.missing && query.field === 'languages') return !values?.length && !film.no_spoken_language;
     if (query.missing && query.field === 'origins') return !values?.length && !film.traits.shared_origins?.length;
@@ -62,11 +71,11 @@ function matching(y: WrappedYear, other: WrappedYear, query: Target) {
   });
 }
 
-function choices(data: WrappedReport, field: TraitKey) {
+function choices(data: WrappedReport, field: TraitKey, original?: boolean) {
   const labels = new Map<string, number[]>();
   periods(data).forEach((y, index) => {
     for (const film of y.evidence) {
-      for (const name of film.traits[field] ?? []) {
+      for (const name of labelsFor(film, field, original) ?? []) {
         const counts = labels.get(name) ?? [0, 0];
         counts[index]++;
         labels.set(name, counts);
@@ -83,7 +92,10 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
   const scroll = useRef<HTMLDivElement>(null);
   const selected = !!(target.label || target.missing || target.all || target.field === 'films');
   const years = periods(data);
-  const all = useMemo(() => selected || target.field === 'films' ? [] : choices(data, target.field), [data, selected, target.field]);
+  const all = useMemo(() => selected || target.field === 'films' ? [] : choices(data, target.field, target.original),
+    [data, selected, target.field, target.original]);
+  const tags = target.field === 'themes' || target.field === 'microgenres';
+  const reviewed = tags && !!data.catalogue?.pair_review;
   const term = search.trim().toLowerCase();
   const labels = all.filter(([name, counts]) => {
     const n = counts[target.past ? 1 : 0];
@@ -99,9 +111,11 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
   const matchingWatches = metric ? films.reduce((sum, film) => sum + film.contributions[metric], 0) : 0;
   const size = selected ? films.length : labels.length;
   const missing = (y: WrappedYear) => target.field === 'films' ? 0
+    : target.original ? y.evidence.filter(f => !labelsFor(f, target.field as TraitKey, true)?.length).length
     : target.field === 'origins' ? unknownOrigins(y)
     : target.field === 'languages' ? y.unknown_language : y.films - y.taste[target.field].known_films;
-  const gap = target.field === 'origins' ? 'Unknown origin'
+  const gap = reviewed && !target.original ? 'Awaiting pairing review'
+    : target.field === 'origins' ? 'Unknown origin'
     : target.field === 'languages' ? 'Language unknown' : 'No recorded label';
   function reset(next: Target) {
     setSearch('');
@@ -112,7 +126,10 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
   }
   return <>
     <div className={styles.tools}>
-      <select value={target.field} aria-label="Film statistic" onChange={e => reset({ field: e.target.value as Target['field'] })}>
+      <select value={target.field} aria-label="Film statistic" onChange={e => {
+        const field = e.target.value as Target['field'];
+        reset({ field, original: target.original && (field === 'themes' || field === 'microgenres') });
+      }}>
         <option value="films">{target.metric ? 'Diary' : 'All diary films'}</option>
         {categories.map(key => <option value={key} key={key}>{traitName(key)}</option>)}
       </select>
@@ -124,6 +141,12 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
           placeholder={selected ? 'Search contributing films' : 'Find a label'} />
       </label>
     </div>
+    {reviewed && <div className={styles.years} role="group" aria-label="Tag source">
+      <button type="button" aria-pressed={!target.original}
+        onClick={() => reset({ field: target.field })}>Ranked in Wrapped</button>
+      <button type="button" aria-pressed={!!target.original}
+        onClick={() => reset({ field: target.field, original: true })}>Original tags</button>
+    </div>}
     {!selected && target.frequency && <div className={styles.selected}>
       <div className={styles.years}>
         {years.map((y, i) => <button key={y.year} type="button" aria-pressed={i === index}
@@ -134,7 +157,7 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
       <button type="button" onClick={() => reset({ field: target.field })}>Show all labels</button>
     </div>}
     {selected ? <div className={styles.selected}>
-      {target.field !== 'films' && <button type="button" onClick={() => reset({ field: target.field })}>‹ All labels</button>}
+      {target.field !== 'films' && <button type="button" onClick={() => reset({ field: target.field, original: target.original })}>‹ All labels</button>}
       {target.contribution && <button type="button" onClick={() => reset({ field: 'films', past: target.past })}>‹ All diary films</button>}
       <h3>{target.field === 'films' ? target.metric ?? 'All diary films' : target.missing ? gap
         : target.all ? 'Films with ' + traitName(target.field) : target.label}</h3>
@@ -153,15 +176,16 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
           {count(matchingWatches)} matching {matchingWatches === 1 ? 'watch' : 'watches'} across {count(films.length)} {films.length === 1 ? 'film' : 'films'}.
           {' '}Dates below cover the whole year.
         </p>}
-        {(target.field === 'themes' || target.field === 'microgenres') && <p className={styles.help}>
+        {tags && <p className={styles.help}>
           {count(year.films - missing(year))} of {count(year.films)} films have at least one {target.field === 'themes' ? 'theme' : 'microgenre'}.
-          {' '}Individual tags can still be missing.
+          {' '}{target.original ? 'Source keywords and catalogue combinations are shown for reference, not ranked.'
+            : reviewed ? 'Only selected pairings count. Other themes may also apply.' : 'Individual tags can still be missing.'}
         </p>}
         {films.slice(0, limit).map(film => <FilmRow key={film.movie_id} {...{ data, year, film, target }} />)}
         {!films.length && <p className={styles.help}>{term ? 'No matching titles.' : 'No films recorded for this selection.'}</p>}
       </> : <>
         {labels.slice(0, limit).map(([label, counts]) => <button className={styles.option} key={label} type="button"
-          onClick={() => reset({ field: target.field, label, past: target.frequency ? target.past : !counts[0] })}>
+          onClick={() => reset({ field: target.field, original: target.original, label, past: target.frequency ? target.past : !counts[0] })}>
           <span>{label}</span><b>{counts[0]}</b><span>{counts[1]}</span>
         </button>)}
         {!labels.length && <p className={styles.help}>No matching labels. Some films have incomplete metadata.</p>}
@@ -173,7 +197,7 @@ function Explorer({ data, initial }: { data: WrappedReport; initial: Target }) {
           </button>}
         {!term && !['shared_origins', 'coproductions'].includes(target.field) &&
           years.some(missing) && <button className={styles.option} type="button"
-            onClick={() => reset({ field: target.field, missing: true, past: !missing(data.current) })}>
+            onClick={() => reset({ field: target.field, original: target.original, missing: true, past: !missing(data.current) })}>
             <span>{gap}</span><b>{missing(data.current)}</b><span>{missing(data.previous)}</span>
           </button>}
       </>}
@@ -191,7 +215,9 @@ function FilmRow({ data, year, film, target }: {
     profiles: data.group.length ? data.group : [data.subject] }, film.movie_id);
   const key = target.field === 'microgenres' ? target.label?.split(' · ').slice(1).join(' · ')
     : target.field === 'themes' ? target.label : null;
-  const source = key && Object.hasOwn(film.theme_sources, key) ? film.theme_sources[key] : null;
+  const notes = film.credit_notes;
+  const sources = target.original ? film.catalogue_tags?.theme_sources : film.theme_sources;
+  const source = key && sources && Object.hasOwn(sources, key) ? sources[key] : null;
   const origin = traits.origins?.length ? 'Origin: ' + traits.origins.join(', ')
     : traits.shared_origins?.length ? 'Shared origin: ' + traits.shared_origins.join(', ') : 'Origin unknown';
   const sourceLinks = [
@@ -215,12 +241,32 @@ function FilmRow({ data, year, film, target }: {
       <p>{film.no_spoken_language ? 'No spoken language' : traits.languages?.length
         ? 'Primary language: ' + traits.languages.join(', ') : 'Language unknown'} · {origin}{!!traits.coproductions?.length && ' · Co-production: ' + traits.coproductions.join(', ')}
         {productionOnly && ' · Production: ' + traits.countries?.join(', ')}</p>
+      {notes?.origin && <p>Origin follows the classification record. Another source lists{' '}
+        <a href={notes.origin.url} target="_blank" rel="noreferrer">{notes.origin.codes.join(', ')}</a> instead.</p>}
+      {notes?.runtime && <p>{film.runtime_basis} used as a reference. An{' '}
+        <a href={notes.runtime.url} target="_blank" rel="noreferrer">alternate cut runs {notes.runtime.minutes} min</a>.
+        The diary does not identify the cut.</p>}
+      {notes?.episode_seconds && <p>Season 1 · {notes.episode_seconds.length} episodes, rounded after summing:{' '}
+        {notes.episode_seconds.map(n => Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0')).join(' + ')}.</p>}
+      {film.pair_status && (film.pair_status === 'reviewed'
+        ? <p><strong>Ranked:</strong> {traits.microgenres?.join(' / ')}</p>
+        : <p>{film.pair_status === 'changed' ? 'Evidence changed.' : 'Awaiting review.'} Not ranked; the watch still counts.</p>)}
       <p>{source && (source.kind === 'reviewed' ? 'Reviewed theme · ' : source.kind === 'alias' ? 'Also tagged as ' : 'From tag: ')}
         {source?.url ? <a href={source.url} target="_blank" rel="noreferrer">{source.source}</a> : source?.source}
         {sourceLinks.map(({ href, label }, i) => <span key={label}>
           {(source || i > 0) && ' · '}<a href={href ?? undefined} target="_blank" rel="noreferrer">{label}</a>
         </span>)}
       </p>
+      {film.catalogue_tags && <details className={styles.evidence}>
+        <summary>Pairing sources and original tags</summary>
+        {traits.microgenres?.map(pair => {
+          const proof = film.theme_sources[pair.split(' · ')[1]];
+          return <p key={pair}>{pair}{proof?.url && <> · <a target="_blank" rel="noreferrer" href={proof.url}>{proof.source}</a></>}</p>;
+        })}
+        <p>Catalogue genres: {traits.genres?.join(', ') || 'None'}</p>
+        <p>Provider keywords: {film.catalogue_tags.keywords.join(', ') || 'None'}</p>
+        <p>Catalogue themes: {film.catalogue_tags.themes.join(', ') || 'None'}</p>
+      </details>}
     </div>
   </article>;
 }

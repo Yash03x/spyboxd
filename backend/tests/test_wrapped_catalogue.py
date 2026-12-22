@@ -35,6 +35,23 @@ def test_same_totals_hide_different_contributors():
     assert review == {"1": ["themes"], "2": ["identity", "themes"]}
 
 
+def test_required_year_cannot_lose_its_entire_catalogue(tmp_path, monkeypatch):
+    from services import catalogue_checkpoint as checks
+
+    monkeypatch.setattr(checks, "DIRECTORY", tmp_path.resolve() / "missing")
+    monkeypatch.setenv("SPYBOXD_REVIEWED_WRAPPED_YEARS", "2026, 2027")
+    assert checks.pairing_register(2025) is None
+    with pytest.raises(ValueError):
+        checks.pairing_register(2026)
+    with pytest.raises(ValueError):
+        checks.refresh_checkpoint()
+    opts = SimpleNamespace(year=2026, strict=False, check=False, freeze=True, edition="first")
+    assert checker.run(opts, (checkpoint(), {}, {}), tmp_path)["issues"] == {"missing_pair_register": 1}
+    monkeypatch.setenv("SPYBOXD_REVIEWED_WRAPPED_YEARS", "2026,20X7")
+    with pytest.raises(ValueError):
+        checks.pairing_register(2026)
+
+
 def test_checkpoint_exclusive_private_and_strict(tmp_path):
     opts = SimpleNamespace(year=2026, edition="first", strict=True, check=False, freeze=True, show_films=False)
     snap = checkpoint()
@@ -42,6 +59,10 @@ def test_checkpoint_exclusive_private_and_strict(tmp_path):
     assert result["issues"] == {"incomplete_diary_fields": 1}
     assert not list(tmp_path.iterdir())
     opts.strict = False
+    opts.require_pairs = True
+    assert checker.run(opts, (snap, {}, {}), tmp_path)["issues"] == {"missing_pair_register": 1}
+    assert not list(tmp_path.iterdir())
+    opts.require_pairs = False
     assert checker.run(opts, (snap, {}, {}), tmp_path)["baseline"] == "created"
     path, = list(tmp_path.iterdir())
     assert path.stat().st_mode & 0o077 == 0

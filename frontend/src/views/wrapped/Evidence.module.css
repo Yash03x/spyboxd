@@ -55,6 +55,10 @@
 .film a:hover { text-decoration: underline; }
 .film div > a { font-weight: 700; color: var(--ink); }
 .film svg { display: inline; }
+.film, .option, .dialog h3 { overflow-wrap: anywhere; }
+.evidence { font-size: .95em; }
+.evidence summary { min-height: 44px; padding-block: 10px; cursor: pointer; color: var(--accent2); }
+.evidence summary:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
 .dialog .more { margin: 8px auto; color: var(--accent); }
 button.inspect.inspect {
   display: inline-flex; gap: .25em; vertical-align: baseline; align-items: center;
@@ -74,7 +78,7 @@ button.browse.browse { display: inline-flex; align-items: center; gap: 8px; marg
   .dialog .option, .legend { grid-template-columns: minmax(0, 1fr) repeat(2, 3.2em); }
   button.inspect.inspect { min-height: 36px; }
 }
-@media (max-height: 640px) {
+@media (max-height: 730px) {
   .dialog[open] { display: block; overflow-y: auto; }
   .results { height: auto; overflow: visible; }
 }
