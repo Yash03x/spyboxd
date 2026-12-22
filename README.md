@@ -140,7 +140,7 @@ membership, deletions and full-history reconciliation still require a full sync.
 No-overlap feeds are flagged for a full load rather than silently considered
 complete. Network/provider failures retain the previous snapshots.
 
-Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config scripts/sync-profiles.json`. Verify the manifest's API URL points to localhost before uploading. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
+Keep profile names in the ignored root `sync-profiles.json`. If it does not exist, copy `scripts/sync-profiles.example.json` there before first use. Replace the invented names, set the manifest's API URL to localhost, and run `.venv/bin/python .agents/skills/spyboxd-profile-refresh/scripts/preflight.py --config sync-profiles.json --all` before uploading. Refresh all configured profiles from the repository root with `PYTHONPATH=backend .venv/bin/python scripts/batch_full_sync.py --config sync-profiles.json`. If upstream liked-review/list pages or tag pages are blocked, the explicit `--skip-liked-content` and `--skip-tags` options preserve their previously imported data and record that those surfaces were not refreshed. Without those options, incomplete crawls still fail before upload. Skipping tags omits tag columns rather than importing empty tags.
 
 ## Research and your workspace
 
@@ -602,6 +602,13 @@ snapshot. Backfill/resume it with:
 .venv/bin/python scripts/enrich_anime.py --limit 2000
 ```
 
+The payload cache stays globally deduplicated, but this job publishes visibility
+per owner and title. New titles remain missing until verified by a normal
+backfill, even if a different owner already had the same title. Meanwhile,
+a new snapshot immediately revokes visibility for titles no longer on that list.
+The upgrade preserves existing catalogue coverage for each owner's latest
+snapshot only. If the list changes during a backfill, run the job again to
+process unpublished titles from the newer snapshot.
 Only public numeric MAL title IDs are sent to AniList's public catalogue API.
 No username, scores, progress, dates or XML are sent. Batches are limited to 40
 IDs and spaced at least 3.1 seconds apart, below its temporarily reduced rate
@@ -638,8 +645,8 @@ No-change checks advance last-success time without creating duplicate snapshots.
 MAL list sync does not update Letterboxd sources. XML-only priority and raw
 times-watched fields are unknown in API snapshots, not copied as fresh facts.
 
-Apply additive migrations through `20261003_0023` with the normal backup-first Alembic
-workflow before starting the updated API. Targeted checks are
+After a backup, pause API and Anime imports and apply additive migrations through
+`20261222_0026` before restarting the API and Anime worker. Targeted checks are
 `pytest backend/tests/test_anime_export.py`, `npm run test:unit`, and
 `CI=1 npm run test:e2e -- anime.spec.ts` from their respective project directories.
 

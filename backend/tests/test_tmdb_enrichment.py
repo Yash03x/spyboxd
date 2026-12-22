@@ -41,7 +41,7 @@ class FakeResponse:
         self.status_code = status_code
         self._payload = payload
         self.headers = headers or {}
-        self.ok = 200 <= status_code < 300
+        self.ok = status_code < 400
         self._body = body if body is not None else json.dumps(payload).encode("utf-8")
         self.closed = False
 
@@ -192,6 +192,26 @@ class TMDBClientTests(unittest.TestCase):
         self.assertNotIn("api_key", session.calls[0]["params"])
         self.assertTrue(session.calls[0]["stream"])
         self.assertTrue(response.closed)
+        self.assertFalse(session.calls[0]["allow_redirects"])
+
+    def test_redirect_response_is_rejected_without_a_second_request(self):
+        session = FakeHTTPSession(
+            [
+                FakeResponse(
+                    302,
+                    {"id": 11},
+                    headers={"Location": "http://127.0.0.1/private"},
+                )
+            ]
+        )
+        client = TMDBClient(bearer_token="read-token", session=session)
+
+        with self.assertRaisesRegex(TMDBRequestError, "TMDB returned HTTP 302") as raised:
+            client.get_movie_details(11)
+
+        self.assertEqual(raised.exception.status_code, 302)
+        self.assertEqual(len(session.calls), 1)
+        self.assertFalse(session.calls[0]["allow_redirects"])
 
     def test_interrupted_stream_is_retried_and_closed(self):
         interrupted = FakeResponse(200, {})

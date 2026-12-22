@@ -370,6 +370,11 @@ class TMDBClient:
                 )
 
             try:
+                if 300 <= response.status_code < 400:
+                    raise TMDBRequestError(
+                        f"TMDB returned HTTP {response.status_code} for {path}",
+                        status_code=response.status_code,
+                    )
                 if response.status_code == 404:
                     raise TMDBNotFoundError(f"TMDB resource was not found: {path}")
                 if response.status_code in {401, 403}:
