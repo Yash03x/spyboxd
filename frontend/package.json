@@ -7,6 +7,9 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^7.6.4",
+    "@fontsource-variable/bodoni-moda": "6.0.1",
+    "@fontsource-variable/ibm-plex-sans": "6.0.2",
+    "@fontsource-variable/jetbrains-mono": "6.0.2",
     "@heroicons/react": "^2.2.0",
     "@tanstack/react-query": "^5.101.4",
     "axios": "^1.22.0",
