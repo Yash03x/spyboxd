@@ -16,13 +16,10 @@ import Spark from '../../components/terminal/bodies/Spark';
 import { BarsSkeleton, panelState } from '../../components/terminal/states';
 import { sectionHref } from '../../components/terminal/sections';
 import { count } from '../../components/terminal/plural';
-import type {
-  ActivityData,
-  RecentRating,
-  RecentReview,
-  RecentWatchEvent,
-  TagCount,
-} from '../../services/api';
+import type { TagCount } from '../../services/api';
+import MonthlyActivity from '../../components/terminal/bodies/MonthlyActivity';
+import { recentActivity } from '../../lib/recentActivity';
+import { useAdminScope } from '../../hooks/useAdminScope';
 import {
   obscurityApi,
   peopleApi,
@@ -32,8 +29,6 @@ import {
   insightsApi,
   watchlistInsightsApi,
 } from '../../services/api';
-
-const MONTH_INITIAL = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 
 /**
  * Letterboxd's stats page names its own figures, and the key set varies by
@@ -69,6 +64,8 @@ export default function OnePersonTab({ subject, comparisonScope }: {
   subject: string;
   comparisonScope: readonly string[];
 }) {
+  const { effectiveScope } = useAdminScope();
+  const peerGroup = effectiveScope === 'global' ? 'the managed library' : 'your monitored group';
   const enabled = Boolean(subject);
 
   const statsQuery = useQuery({
@@ -98,24 +95,24 @@ export default function OnePersonTab({ subject, comparisonScope }: {
   // The server authorizes peers. Include the current roster in these cache
   // keys so changing who is monitored cannot reuse the previous comparison.
   const obscurityQuery = useQuery({
-    queryKey: ['obscurity', subject, comparisonScope],
-    queryFn: () => obscurityApi.getObscurity(subject, 10),
+    queryKey: ['obscurity', subject, effectiveScope, comparisonScope],
+    queryFn: () => obscurityApi.getObscurity(subject, 10, effectiveScope),
     enabled,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
 
   const crowdQuery = useQuery({
-    queryKey: ['rating-comparison', subject, comparisonScope],
-    queryFn: () => ratingComparisonApi.getComparison(subject),
+    queryKey: ['rating-comparison', subject, effectiveScope, comparisonScope],
+    queryFn: () => ratingComparisonApi.getComparison(subject, 10, effectiveScope),
     enabled,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
 
   const watchlistQuery = useQuery({
-    queryKey: ['watchlist-insights', subject, comparisonScope],
-    queryFn: () => watchlistInsightsApi.getInsights(subject),
+    queryKey: ['watchlist-insights', subject, effectiveScope, comparisonScope],
+    queryFn: () => watchlistInsightsApi.getInsights(subject, 20, effectiveScope),
     enabled,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -171,72 +168,8 @@ export default function OnePersonTab({ subject, comparisonScope }: {
       ? (stats.totals.films + stats.totals.rewatches) / stats.totals.films
       : null;
 
-  const monthly = (analysis?.monthly_stats ?? []).map((entry: ActivityData) => {
-    const month = Number(entry.month?.slice(5, 7) ?? '1') - 1;
-    return {
-      label: MONTH_INITIAL[Number.isNaN(month) ? 0 : month] ?? '?',
-      value: entry.movies_watched,
-      inner: entry.unique_movies ?? undefined,
-      display: entry.movies_watched === 0 ? '—' : String(entry.movies_watched),
-      partial: entry.is_partial,
-      hint: `${entry.month}${entry.is_partial ? ', month to date' : ''}: ${count(entry.movies_watched, 'watch', 'watches')}`,
-    };
-  });
-
-  // Their last ten, merged from three separate lists. Three panels asking
-  // "what did they just do" is one question answered three times.
-  const lastTen = React.useMemo(() => {
-    type Entry = { kind: string; what: string; when: string | null; star: number | null };
-    const entries: Entry[] = [];
-    (analysis?.recent_watching_trend ?? []).forEach((watch: RecentWatchEvent) =>
-      entries.push({
-        kind: watch.is_rewatch ? 'rewatch' : 'watch',
-        what: watch.movie_title,
-        when: watch.watched_date,
-        star: watch.rating,
-      }),
-    );
-    (analysis?.recent_reviews ?? []).forEach((review: RecentReview) =>
-      entries.push({
-        kind: 'review',
-        what: review.movie_title,
-        when: review.published_date,
-        star: review.rating,
-      }),
-    );
-    (analysis?.recent_ratings ?? []).forEach((rating: RecentRating) =>
-      entries.push({
-        kind: 'rating',
-        what: rating.movie_title,
-        when: rating.watched_date,
-        star: rating.rating,
-      }),
-    );
-    // One row per film per day. The watch and rating streams are the same
-    // `ratings` rows served by the same repository call, so a diary-heavy
-    // profile saw every film twice -- once as "watch", once as "rating" --
-    // and a reviewed film three times. The richest label for a day wins:
-    // review says more than rating, rating says more than a bare watch.
-    const RANK: Record<string, number> = { review: 3, rewatch: 2, rating: 1, watch: 0 };
-    const best = new Map<string, Entry>();
-    entries
-      .filter((entry) => entry.when)
-      .forEach((entry) => {
-        const key = `${entry.what.toLowerCase()}@${entry.when}`;
-        const held = best.get(key);
-        if (!held || (RANK[entry.kind] ?? 0) > (RANK[held.kind] ?? 0)) {
-          // Keep whichever row carries a star, so deduping never drops a
-          // rating the other row did not have.
-          best.set(key, { ...entry, star: entry.star ?? held?.star ?? null });
-        } else if (held.star === null && entry.star !== null) {
-          best.set(key, { ...held, star: entry.star });
-        }
-      });
-    return Array.from(best.values())
-      .sort((a, b) => new Date(b.when!).getTime() - new Date(a.when!).getTime())
-      .slice(0, 10);
-  }, [analysis]);
-
+  const monthly = analysis?.monthly_stats ?? [];
+  const lastTen = React.useMemo(() => recentActivity(analysis), [analysis]);
   const timelinePoints = timelineQuery.data?.yearly ?? [];
 
   return (
@@ -463,7 +396,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
       <Panel
         title="THEIR YEAR, MONTH BY MONTH"
         src="watch_events.watched_date"
-        blurb="One profile rather than the group. The lighter block is films they had never logged before."
+        blurb="Each film counts once within a month. Watching it again that month adds another watch."
       >
         {panelState({
           isLoading: analysisQuery.isLoading,
@@ -476,7 +409,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
             title: 'No dated watches this year',
             body: 'Undated entries cannot be placed on a month and are excluded rather than guessed at.',
           },
-        }) ?? <Spark items={monthly} />}
+        }) ?? <MonthlyActivity activity={monthly} />}
       </Panel>
 
       <Panel
@@ -540,8 +473,8 @@ export default function OnePersonTab({ subject, comparisonScope }: {
 
       <Panel
         title="THEIR LAST TEN"
-        src="watch_events · ratings · reviews"
-        blurb="Watches, ratings and reviews in one stream. Three lists asking what they just did is the same question answered three times."
+        src="watch_events · film ratings · reviews"
+        blurb="One row per film and day. Reviews use the publication date. Ratings use the latest watch date."
       >
         {panelState({
           isLoading: analysisQuery.isLoading,
@@ -556,7 +489,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
           },
         }) ?? (
           <Rows
-            columns="52px minmax(0,1fr) 62px 44px"
+            columns="66px minmax(0,1fr) 62px 44px"
             head={['KIND', 'WHAT', ['WHEN', 'right'], ['★', 'right']]}
             rows={lastTen.map((entry) => ({
               cells: [
@@ -583,8 +516,8 @@ export default function OnePersonTab({ subject, comparisonScope }: {
 
       <Panel
         title="HOW FAR OFF THE MAP THEY WATCH"
-        src="movies popularity percentile"
-        blurb="Share of their library that sits outside the most-watched films. Was called the obscurity index, which told nobody anything."
+        src="movies.letterboxd_rating_count"
+        blurb={`Typical audience is the median number of Letterboxd ratings on their rated films. A higher percentile means smaller audiences compared with other profiles in ${peerGroup}.`}
         stats={
           obscurityQuery.data
             ? [
@@ -618,8 +551,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
           errorBody: 'It reads the enrichment cache, which did not answer.',
           empty: {
             title: 'Not enough enriched films',
-            body: 'A popularity percentile needs TMDB metadata. Unmatched films are excluded rather than counted as obscure, which would flatter everybody.',
-            cta: { label: 'SEE THE MATCH RATE', href: sectionHref('films', 'gaps') },
+            body: 'This needs at least one rated film with a known Letterboxd rating count.',
           },
         }) ?? (
           <Posters
@@ -639,7 +571,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
       <Panel
         title="WHERE THEY SIT AGAINST THE CROWD"
         src="ratings × crowd average"
-        blurb="Where their star lands against the same film's average across the rest of the circle. The two tails, not a single averaged number that would cancel them out."
+        blurb={`How their ratings differ from the same films’ averages among other profiles in ${peerGroup}. The largest differences in each direction appear below.`}
         stats={
           crowdQuery.data
             ? [
@@ -672,7 +604,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
         }
         caveat={
           crowdQuery.data
-            ? `${crowdQuery.data.coverage.compared_films.toLocaleString()} of ${crowdQuery.data.coverage.rated_films.toLocaleString()} rated films are comparable — a film only counts once ${crowdQuery.data.coverage.min_raters} or more other tracked profiles have rated it.`
+            ? `${crowdQuery.data.coverage.compared_films.toLocaleString()} of ${crowdQuery.data.coverage.rated_films.toLocaleString()} rated films are comparable. Each needs ratings from at least ${crowdQuery.data.coverage.min_raters} other profiles in this scope.`
             : undefined
         }
       >
@@ -685,7 +617,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
             title: 'Not enough compared films',
-            body: 'A film is only comparable once enough other tracked profiles have rated it. Widen the monitored set and this fills in.',
+            body: `None of their films have enough ratings from other profiles in ${peerGroup} yet.`,
             cta: { label: 'CHOOSE WHO TO MONITOR', href: sectionHref('data', 'profiles') },
           },
         }) ?? (
@@ -710,10 +642,10 @@ export default function OnePersonTab({ subject, comparisonScope }: {
       <Panel
         title="THEIR QUEUE, RANKED BY THE TRACKED GROUP"
         src="watchlist_items × ratings"
-        blurb="What is waiting, ordered by how the rest of the monitored group rated it rather than by when it was added. The group is everyone tracked here — not the people this member follows, which no rating table records."
+        blurb={`Ranked using ratings from other completed profiles in ${peerGroup}. Who this member follows on Letterboxd has no effect on the ranking.`}
         caveat={
           watchlistQuery.data
-            ? `${watchlistQuery.data.coverage.rated_by_group.toLocaleString()} of ${watchlistQuery.data.coverage.watchlist_films.toLocaleString()} unwatched queue entries have been rated by somebody else tracked. The rest are waiting on evidence, not on this panel.`
+            ? `${watchlistQuery.data.coverage.rated_by_group.toLocaleString()} of ${watchlistQuery.data.coverage.watchlist_films.toLocaleString()} unwatched queue entries have ratings from other profiles in this scope.`
             : undefined
         }
       >
@@ -726,7 +658,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
             title: 'Nothing in the queue we can rank',
-            body: 'Either the watchlist is private, or nobody else tracked has rated anything on it.',
+            body: `No unwatched films on the available watchlist have ratings from others in ${peerGroup}.`,
           },
         }) ?? (
           <Posters
@@ -735,7 +667,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
               posterUrl: film.poster_url,
               href: film.letterboxd_url ?? undefined,
               sub: [
-                `${film.group_raters} in the tracked group rated it`,
+                `${count(film.group_raters, 'other profile')} rated it`,
                 film.crowd_ceiling == null
                   ? null
                   : `${Math.round(film.crowd_ceiling * 100)}% rated it 4.5+`,

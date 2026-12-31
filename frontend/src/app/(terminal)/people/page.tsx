@@ -68,7 +68,7 @@ function PeopleSection() {
       {tab.id === 'one' ? <OnePersonTab subject={subject} comparisonScope={selection.available} /> : null}
       {tab.id === 'two' ? <TwoPeopleTab profiles={selection.selected} /> : null}
       {tab.id === 'circle' ? (
-        <CircleTab subject={subject} profiles={selection.available} subjectHref={subjectHref} />
+        <CircleTab key={subject} subject={subject} profiles={selection.available} subjectHref={subjectHref} />
       ) : null}
       {tab.id === 'reach' ? <ReachTab subject={subject} profiles={selection.available} /> : null}
     </TerminalShell>
