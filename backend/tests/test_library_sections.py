@@ -275,6 +275,13 @@ def test_a_runtime_band_nobody_queued_has_no_ratio(database: Session) -> None:
     assert band["ratio"] is None
 
 
+def test_metadata_coverage_distinguishes_one_unmatched_film_from_an_empty_library(database: Session) -> None:
+    viewer = _profile(database, "viewer")
+    assert "Nothing imported" in build_keywords(database, [viewer])["caveat"]
+    _film(database, viewer, _movie(database, "Alone", enrich=False))
+    assert "0 of 1 distinct film (0%)" in build_keywords(database, [viewer])["caveat"]
+
+
 def test_a_single_film_is_not_a_series(database: Session) -> None:
     viewer = _profile(database, "viewer")
     _film(database, viewer, _movie(database, "Alone", collection="Lonely Collection"))

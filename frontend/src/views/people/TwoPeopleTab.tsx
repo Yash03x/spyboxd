@@ -140,10 +140,10 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
       <Panel
         title={ready ? `HEAD TO HEAD — @${left.toUpperCase()} vs @${right.toUpperCase()}` : 'HEAD TO HEAD'}
         src="ratings × profile_films"
-        blurb="Was the pair dossier. The two columns are the same measures side by side; the third says what the difference means."
+        blurb="Compare the same measures for both people and see how far apart they are."
         caveat={
           summary
-            ? `Agreement is the average distance between their stars on ${summary.rated_overlap.toLocaleString()} films both have rated. Half a star or less is the threshold worth calling agreement.`
+            ? `The average rating gap uses ${count(summary.rated_overlap, 'film')} both people rated. A difference of half a star or less counts as agreement.`
             : undefined
         }
       >
@@ -265,7 +265,7 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
         blurb="Both averages by year, plotted as the distance between them. Convergence is the interesting shape."
         caveat={
           timelineQuery.data
-            ? `Shown in hundredths of a star across ${timelineQuery.data.summary.years} years. ${timelineQuery.data.summary.undated_known_watches.toLocaleString()} known watches carry no date and sit in no year at all.`
+            ? `Shown in hundredths of a star across ${count(timelineQuery.data.summary.years, 'year')}. The timeline excludes ${count(timelineQuery.data.summary.undated_known_watches, 'undated watch', 'undated watches')}.`
             : undefined
         }
       >

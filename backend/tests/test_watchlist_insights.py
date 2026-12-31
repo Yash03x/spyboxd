@@ -25,6 +25,7 @@ from database.models import (
     ProfileAccessRequest,
     ProfileFilm,
     UserTrackedProfile,
+    WatchEvent,
     WatchlistItem,
 )
 from services.watchlist_insights import (
@@ -47,6 +48,7 @@ TABLES = (
     Profile.__table__,
     Movie.__table__,
     ProfileFilm.__table__,
+    WatchEvent.__table__,
     MovieEnrichment.__table__,
     MovieWatchProvider.__table__,
     WatchlistItem.__table__,
@@ -247,6 +249,24 @@ def test_a_watchlist_film_the_profile_already_watched_is_not_a_candidate(
     assert [entry["title"] for entry in payload["longest_waiting"]] == ["Still Waiting"]
     # The stale row is out of the denominator too, not merely out of the list.
     assert payload["coverage"]["watchlist_films"] == 1
+
+
+def test_diary_only_watches_leave_the_queue_unless_superseded(database: Session) -> None:
+    subject = _profile(database, "subject")
+    circle = _circle(database)
+    for i, title in enumerate(["Logged", "Corrected"]):
+        film = _queued(database, subject, circle, title, other_ratings=[4.0, 4.5])
+        database.add(WatchEvent(
+            profile_id=subject.id, movie_id=film.id, watched_date=TODAY,
+            event_key=f"diary-{i}", source_kind="diary_csv",
+            superseded_at=datetime.now(timezone.utc) if i else None,
+        ))
+    database.commit()
+
+    result = _insights(database, subject)
+    assert result["coverage"]["watchlist_films"] == 1
+    assert [film["title"] for film in result["recommendations"]] == ["Corrected"]
+    assert [film["title"] for film in result["longest_waiting"]] == ["Corrected"]
 
 
 def test_a_library_row_that_was_later_removed_still_means_watched(

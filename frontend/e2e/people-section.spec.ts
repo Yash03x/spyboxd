@@ -58,7 +58,7 @@ test('unrated films are shown as a hole in the evidence, with its size', async (
   // The number alone is not the point: every comparison skips these silently,
   // and the caveat is what says so.
   await expect(
-    panel.getByText('Every star comparison in the product skips these', { exact: false }),
+    panel.getByText('Star comparisons skip unrated films', { exact: false }),
   ).toBeVisible();
 });
 
@@ -134,7 +134,7 @@ test('a follower count that was never read says so instead of showing zero', asy
   const panel = page.locator('section', { hasText: 'FOLLOWERS AGAINST FOLLOWING' }).first();
   await expect(panel.getByText('1,284', { exact: true })).toBeVisible();
   await expect(
-    panel.getByText('a profile with no reading has null on both, which is not the same as zero', {
+    panel.getByText('A missing count means the total is unknown', {
       exact: false,
     }),
   ).toBeVisible();

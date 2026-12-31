@@ -193,7 +193,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
         }
         caveat={
           stats
-            ? `${stats.coverage.films_enriched.toLocaleString()} of ${stats.coverage.films_total.toLocaleString()} films carry TMDB metadata — every genre, country and credit panel below is capped by that. Switching person switches the whole tab.`
+            ? `TMDB metadata covers ${stats.coverage.films_enriched.toLocaleString()} of ${count(stats.coverage.films_total, 'film')}. Genre, country and credit panels use those matches.`
             : undefined
         }
       >
@@ -538,7 +538,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
         }
         caveat={
           obscurityQuery.data
-            ? `Measured over ${obscurityQuery.data.coverage.films_with_rating_count.toLocaleString()} of ${obscurityQuery.data.coverage.rated_films.toLocaleString()} rated films that carry an audience count. Films the backfill has not reached are excluded rather than counted as an audience of zero, which would flatter everybody.`
+            ? `Letterboxd audience counts are available for ${obscurityQuery.data.coverage.films_with_rating_count.toLocaleString()} of ${count(obscurityQuery.data.coverage.rated_films, 'rated film')}. The median excludes films with missing counts.`
             : undefined
         }
       >
@@ -604,7 +604,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
         }
         caveat={
           crowdQuery.data
-            ? `${crowdQuery.data.coverage.compared_films.toLocaleString()} of ${crowdQuery.data.coverage.rated_films.toLocaleString()} rated films are comparable. Each needs ratings from at least ${crowdQuery.data.coverage.min_raters} other profiles in this scope.`
+            ? `We can compare ${crowdQuery.data.coverage.compared_films.toLocaleString()} of ${count(crowdQuery.data.coverage.rated_films, 'rated film')}. Each needs ratings from at least ${count(crowdQuery.data.coverage.min_raters, 'other profile')} in this group.`
             : undefined
         }
       >
@@ -826,7 +826,7 @@ export default function OnePersonTab({ subject, comparisonScope }: {
           // "0 of 0 reviews carry prose" is a measurement over an empty set;
           // the body's empty state already says there is nothing to measure.
           stats && stats.reviews.total_reviews > 0
-            ? `${stats.reviews.with_text.toLocaleString()} of ${stats.reviews.total_reviews.toLocaleString()} reviews carry prose. A rating logged bare has no length, not a length of zero.`
+            ? `We found text in ${stats.reviews.with_text.toLocaleString()} of ${count(stats.reviews.total_reviews, 'review')}. Length statistics use only reviews with text.`
             : undefined
         }
       >

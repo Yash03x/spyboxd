@@ -107,6 +107,9 @@ def test_diary_watches_exclude_proposed_rewatches_and_never_add_rating_votes(dia
 def test_public_list_membership_counts_each_viewer_and_movie_once(diary):
     db, profiles, service = diary
     assert build_blind_spot_favourites(db, profiles)["count"] == 0
+    only = build_blind_spot_favourites(db, [profiles[0], profiles[2]])
+    assert only["count"] == 1
+    assert only["caveat"].startswith("1 film rated 4.5")
     assert [row["title"] for row in build_list_only_films(db, profiles)["films"]] == ["Next"]
     progress = build_list_progress(db, profiles)["lists"]
     assert len(progress) == 2

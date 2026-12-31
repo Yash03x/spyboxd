@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Sequence
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from database.film_state import watched_pairs
 from database.models import (
     Movie,
     MovieList,
@@ -21,7 +22,6 @@ from database.models import (
     MovieWatchProvider,
     Profile,
     ProfileFilm,
-    WatchEvent,
     WatchlistItem,
 )
 from services.insights import (
@@ -38,17 +38,6 @@ from services.insights import (
 BLIND_SPOT_RATING = 4.5
 
 
-def _seen_pairs(profile_ids: Sequence[int]):
-    """One selected viewer per film, whether present in state, the diary or both."""
-    current = select(ProfileFilm.movie_id, ProfileFilm.profile_id).where(
-        ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None),
-    )
-    diary = select(WatchEvent.movie_id, WatchEvent.profile_id).where(
-        WatchEvent.profile_id.in_(profile_ids), WatchEvent.superseded_at.is_(None),
-    )
-    return current.union(diary).subquery()
-
-
 def build_blind_spot_favourites(
     db: Session, profiles: Sequence[Profile], *, limit: int = 12
 ) -> Dict[str, Any]:
@@ -62,7 +51,7 @@ def build_blind_spot_favourites(
             "caveat": "Needs at least two profiles: a blind spot is somebody else not having seen it.",
         }
 
-    seen = _seen_pairs(profile_ids)
+    seen = watched_pairs(profile_ids)
     solo = select(seen.c.movie_id).group_by(seen.c.movie_id).having(func.count() == 1)
     rows = (
         db.query(Movie.title, Movie.release_year, Movie.poster_url, Movie.letterboxd_url,
@@ -92,9 +81,10 @@ def build_blind_spot_favourites(
         "films": films,
         "count": count,
         "caveat": (
-            f"{count} films rated {BLIND_SPOT_RATING} or higher by exactly one of the "
-            f"{len(profile_ids)} selected profiles and logged by none of the others. An unrated "
-            "film cannot qualify, however much somebody liked it."
+            f"{count:,} {'film' if count == 1 else 'films'} rated {BLIND_SPOT_RATING} "
+            "or higher by exactly one of the "
+            f"{len(profile_ids)} selected profiles and logged by none of the others. "
+            "Unrated films cannot qualify."
         ),
     }
 
@@ -112,7 +102,7 @@ def build_list_progress(
     if not profile_ids:
         return {"lists": [], "caveat": "No profiles selected."}
 
-    seen = _seen_pairs(profile_ids)
+    seen = watched_pairs(profile_ids)
     # A public list item can have several viewers. Keep the numerator and
     # denominator at the film grain, and count contributors separately.
     rows = (
@@ -166,7 +156,7 @@ def build_list_only_films(
     if not profile_ids:
         return {"films": [], "count": 0, "caveat": "No profiles selected."}
 
-    seen = _seen_pairs(profile_ids)
+    seen = watched_pairs(profile_ids)
     queued = {
         movie_id
         for (movie_id,) in db.query(WatchlistItem.movie_id)

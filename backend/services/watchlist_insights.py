@@ -9,11 +9,9 @@ sitting unwatched on one watchlist can carry the far more useful number -- what
 
 Three rules keep the ranking honest.
 
-* **Only unwatched films are recommended.** A watchlist row for a film that
-  already has a ``profile_films`` row for this profile is stale bookkeeping,
-  not a suggestion, so it is dropped from every list and from ``coverage``.
-  Any such row counts, removed ones included: a film that later left the
-  library was still watched.
+* **Only unwatched films are recommended.** An active diary entry or any
+  library row removes a film from every list and from ``coverage``. A film
+  that later left the library was still watched.
 * **The group average for a film always excludes the profile being served.**
   This falls out of the rule above for recommendations, and is enforced in the
   query regardless so no surface can ever recommend a film to someone on the
@@ -46,6 +44,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 from sqlalchemy import false, func, select
 from sqlalchemy.orm import Session, aliased, load_only
 
+from database.film_state import watched_pairs
 from database.models import (
     Movie,
     MovieEnrichment,
@@ -318,13 +317,11 @@ def _candidates(
 ) -> List[_Candidate]:
     """Bulk-load the unwatched watchlist in one query, opinions in a second.
 
-    Films the profile already has a ``profile_films`` row for are excluded in
-    SQL by subquery, so a large library is never shipped to Python to be
-    filtered. Only the columns this module reads are selected -- in particular
-    never ``MovieEnrichment.raw_payload``, which holds the whole TMDB response.
+    Keep the potentially large set of watched IDs in the database, and fetch
+    only the candidate columns used here. The enrichment payload can be large.
     """
 
-    watched = select(ProfileFilm.movie_id).where(ProfileFilm.profile_id == profile_id)
+    seen = watched_pairs([profile_id], include_removed_films=True)
     rows = (
         db.query(
             WatchlistItem.movie_id,
@@ -339,7 +336,7 @@ def _candidates(
         .filter(
             WatchlistItem.profile_id == profile_id,
             WatchlistItem.removed_at.is_(None),
-            WatchlistItem.movie_id.notin_(watched),
+            WatchlistItem.movie_id.notin_(select(seen.c.movie_id)),
         )
         .all()
     )

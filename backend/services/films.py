@@ -192,9 +192,9 @@ def _cap_sentence(coverage: Dict[str, Any]) -> str:
     if not coverage["films"]:
         return "Nothing imported for this selection yet."
     return (
-        f"Read over the {coverage['enriched']:,} of {coverage['films']:,} distinct films that "
-        f"carry TMDB metadata ({round((coverage['ratio'] or 0) * 100)}%). Unmatched films are "
-        "excluded rather than counted as an empty value."
+        f"TMDB metadata covers {coverage['enriched']:,} of {coverage['films']:,} distinct "
+        f"{'film' if coverage['films'] == 1 else 'films'} ({round((coverage['ratio'] or 0) * 100)}%). "
+        "Unmatched films are excluded."
     )
 
 
@@ -227,8 +227,8 @@ def build_keywords(db: Session, profiles: Sequence[Profile], *, limit: int = 12)
         ],
         "coverage": coverage,
         "caveat": (
-            f"{_cap_sentence(coverage)} Share is against the enriched library, so anything above "
-            "roughly 4% is a real preference rather than a long tail."
+            f"{_cap_sentence(coverage)} Each keyword share uses only films with metadata. "
+            "A film can have more than one keyword."
         ),
     }
 

@@ -113,7 +113,7 @@ export default function ReachTab({ subject, profiles }: { subject: string; profi
       <Panel
         title="FOLLOWERS AGAINST FOLLOWING"
         src="profiles.followers_count"
-        blurb="Audience, not taste. A profile with a thousand followers behaves differently from one with forty, and it shows in the review-like numbers."
+        blurb="Compare the number of people who follow each profile with the number of accounts that profile follows."
         caveat={reachQuery.data?.caveat}
       >
         {panelState({
@@ -124,8 +124,8 @@ export default function ReachTab({ subject, profiles }: { subject: string; profi
           errorTitle: 'Audience figures could not be loaded',
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
-            title: 'No profile headers read yet',
-            body: 'Follower counts come from the profile header, which is read on its own schedule. Null is "never read", not zero.',
+            title: 'No follower totals available yet',
+            body: 'Follower totals appear after a profile refresh records them. Check the refresh ledger for the latest import.',
             cta: { label: 'SEE THE REFRESH LEDGER', href: sectionHref('data', 'refreshes') },
           },
           skeleton: <BarsSkeleton rows={5} />,

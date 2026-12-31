@@ -1340,7 +1340,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
               has_review: true,
             },
           ],
-          caveat: '318 of 2,184 films in their library carry no rating. Every star comparison in the product skips these rather than treating an absent rating as a low one.',
+          caveat: 'This library contains 2,184 films, including 318 without a rating. Star comparisons skip unrated films.',
         });
       }
       if (kind === 'silent-fives') {
@@ -1460,7 +1460,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
         { title: 'Blind Spot Fixture', year: 1997, poster_url: null, letterboxd_url: null, raters: ['charlie', 'delta'], rater_count: 2, average_rating: 4.4 },
       ],
       count: 1,
-      caveat: 'Rated at least 4.0 by 2 or more of the other tracked profiles, and logged by neither of the pair. 1 qualify.',
+      caveat: '1 qualifying film. Each needs an average of at least 4.0 stars from 2 or more other profiles and no watch by either person.',
     });
   }
   if (path === '/api/people/reach') {
@@ -1471,7 +1471,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
         username, followers: 1_284 - index * 400, following: 312 - index * 40,
         ratio: Number(((1_284 - index * 400) / (312 - index * 40)).toFixed(3)),
       })),
-      caveat: `${chosen.length} of ${chosen.length} selected profiles have had their header read. Both counts are Letterboxd's own and cover the whole site, not the monitored set — a profile with no reading has null on both, which is not the same as zero.`,
+      caveat: `Follower totals are available for ${chosen.length} of ${chosen.length} selected ${chosen.length === 1 ? 'profile' : 'profiles'}. Both counts cover all of Letterboxd. A missing count means the total is unknown.`,
     });
   }
   if (path === '/api/people/rename-resilience') {
@@ -1491,7 +1491,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
   if (path.startsWith('/api/films/') || path.startsWith('/api/tonight/') || path.startsWith('/api/data-health/')) {
     const coverage = { films: 4_187, enriched: 3_643, ratio: 0.8701 };
     const cap =
-      'Read over the 3,643 of 4,187 distinct films that carry TMDB metadata (87%). Unmatched films are excluded rather than counted as an empty value.';
+      'TMDB metadata covers 3,643 of 4,187 distinct films (87%). Unmatched films are excluded.';
     const selected = url.searchParams.getAll('profiles');
     const chosen = selected.length ? selected : profiles.slice(0, 3).map((p) => p.username);
 
@@ -1504,7 +1504,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
             { keyword: 'unreliable narrator', films: 121, share: 0.029 },
           ],
           coverage,
-          caveat: `${cap} Share is against the enriched library, so anything above roughly 4% is a real preference rather than a long tail.`,
+          caveat: `${cap} Each keyword share uses only films with metadata. A film can have more than one keyword.`,
         });
       case '/api/films/runtime':
         return json(route, {
@@ -1632,7 +1632,7 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
           ],
           count: 1,
           caveat:
-            '1 films rated 4.5 or higher by exactly one of the 3 selected profiles and logged by none of the others. An unrated film cannot qualify, however much somebody liked it.',
+            '1 film rated 4.5 or higher by exactly one of the 3 selected profiles and logged by none of the others. Unrated films cannot qualify.',
         });
       case '/api/tonight/list-progress':
         return json(route, {

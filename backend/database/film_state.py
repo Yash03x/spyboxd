@@ -13,6 +13,24 @@ from .models import Movie, ProfileFilm, Rating, Review, WatchEvent
 STAR_VALUES = tuple(half / 2 for half in range(1, 11))
 
 
+def watched_pairs(profile_ids: Sequence[int], *, include_removed_films: bool = False):
+    """Return one (movie, profile) pair per known watch, regardless of rewatches.
+
+    Most panels describe current libraries. A stale watchlist entry also stays
+    excluded if its owner watched a film and later removed it from the library.
+    A superseded diary event never supplies evidence for either use.
+    """
+    library = select(ProfileFilm.movie_id, ProfileFilm.profile_id).where(
+        ProfileFilm.profile_id.in_(profile_ids)
+    )
+    if not include_removed_films:
+        library = library.where(ProfileFilm.removed_at.is_(None))
+    diary = select(WatchEvent.movie_id, WatchEvent.profile_id).where(
+        WatchEvent.profile_id.in_(profile_ids), WatchEvent.superseded_at.is_(None)
+    )
+    return library.union(diary).subquery()
+
+
 def unmapped_ratings(db: Session, profile_ids: Sequence[int]) -> Query:
     """A removed film still owns its legacy row. Keep the two lookups
     separate so PostgreSQL can use the two different unique keys.
