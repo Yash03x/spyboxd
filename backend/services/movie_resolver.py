@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,13 @@ class MovieResolver:
         self.db = db
         self.profile_sync_id = profile_sync_id
         self._by_id: Dict[str, Movie] = {}
+
+    def preload(self, identities: Iterable[MovieIdentity]) -> None:
+        """Prime only the unique numeric-ID lookup, leaving aliases to resolve normally."""
+        ids = sorted({identity.letterboxd_id for identity in identities if identity.letterboxd_id})
+        for start in range(0, len(ids), 1000):
+            for movie in self.db.query(Movie).filter(Movie.letterboxd_id.in_(ids[start:start + 1000])):
+                self._by_id[movie.letterboxd_id] = movie
 
     def resolve(self, identity: MovieIdentity) -> Movie:
         # A slug or a title can acquire a second owner within this very load.
@@ -142,6 +149,7 @@ class MovieResolver:
 
     def _merge_metadata(self, movie: Movie, identity: MovieIdentity) -> None:
         identifiers = (movie.letterboxd_id, movie.letterboxd_slug, movie.release_year)
+        keys = (movie.canonical_key, movie.normalized_title)
         if identity.letterboxd_id and not movie.letterboxd_id:
             movie.letterboxd_id = identity.letterboxd_id
         elif (
@@ -192,7 +200,14 @@ class MovieResolver:
             self._promote_key(movie, identity)
 
         movie.last_seen_profile_sync_id = self.profile_sync_id
-        self.db.flush()
+        # Later resolutions in a session without autoflush need to see new
+        # identity keys. Ordinary last-seen and artwork updates can be batched
+        # at the caller's next flush instead of issuing an UPDATE per movie.
+        if (
+            identifiers != (movie.letterboxd_id, movie.letterboxd_slug, movie.release_year)
+            or keys != (movie.canonical_key, movie.normalized_title)
+        ):
+            self.db.flush()
 
     def _promote_key(self, movie: Movie, identity: MovieIdentity) -> None:
         if movie.canonical_key != identity.canonical_key and (

@@ -9,32 +9,16 @@ import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { panelState } from '../../components/terminal/states';
 import { dataHealthApi } from '../../services/api';
 
-function relative(iso: string | null): string {
-  if (!iso) return 'never';
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return 'never';
-  const hours = Math.round((Date.now() - then) / 36e5);
-  // A scheduled next-poll time is in the future, and rounding that to "just
-  // now" turned a wait into a claim that it had already happened.
-  if (hours < 0) {
-    const ahead = Math.abs(hours);
-    return ahead < 48 ? `in ${Math.max(ahead, 1)}h` : `in ${Math.round(ahead / 24)}d`;
-  }
-  if (hours < 1) return 'just now';
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
+import { duration, relative } from './refreshTime';
 
-function duration(seconds: number | null): string {
-  if (seconds === null) return '—';
-  if (seconds < 90) return `${Math.round(seconds)}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 90) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  // Days, once there are any. A wait that is mostly somebody getting round
-  // to starting a batch reads as "2d 3h", not as "51h 0m".
-  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
-  return `${hours}h ${minutes % 60}m`;
+function timestamp(iso: string | null, now?: number) {
+  if (!iso) return 'never';
+  if (!Number.isFinite(Date.parse(iso))) return 'unknown';
+  return (
+    <time dateTime={iso} title={new Date(iso).toLocaleString()}>
+      {relative(iso, now)}
+    </time>
+  );
 }
 
 export default function RefreshesTab({
@@ -58,6 +42,8 @@ export default function RefreshesTab({
     queryKey: ['data-feeds', profiles],
     queryFn: () => dataHealthApi.getFeeds(profiles),
     ...options,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
   });
   const importersQuery = useQuery({
     queryKey: ['data-importers', profiles],
@@ -70,13 +56,17 @@ export default function RefreshesTab({
     ...options,
   });
 
+  const feeds = feedsQuery.data?.feeds ?? [];
+  const withoutFeed = feedsQuery.data?.without_feed ?? [];
+  const now = feedsQuery.dataUpdatedAt || undefined;
+
   return (
     <>
       <Panel
         title="PER-SURFACE REFRESH LEDGER"
         src="profile_syncs · sync_datasets"
         wide
-        blurb="Every surface, every profile, when it was last read and what came back. This was buried in admin and is the honest answer to “why is this panel empty”."
+        blurb="Compare the last read for each source with the number of selected profiles it covers. A dash means the source has never been read. Zero means it came back empty."
         caveat={ledgerQuery.data?.caveat}
       >
         {panelState({
@@ -103,12 +93,15 @@ export default function RefreshesTab({
             rows={(ledgerQuery.data?.surfaces ?? []).map((surface) => ({
               cells: [
                 cell(surface.surface, { font: 's' }),
-                cell(relative(surface.last_run), {
+                cell(timestamp(surface.last_run), {
                   align: 'right',
                   size: '10px',
                   tone: 'var(--muted)',
                 }),
-                cell(surface.rows.toLocaleString(), { align: 'right', tone: 'var(--ink)' }),
+                cell(surface.profiles_covered ? surface.rows.toLocaleString() : '—', {
+                  align: 'right',
+                  tone: surface.profiles_covered ? 'var(--ink)' : 'var(--muted)',
+                }),
                 cell(`${surface.profiles_covered} / ${surface.profiles_selected}`, {
                   align: 'right',
                   size: '10px',
@@ -117,11 +110,13 @@ export default function RefreshesTab({
                 cell(surface.result, {
                   font: 's',
                   size: '10px',
-                  tone: surface.authoritative_profiles
-                    ? 'var(--ok)'
-                    : surface.profiles_covered
-                      ? 'var(--accent)'
-                      : 'var(--muted)',
+                  tone:
+                    surface.authoritative_profiles === surface.profiles_selected &&
+                    !surface.count_mismatches
+                      ? 'var(--ok)'
+                      : surface.profiles_covered
+                        ? 'var(--accent)'
+                        : 'var(--muted)',
                   wrap: true,
                 }),
               ],
@@ -133,40 +128,55 @@ export default function RefreshesTab({
       <Panel
         title="FEED HEALTH AND BACKOFF"
         src="profile_feed_states.next_poll_at"
-        blurb="When a feed refuses us we slow down rather than retry harder. The wait is shown because it explains a stale panel better than a spinner does."
+        blurb="Compare the last successful RSS check with the next scheduled attempt. A feed on hold needs a full import before polling can resume."
         caveat={feedsQuery.data?.caveat}
       >
         {panelState({
           isLoading: feedsQuery.isLoading || (selectionLoading && !enabled),
           error: feedsQuery.error,
-          isEmpty: (feedsQuery.data?.feeds.length ?? 0) === 0,
+          isEmpty: feeds.length + withoutFeed.length === 0,
           onRetry: () => feedsQuery.refetch(),
           errorTitle: 'Feed health could not be read',
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
             title: 'No incremental feed for this selection',
-            body: 'These profiles are refreshed on demand only, so they have no backoff state rather than a healthy one.',
+            body: 'Choose a profile to see its RSS schedule and last successful check.',
           },
         }) ?? (
           <Rows
-            columns="minmax(0,1fr) 82px minmax(0,1.2fr)"
-            head={['PROFILE', ['NEXT TRY', 'right'], 'WHY']}
-            rows={(feedsQuery.data?.feeds ?? []).map((feed) => ({
-              cells: [
-                cell(`@${feed.username}`),
-                cell(feed.next_poll_at ? relative(feed.next_poll_at) : '—', {
-                  align: 'right',
-                  size: '10px',
-                  tone:
-                    feed.tone === 'bad'
-                      ? 'var(--bad)'
-                      : feed.tone === 'warn'
-                        ? 'var(--accent)'
-                        : 'var(--ok)',
-                }),
-                cell(feed.why, { font: 's', size: '10px', tone: 'var(--dim)', wrap: true }),
-              ],
-            }))}
+            columns="minmax(100px,1fr) 78px 74px minmax(130px,1.4fr)"
+            head={['PROFILE', ['LAST OK', 'right'], ['NEXT TRY', 'right'], 'STATUS']}
+            rows={[
+              ...feeds.map((feed) => ({
+                cells: [
+                  cell(`@${feed.username}`),
+                  cell(timestamp(feed.last_success_at, now), { align: 'right', tone: 'var(--muted)' }),
+                  cell(
+                    feed.requires_full_sync
+                      ? 'on hold'
+                      : feed.next_poll_at ? timestamp(feed.next_poll_at, now) : '—',
+                    {
+                      align: 'right',
+                      tone:
+                        feed.tone === 'bad'
+                          ? 'var(--bad)'
+                          : feed.tone === 'warn'
+                            ? 'var(--accent)'
+                            : 'var(--ok)',
+                    },
+                  ),
+                  cell(feed.why, { font: 's', tone: 'var(--dim)', wrap: true }),
+                ],
+              })),
+              ...withoutFeed.map((username) => ({
+                cells: [
+                  cell(`@${username}`),
+                  cell('never', { align: 'right', tone: 'var(--muted)' }),
+                  cell('—', { align: 'right', tone: 'var(--muted)' }),
+                  cell('No RSS feed configured', { font: 's', tone: 'var(--muted)', wrap: true }),
+                ],
+              })),
+            ]}
           />
         )}
       </Panel>
@@ -174,7 +184,7 @@ export default function RefreshesTab({
       <Panel
         title="READ BY AN OLD IMPORTER"
         src="profile_syncs.importer_version"
-        blurb="Profiles last read by a version that did not collect everything the current one does. A full refresh fixes it; until then the missing fields are marked, not faked."
+        blurb="Check the version used for the last successful import and whether a newer attempt failed."
         caveat={importersQuery.data?.caveat}
       >
         {panelState({
@@ -188,7 +198,7 @@ export default function RefreshesTab({
         }) ?? (
           <Rows
             columns="minmax(0,1fr) 70px minmax(0,1.2fr)"
-            head={['PROFILE', ['VER', 'right'], 'WHAT THAT COSTS']}
+            head={['PROFILE', ['VER', 'right'], 'IMPORT STATUS']}
             rows={(importersQuery.data?.profiles ?? []).map((entry) => ({
               cells: [
                 cell(`@${entry.username}`),
@@ -230,15 +240,15 @@ export default function RefreshesTab({
           items={[
             {
               label: 'Full refresh',
-              text: 'Re-reads every surface for one profile from the beginning, at a rate the feed tolerates. Was called “residential full sync”, which described our plumbing rather than the outcome.',
+              text: 'Reconciles the public history, watchlist, lists and follows captured in a new profile snapshot.',
             },
             {
-              label: 'Nothing is overwritten',
-              text: 'A refresh appends and marks what it can no longer see. Films that vanish move to Lost & found instead of disappearing.',
+              label: 'Skipped sources',
+              text: 'A private or skipped source keeps its last imported records. An explicitly empty source can clear those records.',
             },
             {
               label: 'Owner export',
-              text: 'Upload the official Letterboxd export and four panels light up that scraping cannot reach: likes, comments, pronouns and deleted history.',
+              text: 'With the owner’s permission, an official Letterboxd export can add log dates, comments, pronouns and deleted history.',
             },
           ]}
         />

@@ -67,8 +67,8 @@ class RSSFeedItem:
     published_at: Optional[datetime]
     published_date: Optional[date]
     rating: Optional[float]
-    is_rewatch: bool
-    is_liked: bool
+    is_rewatch: Optional[bool]
+    is_liked: Optional[bool]
     has_review: bool
     review_text: str
     contains_spoilers: bool
@@ -116,7 +116,7 @@ def _bounded_rating(value: Optional[str]) -> Optional[float]:
         parsed = float(value)
     except (TypeError, ValueError):
         return None
-    return parsed if 0.5 <= parsed <= 5.0 else None
+    return parsed if 0.5 <= parsed <= 5.0 and (parsed * 2).is_integer() else None
 
 
 def _parse_pub_date(value: Optional[str]) -> tuple[Optional[datetime], Optional[date]]:
@@ -213,6 +213,7 @@ def parse_letterboxd_rss(payload: bytes, *, max_bytes: int = MAX_RSS_BYTES) -> L
 
     parsed_items: List[RSSFeedItem] = []
     seen_guids: Dict[str, str] = {}
+    seen_entries: set[str] = set()
     for position, element in enumerate(
         (node for node in root.iter() if _local_name(node.tag) == "item"),
         start=1,
@@ -237,8 +238,10 @@ def parse_letterboxd_rss(payload: bytes, *, max_bytes: int = MAX_RSS_BYTES) -> L
         published_at, published_date = _parse_pub_date(_child_text(element, "pubDate"))
         release_year = parse_integer(_child_text(element, "filmYear"), minimum=1800)
         rating = _bounded_rating(_child_text(element, "memberRating"))
-        is_rewatch = parse_boolean(_child_text(element, "rewatch"))
-        is_liked = parse_boolean(_child_text(element, "memberLike"))
+        rewatch = _child_text(element, "rewatch")
+        like = _child_text(element, "memberLike")
+        is_rewatch = parse_boolean(rewatch) if rewatch is not None else None
+        is_liked = parse_boolean(like) if like is not None else None
         tmdb_id = parse_integer(_child_text(element, "movieId"), minimum=1)
         has_review = bool(raw_guid and raw_guid.casefold().startswith("letterboxd-review-"))
 
@@ -265,6 +268,12 @@ def parse_letterboxd_rss(payload: bytes, *, max_bytes: int = MAX_RSS_BYTES) -> L
                 raise RSSFeedError("RSS contains conflicting entries for one GUID")
             continue
         seen_guids[guid] = content_sha256
+        # Review and watch GUIDs can identify the same viewing. Detect
+        # conflicts across the entire window before skipping unchanged rows.
+        entry = _event_entry_key(guid)
+        if entry in seen_entries:
+            raise RSSFeedError("Multiple RSS items claim the same diary entry")
+        seen_entries.add(entry)
         parsed_items.append(
             RSSFeedItem(
                 guid=guid,
@@ -737,6 +746,8 @@ def _upsert_rss_items(
     applied: List[RSSFeedItem] = []
     resolver = MovieResolver(db, sync.id)
     claimed_event_ids: set[int] = set()
+    rating_observations: set[int] = set()
+    like_observations: set[int] = set()
     impacted_movies: Dict[int, tuple[Movie, ProfileFilm]] = {}
     created_events = 0
     created_films = 0
@@ -820,14 +831,17 @@ def _upsert_rss_items(
         # the authoritative snapshot's values for entries it already knew,
         # while still importing genuinely new entries that appeared after it.
         # Later RSS revisions to a known GUID are applied normally.
-        if event_created or not initial_seed:
+        apply_revision = event_created or not initial_seed
+        if apply_revision:
             event.watched_date = item.watched_date
             # An omitted RSS rating is not proof that a previously known film
             # rating was removed. Only an authoritative full sync may clear it.
             if item.rating is not None or event_created:
                 event.rating = item.rating
-            event.is_rewatch = item.is_rewatch
-            event.is_liked = item.is_liked
+            if item.is_rewatch is not None or event_created:
+                event.is_rewatch = bool(item.is_rewatch)
+            if item.is_liked is not None or event_created:
+                event.is_liked = bool(item.is_liked)
         event.has_review = bool(event.has_review or item.has_review)
         event.source_entry_id = event.source_entry_id or item.guid
         event.source_url = event.source_url or item.source_url
@@ -835,6 +849,10 @@ def _upsert_rss_items(
         event.last_seen_profile_sync_id = sync.id
         db.flush()
         claimed_event_ids.add(event.id)
+        if apply_revision and item.rating is not None:
+            rating_observations.add(event.id)
+        if apply_revision and item.is_liked is not None:
+            like_observations.add(event.id)
 
         if item.has_review:
             review = _find_review(
@@ -920,9 +938,13 @@ def _upsert_rss_items(
         profile_film.latest_watched_date = max(event.watched_date for event in events)
         profile_film.watch_count = len(events)
         profile_film.rewatch_count = sum(bool(event.is_rewatch) for event in events)
-        if latest_rated is not None:
+        # A diary rating may differ from the current film-level rating.
+        # Seeding an old viewing or receiving an unrated rewatch must not
+        # copy a historical value over the authoritative current one.
+        if latest_rated is not None and latest_rated.id in rating_observations:
             profile_film.rating = latest_rated.rating
-        profile_film.is_liked = latest.is_liked
+        if latest.id in like_observations:
+            profile_film.is_liked = latest.is_liked
         profile_film.has_review = bool(
             any(event.has_review for event in events)
             or db.query(Review.id)
@@ -936,11 +958,10 @@ def _upsert_rss_items(
         rating, created = _link_rating(db, profile_film, movie, sync)
         created_ratings += int(created)
         if rating is not None:
-            if latest_rated is not None:
-                rating.rating = latest_rated.rating
+            rating.rating = profile_film.rating
             rating.watched_date = latest.watched_date
             rating.is_rewatch = latest.is_rewatch
-            rating.is_liked = latest.is_liked
+            rating.is_liked = profile_film.is_liked
         # Production sessions have autoflush disabled. The next movie must
         # see newly claimed title/year keys, and averages need the new values.
         db.flush()
@@ -977,14 +998,14 @@ def _add_sync_datasets(
         "ratings": sum(item.rating is not None for item in items),
         "diary": len(items),
         "reviews": sum(item.has_review for item in items),
-        "likes": sum(item.is_liked for item in items),
+        "likes": sum(bool(item.is_liked) for item in items),
     }
     imported = {
         "films": stats["movies_touched"],
         "ratings": sum(item.rating is not None for item in applied),
         "diary": len(applied),
         "reviews": sum(item.has_review for item in applied),
-        "likes": sum(item.is_liked for item in applied),
+        "likes": sum(bool(item.is_liked) for item in applied),
     }
     for name in ("films", "ratings", "diary", "reviews", "likes"):
         db.add(
@@ -1118,9 +1139,11 @@ def _mark_success(
     state.last_error = None
     state.requires_full_sync = False
     state.reconciliation_reason = None
-    if etag:
+    # A new representation replaces the old validators, including when
+    # the origin stopped sending them. A 304 can omit unchanged headers.
+    if http_status == 200 or etag:
         state.etag = etag
-    if last_modified:
+    if http_status == 200 or last_modified:
         state.last_modified = last_modified
 
 
@@ -1317,18 +1340,22 @@ def poll_profile_feed(
                 sorted(f"{item.guid}:{item.content_sha256}" for item in items)
             ).encode("utf-8")
         ).hexdigest()
-        fingerprint = f"rss:{activity_sha256}"
-        existing_sync = (
-            db.query(ProfileSync)
+        # Only the immediately preceding observation establishes a replay.
+        # A member can revise a rating and later return it to the original
+        # value. Looking up any matching window in history lost that edit.
+        previous = (
+            db.query(ProfileSync.id, ProfileSync.manifest)
             .filter(
                 ProfileSync.profile_id == profile_id,
-                ProfileSync.source_fingerprint == fingerprint,
-                ProfileSync.importer_version == RSS_IMPORTER_VERSION,
+                ProfileSync.source_kind == "rss_incremental",
+                ProfileSync.id > baseline_id,
                 ProfileSync.status.in_(("completed", "skipped")),
             )
+            .order_by(ProfileSync.id.desc())
             .first()
         )
-        if existing_sync is not None:
+        previous_manifest = previous.manifest if previous and not initial_seed else {}
+        if previous_manifest.get("activity_sha256") == activity_sha256:
             _mark_success(
                 db,
                 profile,
@@ -1350,7 +1377,7 @@ def poll_profile_feed(
                 "profile_id": profile_id,
                 "username": profile.username,
                 "items": len(items),
-                "profile_sync_id": existing_sync.id,
+                "profile_sync_id": previous.id,
             }
 
         if not items:
@@ -1375,6 +1402,13 @@ def poll_profile_feed(
             }
 
         before_state = capture_profile_state(db, profile_id)
+        # Include the predecessor in the unique source key so returning to
+        # an earlier window is a distinct transition. Item digests include
+        # the GUID and exclude feed order. No review prose is archived here.
+        predecessor_id = previous.id if previous else baseline_id
+        fingerprint = f"rss:{predecessor_id}:{activity_sha256}"
+        previous_items = set(previous_manifest.get("item_sha256", []))
+        changed_items = [item for item in items if item.content_sha256 not in previous_items]
         guid_digest = hashlib.sha256(
             "\n".join(item.guid for item in items).encode("utf-8")
         ).hexdigest()
@@ -1391,6 +1425,7 @@ def poll_profile_feed(
                 "feed_url": state.feed_url,
                 "feed_sha256": body_sha256,
                 "activity_sha256": activity_sha256,
+                "item_sha256": [item.content_sha256 for item in items[:250]],
                 "item_guids_sha256": guid_digest,
                 "item_count": len(items),
                 "baseline_profile_sync_id": baseline_id,
@@ -1411,9 +1446,11 @@ def poll_profile_feed(
             db,
             profile=profile,
             sync=sync,
-            items=items,
+            items=changed_items,
             initial_seed=initial_seed,
         )
+        stats["items"] = len(items)
+        stats["unchanged_items_skipped"] = len(items) - len(changed_items)
         after_state = capture_profile_state(db, profile_id)
         change_count = record_profile_changes(
             db,

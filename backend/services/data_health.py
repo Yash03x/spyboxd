@@ -11,12 +11,12 @@ a silently truncated total.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any, Dict, List, Optional, Sequence
 
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, load_only
 
 from services.import_contracts import IMPORTER_VERSION
 
@@ -27,10 +27,6 @@ from services.import_contracts import IMPORTER_VERSION
 # newest sync a profile has, so any panel that means "the last authoritative
 # read" must exclude it or it reports the top-up's shape as the library's.
 INCREMENTAL_SOURCE_KIND = "rss_incremental"
-
-# Sort floor for runs with no usable timestamp, so ranking never compares a
-# datetime against None.
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 from database.models import (
     LostEntry,
@@ -54,18 +50,22 @@ from database.models import (
 
 # The dataset names an importer writes, in the order a reader cares about them.
 SURFACE_ORDER = [
-    ("films", "Diary"),
+    ("films", "Films"),
+    ("diary", "Diary"),
     ("ratings", "Ratings"),
+    ("watched", "Watched export"),
     ("watchlist", "Watchlist"),
     ("lists", "Lists"),
-    # The importer writes "following" and "followers"; it has never written a
-    # dataset called "follows". That row could therefore only ever report
-    # "never read", which the follow graph in People flatly contradicted.
+    ("list_items", "List entries"),
+    ("favorites", "Favorites"),
     ("following", "Following"),
     ("followers", "Followers"),
     ("reviews", "Reviews"),
-    ("likes", "Likes · comments"),
+    ("likes", "Liked films"),
+    ("liked_reviews", "Liked reviews"),
+    ("liked_lists", "Liked lists"),
     ("comments", "Comments"),
+    ("profile", "Profile"),
 ]
 
 
@@ -77,130 +77,131 @@ def _aware(value: Optional[datetime]) -> Optional[datetime]:
     return value.replace(tzinfo=timezone.utc)
 
 
-def _latest_syncs(
-    db: Session, profile_ids: Sequence[int], *, full_only: bool = False
+def _latest_imports(
+    db: Session, profile_ids: Sequence[int], *, completed_only: bool = True
 ) -> Dict[int, ProfileSync]:
-    """The most recent completed sync per profile.
-
-    ``full_only`` excludes the incremental RSS top-ups. They run every few
-    minutes and complete in under a second, so for any feed-watched profile the
-    newest sync of *any* kind is always one of them — which is the wrong answer
-    to every question of the form "when was this profile actually read, and by
-    what". See INCREMENTAL_SOURCE_KIND.
-    """
-
+    """Read one import per profile, without fetching RSS history or large manifests."""
     if not profile_ids:
         return {}
-    query = db.query(ProfileSync).filter(
-        ProfileSync.profile_id.in_(profile_ids), ProfileSync.status == "completed"
+    when = (
+        func.coalesce(ProfileSync.completed_at, ProfileSync.started_at)
+        if completed_only else ProfileSync.started_at
     )
-    if full_only:
-        query = query.filter(ProfileSync.source_kind != INCREMENTAL_SOURCE_KIND)
-    syncs = query.order_by(ProfileSync.profile_id, ProfileSync.started_at.desc()).all()
-    latest: Dict[int, ProfileSync] = {}
-    for sync in syncs:
-        latest.setdefault(sync.profile_id, sync)
-    return latest
+    candidates = db.query(
+        ProfileSync.id,
+        func.row_number().over(
+            partition_by=ProfileSync.profile_id,
+            order_by=(when.desc(), ProfileSync.id.desc()),
+        ).label("position"),
+    ).filter(
+        ProfileSync.profile_id.in_(profile_ids),
+        ProfileSync.source_kind != INCREMENTAL_SOURCE_KIND,
+    )
+    if completed_only:
+        candidates = candidates.filter(ProfileSync.status == "completed")
+    ranked = candidates.subquery()
+    rows = (
+        db.query(ProfileSync)
+        .options(load_only(
+            ProfileSync.profile_id, ProfileSync.started_at, ProfileSync.completed_at,
+            ProfileSync.status, ProfileSync.importer_version,
+        ))
+        .join(ranked, ranked.c.id == ProfileSync.id)
+        .filter(ranked.c.position == 1)
+        .all()
+    )
+    return {row.profile_id: row for row in rows}
+
+
+def _active_counts(db: Session, model, profile_ids: Sequence[int]) -> Dict[int, int]:
+    if not profile_ids:
+        return {}
+    return dict(
+        db.query(model.profile_id, func.count(model.id))
+        .filter(model.profile_id.in_(profile_ids), model.removed_at.is_(None))
+        .group_by(model.profile_id)
+        .all()
+    )
 
 
 def build_ledger(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
-    """Per-surface refresh ledger: what was read, when, and what came back.
-
-    This was buried in admin, and it is the honest answer to "why is this panel
-    empty" for most of the product.
-    """
-
+    """Latest authoritative read per profile and dataset, falling back to RSS."""
     profile_ids = [profile.id for profile in profiles]
-
-    # Per profile *and surface*, not per profile. Scoped to the single latest
-    # sync, a surface an older run had read and a newer one did not touch was
-    # reported as "never read for any selected profile" — which the working
-    # follow graph in People flatly contradicted. Each surface now reports the
-    # most recent run that actually carried it.
     rows: List[Dict[str, Any]] = []
     if profile_ids:
-        datasets = (
-            db.query(SyncDataset, ProfileSync)
+        # The importer writes placeholder rows even for missing/private
+        # surfaces. Ignore explicit absence before ranking. Older imports
+        # with no source_present flag remain eligible.
+        when = func.coalesce(ProfileSync.completed_at, ProfileSync.started_at)
+        ranked = (
+            db.query(
+                SyncDataset.dataset_name,
+                SyncDataset.imported_row_count,
+                SyncDataset.source_row_count,
+                SyncDataset.is_authoritative,
+                when.label("read_at"),
+                func.row_number().over(
+                    partition_by=(ProfileSync.profile_id, SyncDataset.dataset_name),
+                    order_by=(SyncDataset.is_authoritative.desc(), when.desc(), ProfileSync.id.desc()),
+                ).label("position"),
+            )
             .join(ProfileSync, ProfileSync.id == SyncDataset.profile_sync_id)
             .filter(
                 ProfileSync.profile_id.in_(profile_ids),
                 ProfileSync.status == "completed",
+                SyncDataset.metadata_payload["source_present"].as_boolean().is_not(False),
             )
+            .subquery()
+        )
+        # Return one small aggregate per surface, even after years of polling.
+        columns = ranked.c
+        totals = (
+            db.query(
+                columns.dataset_name,
+                func.count().label("covered"),
+                func.sum(columns.imported_row_count).label("imported"),
+                func.sum(case((columns.is_authoritative, 1), else_=0)).label("authoritative"),
+                func.max(columns.read_at).label("last_run"),
+                func.sum(case((
+                    columns.is_authoritative & (columns.source_row_count != columns.imported_row_count),
+                    1,
+                ), else_=0)).label("mismatches"),
+            )
+            .filter(columns.position == 1)
+            .group_by(columns.dataset_name)
             .all()
         )
-        # Per (surface, profile): the newest AUTHORITATIVE run wins, and an
-        # incremental top-up is used only where no authoritative run exists.
-        # Ranking purely by recency let the RSS top-up — which carries a
-        # handful of recent items and is authoritative for nothing — stand in
-        # for the full snapshot underneath it, so the five surfaces RSS touches
-        # reported the group's whole diary as a few hundred rows and "none
-        # authoritative", while the four it does not touch reported the truth.
-        newest: Dict[tuple, Any] = {}
-        for dataset, sync in datasets:
-            key = (dataset.dataset_name, sync.profile_id)
-            when = _aware(sync.completed_at or sync.started_at)
-            rank = (bool(dataset.is_authoritative), when or _EPOCH)
-            current = newest.get(key)
-            if current is None or rank > current[3]:
-                newest[key] = (dataset, sync, when, rank)
-
-        by_surface: Dict[str, List[Any]] = defaultdict(list)
-        for (name, _profile_id), (dataset, sync, _when, _rank) in newest.items():
-            by_surface[name].append((dataset, sync))
-
+        by_surface = {row.dataset_name: row for row in totals}
         for name, label in SURFACE_ORDER:
-            entries = by_surface.get(name, [])
-            if not entries:
-                rows.append(
-                    {
-                        "surface": label,
-                        "dataset": name,
-                        "profiles_covered": 0,
-                        "profiles_selected": len(profiles),
-                        "rows": 0,
-                        "authoritative_profiles": 0,
-                        "last_run": None,
-                        "result": "Never read for any selected profile",
-                    }
-                )
-                continue
-
-            imported = sum(dataset.imported_row_count for dataset, _ in entries)
-            authoritative = sum(1 for dataset, _ in entries if dataset.is_authoritative)
-            last_run = max(
-                (
-                    when
-                    for when in (_aware(sync.completed_at or sync.started_at) for _, sync in entries)
-                    if when is not None
-                ),
-                default=None,
-            )
-            rows.append(
-                {
-                    "surface": label,
-                    "dataset": name,
-                    "profiles_covered": len(entries),
-                    "profiles_selected": len(profiles),
-                    "rows": imported,
-                    "authoritative_profiles": authoritative,
-                    "last_run": last_run.isoformat() if last_run else None,
-                    "result": (
-                        f"Complete for {authoritative} of {len(profiles)}"
-                        if authoritative
-                        else f"Read for {len(entries)} of {len(profiles)}, none authoritative"
-                    ),
-                }
-            )
-
+            total = by_surface.get(name)
+            covered = total.covered if total else 0
+            authoritative = total.authoritative if total else 0
+            last_run = _aware(total.last_run) if total else None
+            if not covered:
+                result = "Never read for any selected profile"
+            elif not authoritative:
+                result = f"Read for {covered} of {len(profiles)}, none authoritative"
+            elif total.mismatches:
+                result = f"Source and import counts differ for {total.mismatches} of {covered}"
+            else:
+                result = f"Complete for {authoritative} of {len(profiles)}"
+            rows.append({
+                "surface": label,
+                "dataset": name,
+                "profiles_covered": covered,
+                "profiles_selected": len(profiles),
+                "rows": total.imported if total else 0,
+                "authoritative_profiles": authoritative,
+                "count_mismatches": total.mismatches if total else 0,
+                "last_run": last_run.isoformat() if last_run else None,
+                "result": result,
+            })
     return {
         "surfaces": rows,
         "caveat": (
-            "Each surface reports its most recent authoritative read, falling back to an "
-            "incremental top-up only where no full read exists — a top-up carries the last few "
-            "items and does not replace the snapshot beneath it, and a refresh that skips a "
-            "surface does not unread it. A surface with no row was never read for anybody in "
-            "this selection, which is different from being read and coming back empty, and the "
-            "two must not look alike."
+            "Rows sum the latest authoritative read for each profile. RSS contributes only "
+            "where a full read is missing. A skipped source retains its previous read. "
+            "Last run is the newest contributing read across the selection."
         ),
     }
 
@@ -223,20 +224,22 @@ def build_feeds(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     entries = []
     overdue_before = datetime.now(timezone.utc) - timedelta(minutes=5)
     for state in states:
-        next_poll = state.next_poll_at
-        if next_poll is not None and next_poll.tzinfo is None:
-            next_poll = next_poll.replace(tzinfo=timezone.utc)
-        if state.consecutive_failures:
+        next_poll = _aware(state.next_poll_at)
+        last_success = _aware(state.last_success_at)
+        if state.requires_full_sync:
+            why = {
+                "authoritative_baseline_required": "Import films and diary before the first RSS check.",
+                "rss_window_no_overlap": "The feed no longer overlaps saved activity. Run a full import.",
+            }.get(state.reconciliation_reason, "Run a full import to resume RSS checks.")
+            tone = "warn"
+        elif state.consecutive_failures:
             why = (
                 f"{state.consecutive_failures} consecutive failure"
                 f"{'s' if state.consecutive_failures != 1 else ''} — backing off"
             )
-            if state.last_http_status:
+            if state.last_http_status and state.last_http_status >= 400:
                 why += f" after HTTP {state.last_http_status}"
             tone = "bad"
-        elif state.requires_full_sync:
-            why = state.reconciliation_reason or "The feed disagreed with our snapshot — a full refresh is queued"
-            tone = "warn"
         elif next_poll is None:
             why = "No next poll scheduled — check the RSS worker"
             tone = "warn"
@@ -250,8 +253,8 @@ def build_feeds(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         entries.append(
             {
                 "username": names.get(state.profile_id, "?"),
-                "next_poll_at": state.next_poll_at.isoformat() if state.next_poll_at else None,
-                "last_success_at": state.last_success_at.isoformat() if state.last_success_at else None,
+                "next_poll_at": next_poll.isoformat() if next_poll else None,
+                "last_success_at": last_success.isoformat() if last_success else None,
                 "consecutive_failures": state.consecutive_failures,
                 "last_http_status": state.last_http_status,
                 "requires_full_sync": bool(state.requires_full_sync),
@@ -260,16 +263,16 @@ def build_feeds(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
             }
         )
 
-    entries.sort(key=lambda item: (-item["consecutive_failures"], item["username"]))
-    unwatched = [profile.username for profile in profiles if profile.id not in {state.profile_id for state in states}]
+    entries.sort(key=lambda item: (item["tone"] == "ok", -item["consecutive_failures"], item["username"]))
+    watched_ids = {state.profile_id for state in states}
+    unwatched = [profile.username for profile in profiles if profile.id not in watched_ids]
 
     return {
         "feeds": entries,
         "without_feed": unwatched,
         "caveat": (
             f"{len(entries)} of {len(profiles)} selected profiles have an incremental feed. "
-            "The rest are refreshed on demand only, so they have no backoff state rather than a "
-            "healthy one."
+            "A successful check covers recent activity only. A full import reconciles history."
         ),
     }
 
@@ -285,7 +288,9 @@ def build_importers(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     # since it is always the newest sync a feed-watched profile has, reading
     # the newest row of any kind flagged every healthy profile in the product
     # as "read by an older importer" while its real full sync was current.
-    latest = _latest_syncs(db, [profile.id for profile in profiles], full_only=True)
+    profile_ids = [profile.id for profile in profiles]
+    latest = _latest_imports(db, profile_ids)
+    attempts = _latest_imports(db, profile_ids, completed_only=False)
     # The importer that ships with this deployment, not the newest version seen
     # in the selection: derived from the selection's own syncs, a set of
     # profiles ALL last read by an old importer reported itself "Up to date".
@@ -294,27 +299,36 @@ def build_importers(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     entries = []
     for profile in profiles:
         sync = latest.get(profile.id)
+        attempt = attempts.get(profile.id)
+        failed = attempt is not None and attempt.status == "failed"
         if sync is None:
             entries.append(
                 {
                     "username": profile.username,
                     "importer_version": None,
                     "is_current": False,
-                    "missing": "Never completed a full read, so nothing has been collected at all",
+                    "missing": (
+                        "First import failed. No completed import yet."
+                        if failed else "No completed import yet"
+                    ),
                 }
             )
             continue
         is_current = sync.importer_version == current
+        if failed:
+            status = "Latest import failed. Showing the previous successful import."
+        elif attempt is not None and attempt.status == "running":
+            status = "Import in progress. Showing the previous successful import."
+        elif is_current:
+            status = "Up to date"
+        else:
+            status = "Older importer. A full refresh can add missing fields."
         entries.append(
             {
                 "username": profile.username,
                 "importer_version": sync.importer_version,
                 "is_current": is_current,
-                "missing": (
-                    "Up to date"
-                    if is_current
-                    else "Read by an older importer — fields it never collected are marked, not faked"
-                ),
+                "missing": status,
             }
         )
 
@@ -324,9 +338,8 @@ def build_importers(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         "profiles": entries,
         "current_version": current,
         "caveat": (
-            f"Current importer: {current or 'unknown'}. A profile read by an older one is not "
-            "wrong, it is thinner — and the panels that depend on what it skipped say so rather "
-            "than showing a zero."
+            f"The current importer is version {current}. Versions describe the latest "
+            "successful import. RSS checks have their own version and schedule."
         ),
     }
 
@@ -339,13 +352,9 @@ def build_counts(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     """
 
     entries = []
+    counts = _active_counts(db, ProfileFilm, [profile.id for profile in profiles])
     for profile in profiles:
-        ours = (
-            db.query(func.count(ProfileFilm.id))
-            .filter(ProfileFilm.profile_id == profile.id, ProfileFilm.removed_at.is_(None))
-            .scalar()
-            or 0
-        )
+        ours = counts.get(profile.id, 0)
         theirs = profile.reported_total_films
         entries.append(
             {
@@ -365,8 +374,8 @@ def build_counts(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
         "total_gap": total_gap,
         "caveat": (
             f"{total_gap:,} film{'' if total_gap == 1 else 's'} across the selection that Letterboxd reports and we do not hold. "
-            "Mostly private diary entries and pages that stopped answering mid-read. A profile "
-            "whose header was never fetched has no stated total, which is not a gap of zero."
+            "The totals may have been read at different times. A profile without a stated "
+            "total has no measured gap."
             if measured
             else "No profile in this selection has a stated total to compare against yet."
         ),
@@ -380,61 +389,34 @@ def build_private(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     """
 
     entries = []
+    profile_ids = [profile.id for profile in profiles]
+    watchlists = _active_counts(db, WatchlistItem, profile_ids)
+    lists = _active_counts(db, MovieList, profile_ids)
+    reviews = _active_counts(db, Review, profile_ids)
     for profile in profiles:
         hidden: List[str] = []
-
-        watchlist_rows = (
-            db.query(func.count(WatchlistItem.id))
-            .filter(WatchlistItem.profile_id == profile.id, WatchlistItem.removed_at.is_(None))
-            .scalar()
-            or 0
-        )
-        if profile.reported_watchlist_count and not watchlist_rows:
-            hidden.append(
-                f"Watchlist is private — Letterboxd reports {profile.reported_watchlist_count:,} entries we cannot read"
-            )
-
-        list_rows = (
-            db.query(func.count(MovieList.id))
-            .filter(MovieList.profile_id == profile.id)
-            .scalar()
-            or 0
-        )
-        if profile.reported_total_lists and list_rows < profile.reported_total_lists:
-            hidden.append(
-                f"{profile.reported_total_lists - list_rows} of {profile.reported_total_lists} lists are not public"
-            )
-
-        review_rows = (
-            db.query(func.count(Review.id))
-            .filter(Review.profile_id == profile.id, Review.removed_at.is_(None))
-            .scalar()
-            or 0
-        )
-        if profile.reported_total_reviews and review_rows < profile.reported_total_reviews:
-            hidden.append(
-                f"{profile.reported_total_reviews - review_rows} of {profile.reported_total_reviews} reviews are not readable"
-            )
-
+        for label, reported, counts in (
+            ("watchlist entries", profile.reported_watchlist_count, watchlists),
+            ("lists", profile.reported_total_lists, lists),
+            ("reviews", profile.reported_total_reviews, reviews),
+        ):
+            actual = counts.get(profile.id, 0)
+            if reported is not None and actual < reported:
+                hidden.append(f"{reported - actual:,} of {reported:,} {label} missing")
         if hidden:
             entries.append({"username": profile.username, "hidden": hidden})
 
     return {
         "profiles": entries,
         "caveat": (
-            "Inferred by comparing Letterboxd's own stated totals against what we hold. A surface "
-            "with no stated total cannot be checked this way at all, so an absence here is not a "
-            "guarantee that everything is public."
+            "Counts compare Letterboxd’s last reported totals with active imported records. "
+            "Differences can reflect privacy settings, incomplete imports or later changes."
         ),
     }
 
 
 def build_removed(db: Session, profiles: Sequence[Profile], *, limit: int = 20) -> Dict[str, Any]:
-    """Rows that were there last time and are not now.
-
-    Was "soft-removed". Nothing is deleted: it is marked with the date we
-    noticed and moves here, then to Lost & found.
-    """
+    """Group retained removal markers by profile and record type."""
 
     profile_ids = [profile.id for profile in profiles]
     names = {profile.id: profile.username for profile in profiles}
@@ -445,19 +427,20 @@ def build_removed(db: Session, profiles: Sequence[Profile], *, limit: int = 20) 
             (ProfileFilm, "film"),
             (WatchlistItem, "watchlist"),
             (Review, "review"),
+            (MovieList, "list"),
             (MovieListItem, "list item"),
             (ProfileFollowEdge, "follow"),
             (MemberContentLike, "like"),
             (MemberComment, "comment"),
         ):
-            if not hasattr(model, "removed_at"):
-                continue
-            profile_column = getattr(model, "profile_id", None)
-            if profile_column is None:
-                continue
+            profile_column = MovieList.profile_id if model is MovieListItem else model.profile_id
+            query = db.query(profile_column, func.count(model.id), func.max(model.removed_at))
+            if model is MovieListItem:
+                query = query.select_from(MovieListItem).join(
+                    MovieList, MovieList.id == MovieListItem.movie_list_id
+                )
             rows = (
-                db.query(profile_column, func.count(model.id), func.max(model.removed_at))
-                .filter(profile_column.in_(profile_ids), model.removed_at.isnot(None))
+                query.filter(profile_column.in_(profile_ids), model.removed_at.isnot(None))
                 .group_by(profile_column)
                 .all()
             )
@@ -467,7 +450,7 @@ def build_removed(db: Session, profiles: Sequence[Profile], *, limit: int = 20) 
                         "username": names.get(profile_id, "?"),
                         "kind": kind,
                         "rows": count,
-                        "noticed_at": last_seen.isoformat() if last_seen else None,
+                        "noticed_at": _aware(last_seen).isoformat() if last_seen else None,
                     }
                 )
 
@@ -477,9 +460,8 @@ def build_removed(db: Session, profiles: Sequence[Profile], *, limit: int = 20) 
         "removed": entries[:limit],
         "count": len(entries),
         "caveat": (
-            "A row that stops appearing is marked with the date we noticed, never deleted. Two "
-            "authoritative reads are needed before anything can appear here at all — a first "
-            "import has nothing to compare against."
+            "Each row groups records marked as removed for one profile. The date shows "
+            "the latest removal in that group. RSS never marks a record as removed."
         ),
     }
 
@@ -530,10 +512,9 @@ def build_request_latency(db: Session, profiles: Sequence[Profile]) -> Dict[str,
             ),
         }
 
-    median = durations[len(durations) // 2]
     return {
         "runs": len(durations),
-        "median_seconds": round(median),
+        "median_seconds": round(median(durations)),
         "worst_seconds": round(durations[-1]),
         "caveat": (
             f"Measured across the last {len(durations)} fulfilled "
@@ -607,17 +588,25 @@ def build_lost_list_films(db: Session, profiles: Sequence[Profile], *, limit: in
         # The film is joined, not lazy-loaded. Reading `item.movie` per row
         # issued one query per film in every deleted list — a 300-item list
         # cost 300 round trips to render twelve posters.
-        db.query(MovieListItem, MovieList, Profile.username, Movie)
+        db.query(
+            MovieListItem, MovieList, Profile.username, Movie, func.count().over().label("total")
+        )
         .join(MovieList, MovieList.id == MovieListItem.movie_list_id)
         .join(Profile, Profile.id == MovieList.profile_id)
         .outerjoin(Movie, Movie.id == MovieListItem.movie_id)
-        .filter(MovieList.profile_id.in_(profile_ids), MovieList.removed_at.isnot(None))
-        .order_by(MovieList.removed_at.desc(), MovieListItem.position)
+        .filter(
+            MovieList.profile_id.in_(profile_ids),
+            MovieList.removed_at.isnot(None),
+            MovieListItem.removed_at.is_(None),
+        )
+        .order_by(MovieList.removed_at.desc(), MovieList.id, MovieListItem.position)
+        .limit(limit)
         .all()
     )
 
     films = []
-    for item, movie_list, username, movie in rows:
+    total = rows[0].total if rows else 0
+    for item, movie_list, username, movie, _ in rows:
         films.append(
             {
                 "title": movie.title if movie else "Unknown film",
@@ -626,18 +615,17 @@ def build_lost_list_films(db: Session, profiles: Sequence[Profile], *, limit: in
                 "list_name": movie_list.name,
                 "username": username,
                 "position": item.position,
-                "removed_at": movie_list.removed_at.isoformat() if movie_list.removed_at else None,
+                "removed_at": _aware(movie_list.removed_at).isoformat() if movie_list.removed_at else None,
             }
         )
 
     return {
-        "films": films[:limit],
-        "count": len(films),
+        "films": films,
+        "count": total,
         "caveat": (
-            f"{len(films)} films held from lists that have since disappeared. The list is gone "
-            "from Letterboxd; the ordering it carried is not, because nothing here is deleted."
+            f"Showing {len(films)} of {total} entries from the last known versions of removed lists."
             if films
-            else "No list in this selection has disappeared between two reads. Nothing to recover."
+            else "No retained entries from removed lists in this selection."
         ),
     }
 
@@ -653,20 +641,22 @@ def build_watch_event_freshness(db: Session, profiles: Sequence[Profile]) -> Dic
     """When each profile was last read, and how much came back."""
 
     now = datetime.now(timezone.utc)
-    latest = _latest_syncs(db, [profile.id for profile in profiles])
+    profile_ids = [profile.id for profile in profiles]
+    latest = _latest_imports(db, profile_ids)
+    event_counts = dict(
+        db.query(WatchEvent.profile_id, func.count(WatchEvent.id))
+        .filter(WatchEvent.profile_id.in_(profile_ids), WatchEvent.superseded_at.is_(None))
+        .group_by(WatchEvent.profile_id)
+        .all()
+    ) if profile_ids else {}
 
     entries = []
     for profile in profiles:
         sync = latest.get(profile.id)
         when: Optional[datetime] = _aware(
-            sync.completed_at if sync else profile.last_scraped_at
+            (sync.completed_at or sync.started_at) if sync else profile.last_scraped_at
         )
-        events = (
-            db.query(func.count(WatchEvent.id))
-            .filter(WatchEvent.profile_id == profile.id, WatchEvent.superseded_at.is_(None))
-            .scalar()
-            or 0
-        )
+        events = event_counts.get(profile.id, 0)
         entries.append(
             {
                 "username": profile.username,
@@ -687,11 +677,11 @@ def build_watch_event_freshness(db: Session, profiles: Sequence[Profile]) -> Dic
     return {
         "profiles": entries,
         "caveat": (
-            "Read time comes from the latest completed sync, falling back to the profile's own "
-            "last-scraped stamp. A profile with neither has never been read at all."
+            "Last import shows the latest successful profile import or the prior scrape date. "
+            "Watches include later RSS updates. Feed checks are shown in Refreshes."
             + (
-                f" {unread} of these carry no film total: that figure comes from the profile "
-                "header, and a header nobody has read holds no number rather than a zero."
+                f" Letterboxd totals are unavailable for {unread} of these profiles. "
+                "An unread profile header holds no number rather than a zero."
                 if unread
                 else ""
             )

@@ -67,7 +67,7 @@ export default function MissingTab({
       <Panel
         title="THEIR NUMBERS AGAINST OURS"
         src="profiles.reported_total_films vs profile_films"
-        blurb="Letterboxd states a total on every profile page. Where ours is lower, we say so — that difference is the single most honest number in the product."
+        blurb="Compare the latest reported film total with the active films in each profile. A positive gap means we hold fewer films than Letterboxd reports."
         caveat={countsQuery.data?.caveat}
       >
         {panelState({
@@ -116,7 +116,7 @@ export default function MissingTab({
       <Panel
         title="PRIVATE SURFACES WE CAN SEE BUT NOT READ"
         src="profiles.reported_* vs what we hold"
-        blurb="We can often tell something exists without being able to read it. Saying so is better than an empty panel that looks like nothing happened."
+        blurb="Reported totals can reveal missing watchlist entries, lists and reviews. Privacy settings are one possible cause."
         caveat={privateQuery.data?.caveat}
       >
         {panelState({
@@ -127,13 +127,13 @@ export default function MissingTab({
           errorTitle: 'Private surfaces could not be inferred',
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
-            title: 'Nothing detectably hidden',
-            body: 'Every stated total we can check matches what we hold. A surface with no stated total cannot be checked this way, so this is not a guarantee.',
+            title: 'No shortfall detected',
+            body: 'We can only check sources with a reported total.',
           },
         }) ?? (
           <Rows
             columns="minmax(0,0.8fr) minmax(0,1.6fr)"
-            head={['PROFILE', 'WHAT IS HIDDEN']}
+            head={['PROFILE', 'MISSING FROM IMPORT']}
             rows={(privateQuery.data?.profiles ?? []).map((entry) => ({
               cells: [
                 cell(`@${entry.username}`),
@@ -152,8 +152,8 @@ export default function MissingTab({
       <Panel
         title="WHAT EACH VIEW IS WAITING FOR"
         src="feature readiness"
-        blurb="Was “feature readiness · coverage: blocked”. Each row names the panel, what state it is in, and what it is waiting on."
-        caveat="A blocked view is not broken. It is a question this selection cannot answer yet, and the blocker beside it is the thing that would change that."
+        blurb="Check which views the selected profiles can support and what data is missing."
+        caveat="Each blocked view lists the information it needs before it can show a result."
       >
         {panelState({
           isLoading: coverageQuery.isLoading || (selectionLoading && !enabled),
@@ -196,7 +196,7 @@ export default function MissingTab({
       <Panel
         title="GONE SINCE THE LAST CHECK"
         src="removed_at"
-        blurb="Rows that were there last time and are not now. Was “soft-removed”. Nothing is deleted — it moves here and then to Lost & found."
+        blurb="These records disappeared from a later import. Lost &amp; found separately tracks deleted and orphaned history from account exports."
         caveat={removedQuery.data?.caveat}
       >
         {panelState({
@@ -208,8 +208,8 @@ export default function MissingTab({
           errorTitle: 'Removals could not be read',
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
-            title: 'Nothing has disappeared',
-            body: 'No row that was present in an earlier read has stopped appearing. Two authoritative reads are needed before anything can show up here at all.',
+            title: 'No recorded removals',
+            body: 'We can only detect a removal after a later import checks the same source again.',
           },
         }) ?? (
           <Rows
