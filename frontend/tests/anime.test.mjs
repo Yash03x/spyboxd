@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { animeFilters, filterAnime, remainingEpisodes, animeHref } from '../src/lib/anime.ts';
+import {
+  animeChangeFilters, animeFilters, animeHref, animeIssues, filterAnime,
+  filterAnimeChanges, remainingEpisodes,
+} from '../src/lib/anime.ts';
 import { safeWorkspaceHref } from '../src/lib/workspacePreferences.ts';
 
 const rows = [
@@ -63,4 +66,50 @@ test('theme and microgenre drilldowns retain their exact intersection and snapsh
   const href = animeHref({ tab: 'library', anime_theme: 'Coming of Age', anime_microgenre: 'Drama · Coming of Age', anime_scope: 'watched' }, '7');
   assert.equal(safeWorkspaceHref(href), href);
   assert.deepEqual(filterAnime(input, animeFilters(new URL(href, 'https://test').searchParams), '2026-01-01').map(row => row.mal_id), [1]);
+});
+
+test('monthly evidence follows the selected calendar cutoff and completion status', () => {
+  const cutoff = '2025-01-02';
+  const input = [rows[0], rows[1],
+    { ...rows[2], started_date: '2025-01-02', finished_date: '2025-01-02' },
+    { ...rows[0], mal_id: 5, started_date: '2024-12-20', finished_date: '2025-01-03' }];
+  const ids = query => filterAnime(input, animeFilters(new URLSearchParams(query)), cutoff).map(r => r.mal_id);
+  assert.deepEqual(ids('anime_start_month=2025-01'), [1, 3]);
+  assert.deepEqual(ids('anime_finish_month=2025-01'), [1]);
+  assert.deepEqual(ids('anime_year=future'), [5]);
+  assert.deepEqual(ids('anime_year=undated'), [2]);
+  assert.deepEqual(animeIssues(input[3], cutoff), ['future_date']);
+  assert.deepEqual(animeIssues(input[3], '2025-01-03'), []);
+  assert.deepEqual(input[3].issues, []);
+  const invalid = animeFilters(new URLSearchParams('anime_finish_month=2025-13&anime_start_month=2025-00'));
+  assert.equal(invalid.finishMonth, '');
+  assert.equal(invalid.startMonth, '');
+});
+
+test('scored watched evidence matches the affinity training population', () => {
+  const metadata = { genres: ['Drama'], studios: [], themes: [] };
+  const input = [...rows.map(row => ({ ...row, metadata })),
+    { ...rows[0], mal_id: 5, status: 'plan_to_watch', metadata }];
+  const filters = animeFilters(new URLSearchParams('anime_genre=Drama&anime_scope=watched&anime_score=rated'));
+  assert.deepEqual(filterAnime(input, filters, '2026-01-01').map(row => row.mal_id), [1, 3, 4]);
+});
+
+test('comparison search matches either saved title or the MAL ID and preserves the pair in pins', () => {
+  const input = [
+    { mal_id: 1, kind: 'changed', title: 'New title', before: { title: 'Old harbour' }, after: { title: 'New title' } },
+    { mal_id: 2, kind: 'removed', title: 'Old harbour', before: { title: 'Old harbour' }, after: null },
+  ];
+  const href = animeHref({
+    tab: 'changes', anime_before: 7, anime_after: 19, anime_change_kind: 'changed',
+    anime_change_q: ' OLD ', anime_change_page: 2,
+  });
+  assert.equal(safeWorkspaceHref(href), href);
+  const filters = animeChangeFilters(new URL(href, 'https://test').searchParams);
+  assert.equal(filters.page, 2);
+  assert.deepEqual(filterAnimeChanges(input, filters), [input[0]]);
+  assert.deepEqual(filterAnimeChanges(input, { ...filters, q: 'new' }), [input[0]]);
+  assert.deepEqual(filterAnimeChanges(input, { ...filters, kind: '', q: '2' }), [input[1]]);
+  const invalid = animeChangeFilters(new URLSearchParams('anime_change_kind=bogus&anime_change_page=-1'));
+  assert.equal(invalid.kind, '');
+  assert.equal(invalid.page, 0);
 });

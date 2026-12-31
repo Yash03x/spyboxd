@@ -35,7 +35,7 @@ def xml_export(rows=None, **header):
     values = ["<myanimelist><myinfo>", *(f"<{k}>{escape(v)}</{k}>" for k, v in info.items()), "</myinfo>"]
     for i, changes in enumerate(rows, 1):
         row = {"series_animedb_id": str(i), "series_title": f"Fixture Anime {i}", "series_type": "TV", "series_episodes": "12", "my_watched_episodes": "12", "my_start_date": "2025-01-01", "my_finish_date": "2025-01-03", "my_score": "8", "my_status": "Completed", "my_times_watched": "0", "my_rewatching": "0", **changes}
-        values += ["<anime>", *(f"<{k}>{escape(v)}</{k}>" for k, v in row.items()), "</anime>"]
+        values += ["<anime>", *(f"<{k}>{escape(v)}</{k}>" for k, v in row.items() if v is not None), "</anime>"]
     return ("".join(values) + "</myanimelist>").encode()
 
 
@@ -47,6 +47,39 @@ def test_plain_and_gzip_normalize_to_the_same_snapshot():
     assert row['title'] == 'A & B <not markup>'
     assert row['score'] is None and row['episodes'] is None
     assert row['started_date'] is None and row['start_precision'] == 'missing'
+
+
+@pytest.mark.parametrize('missing', [None, '', '  '])
+def test_absent_xml_fields_do_not_claim_low_priority_or_zero_rewatches(missing):
+    raw = xml_export([dict(my_priority=missing, my_times_watched=missing, my_rewatching=missing)])
+    row, = parse_export(raw)['entries']
+    assert row['priority'] == 'UNKNOWN'
+    assert row['times_watched_raw'] is None
+    assert row['is_rewatching'] is None
+
+
+def test_explicit_xml_defaults_keep_their_identity_and_only_observed_fields_compare(db):
+    owner = db.get(AppUser, 1)
+    low = xml_export([dict(my_priority='LOW', my_times_watched='0', my_rewatching='0')])
+    high = xml_export([dict(my_priority='HIGH', my_times_watched='2', my_rewatching='1')])
+    missing = xml_export([dict(my_times_watched=None, my_rewatching=None)])
+    first, _ = import_snapshot(db, owner, high, 'high.xml')
+    second, _ = import_snapshot(db, owner, missing, 'missing.xml')
+    third, _ = import_snapshot(db, owner, low, 'low.xml')
+    # Digests of the original normalized entries with explicit source values.
+    assert first.source_hash == '5f3bc47dd8856327406b92af32fa9871a789e00fe88bf38040d54ebd324f996c'
+    assert third.source_hash == 'ea78eda2b739864301e094080a0d9480a213d7dc23b289fbb77e49db98206bdd'
+    assert first.id < second.id < third.id
+    duplicate, created = import_snapshot(db, owner, gzip.compress(missing), 'missing.xml.gz')
+    assert not created and duplicate.id == second.id
+    for before, after in ((first, second), (second, third)):
+        comparison = anime_export.compare_snapshots(db, owner.id, before.id, after.id)
+        assert comparison['counts']['unchanged'] == 1
+        assert comparison['changes'] == []
+    change, = anime_export.compare_snapshots(db, owner.id, first.id, third.id)['changes']
+    assert change['fields'] == ['is_rewatching', 'priority', 'times_watched_raw']
+    assert change['before']['is_rewatching'] is True and change['after']['is_rewatching'] is False
+    assert change['before']['times_watched_raw'] == 2 and change['after']['times_watched_raw'] == 0
 
 
 @pytest.mark.parametrize('value,precision', [('2025', 'partial'), ('2025-04', 'partial'), ('2025-04-00', 'partial'), ('2025-00-00', 'partial'), ('2025-02-30', 'invalid'), ('2025-00-12', 'invalid')])
@@ -66,6 +99,17 @@ def test_invalid_required_values_reject_the_entire_import(changes):
 def test_bad_or_unbounded_inputs_rejected(content):
     with pytest.raises(AnimeImportError):
         parse_export(content)
+
+
+@pytest.mark.parametrize('raw', [
+    b'<?xml version="1.0" encoding="unknown-encoding"?>' + xml_export(),
+    b'<?xml version="1.0" encoding="utf-32"?>' + xml_export(),
+    xml_export().replace(b'<my_score>8', b'<my_score>8<extra/>0'),
+    xml_export().replace(b'<user_id>123', b'<user_id>123<extra/>4'),
+])
+def test_reject_unsupported_encodings_and_non_scalar_fields(raw):
+    with pytest.raises(AnimeImportError):
+        parse_export(raw)
 
 
 @pytest.mark.parametrize('encoding', ['utf-8', 'utf-16'])
@@ -113,6 +157,24 @@ def test_future_dates_and_reversed_spans_do_not_make_fake_duration_stats():
     assert result['median_elapsed_days'] == 0
     assert result['issues']['progress_exceeds_total'] == result['issues']['future_date'] == result['issues']['finish_before_start'] == 1
     assert rows[-1]['episodes_watched'] == 13  # never silently clamp source values
+
+
+def test_completion_coverage_separates_missing_future_and_usable_finish_dates():
+    rows = parse_export(xml_export([
+        {'my_start_date': '2025-06-01', 'my_finish_date': '2025-06-03'},
+        {'my_finish_date': '2025-06-04'},
+        {'my_finish_date': '2025-06-00'},
+        {'my_finish_date': '2025-02-30'},
+        {'my_status': 'Watching', 'my_finish_date': '2025-06-04'},
+    ]))['entries']
+    result = summarize(rows, today=date(2025, 6, 3))
+    assert result['completed'] == 4
+    assert result['dated_completions'] == 1
+    assert result['undated_completions'] == 2
+    assert result['future_completions'] == 1
+    assert result['issues']['future_date'] == 2
+    assert sum(period['completed'] for period in result['months']) == 1
+    assert summarize(rows, today=date(2025, 6, 4))['future_completions'] == 0
 
 
 def test_empty_and_unscored_lists_do_not_invent_zero_ratings():

@@ -118,7 +118,10 @@ def parse_export(content: bytes) -> dict:
         raise AnimeImportError("The decompressed export exceeds 12 MiB.")
     try:
         root = ET.fromstring(raw, parser=ET.XMLParser(target=_SafeTreeBuilder()))
-    except ET.ParseError as exc:
+    except AnimeImportError:
+        raise
+    except (ET.ParseError, ValueError, LookupError) as exc:
+        # Expat can reject an unsupported encoding before parsing any elements.
         raise AnimeImportError("The file is not a complete, valid MAL XML export.") from exc
     if root.tag != "myanimelist" or len(root.findall("myinfo")) != 1:
         raise AnimeImportError("Expected a MAL anime export with one myinfo header.")
@@ -126,6 +129,8 @@ def parse_export(content: bytes) -> dict:
     assert info is not None
     if len([child.tag for child in info]) != len({child.tag for child in info}):
         raise AnimeImportError("The export header contains repeated fields.")
+    if any(len(child) for child in info):
+        raise AnimeImportError("The export header contains nested fields.")
     if info.findtext("user_export_type", "").strip() != "1" or root.findall("manga"):
         raise AnimeImportError("This section accepts anime exports, not manga exports.")
     username = info.findtext("user_name", "").strip()
@@ -140,6 +145,9 @@ def parse_export(content: bytes) -> dict:
         keys = [child.tag for child in node]
         if len(keys) != len(set(keys)):
             raise AnimeImportError("An anime entry contains repeated fields.")
+        if any(len(child) for child in node):
+            # findtext() would silently truncate a value at the first child.
+            raise AnimeImportError("An anime entry contains nested fields.")
         def field(key):
             return node.findtext(key, "").strip()
         mal_id = _integer(field("series_animedb_id"), "anime ID", minimum=1, maximum=2_147_483_647)
@@ -172,9 +180,13 @@ def parse_export(content: bytes) -> dict:
             issues.append("invalid_date")
         if "partial" in (start_precision, finish_precision):
             issues.append("partial_date")
-        priority = field("my_priority") or "LOW"
+        # These optional XML fields can be omitted or blank. An explicit
+        # zero or LOW still carries evidence and keeps its original digest.
+        priority = field("my_priority")
         if priority not in {"LOW", "MEDIUM", "HIGH"}:
             priority = "UNKNOWN"
+        times_watched = field("my_times_watched")
+        rewatching = field("my_rewatching")
         entries.append({
             "mal_id": mal_id, "title": title, "media_type": media_type, "status": status,
             "score": score, "episodes": total, "episodes_watched": watched,
@@ -182,8 +194,8 @@ def parse_export(content: bytes) -> dict:
             "start_raw": start_raw, "finish_raw": finish_raw,
             "start_precision": start_precision, "finish_precision": finish_precision,
             "priority": priority,
-            "times_watched_raw": _integer(field("my_times_watched") or "0", "times watched"),
-            "is_rewatching": _integer(field("my_rewatching") or "0", "rewatching flag", maximum=1) == 1,
+            "times_watched_raw": _integer(times_watched, "times watched") if times_watched else None,
+            "is_rewatching": bool(_integer(rewatching, "rewatching flag", maximum=1)) if rewatching else None,
             "issues": issues,
         })
     expected = _integer(info.findtext("user_total_anime", "").strip(), "header total", maximum=MAX_ENTRIES)
@@ -303,9 +315,28 @@ COMPARISON_FIELDS = ("status", "score", "episodes_watched", "start_raw", "finish
 
 
 def _comparison_value(row, field):
-    if field in {"start_raw", "finish_raw"} and row.get(field.replace("_raw", "_precision")) == "missing":
-        return None  # XML's 0000-00-00 and the API's absent date mean the same thing.
+    if field in {"start_raw", "finish_raw"}:
+        precision = row.get(field.replace("_raw", "_precision"))
+        if precision == "missing":
+            return None
+        if precision == "partial":
+            # XML zero-pads unknown components, e.g. 2025-03-00 vs 2025-03.
+            # Keep the source value intact. Never expand it into a full date.
+            return row[field].removesuffix("-00").removesuffix("-00")
     return row.get(field)
+
+
+def changed_entry_fields(left: dict, right: dict) -> list[str]:
+    """Use the same comparable evidence for sync decisions and change history."""
+    changes = []
+    for key in COMPARISON_FIELDS:
+        before, after = _comparison_value(left, key), _comparison_value(right, key)
+        if key in {"priority", "times_watched_raw", "is_rewatching"}:
+            if None in (before, after) or "UNKNOWN" in (before, after):
+                continue
+        if before != after:
+            changes.append(key)
+    return changes
 
 
 def compare_snapshots(db: Session, owner_id: int, before_id: int, after_id: int):
@@ -326,10 +357,7 @@ def compare_snapshots(db: Session, owner_id: int, before_id: int, after_id: int)
     for mal_id in sorted(old.keys() | new.keys()):
         left, right = old.get(mal_id), new.get(mal_id)
         kind = "added" if left is None else "removed" if right is None else "changed"
-        fields = [key for key in COMPARISON_FIELDS
-                  if _comparison_value(left, key) != _comparison_value(right, key)
-                  and not (key == "priority" and "UNKNOWN" in (left.get(key), right.get(key)))
-                  and not (key == "times_watched_raw" and None in (left.get(key), right.get(key)))] if left and right else []
+        fields = changed_entry_fields(left, right) if left and right else []
         if left and right and not fields:
             unchanged += 1
             continue
@@ -343,7 +371,7 @@ def compare_snapshots(db: Session, owner_id: int, before_id: int, after_id: int)
                 "These are differences between saved list states, not a diary of when changes happened.",
                 "Episode balance includes additions, removals and corrections; it is not episodes watched during the interval.",
                 "Import time does not establish XML export freshness. Catalogue enrichment is excluded from this comparison.",
-                "MAL API snapshots cannot provide XML-only priority or raw times-watched fields; unavailable fields remain unknown.",
+                "Priority, raw times watched and rewatch flags are compared only when both snapshots supply them. MAL API snapshots omit priority and raw times watched.",
             ]}
 
 
@@ -388,6 +416,8 @@ def summarize(entries: list[dict], *, today: date | None = None) -> dict:
         "years": [{"period": key, **value} for key, value in sorted(years.items())],
         "months": [{"period": key, **value} for key, value in sorted(months.items())],
         "dated_completions": len(dated), "undated_completions": sum(not row["finished_date"] for row in completed),
+        "future_completions": sum(bool(row["finished_date"] and row["finished_date"] > cutoff)
+                                  for row in completed),
         "dated_starts": len(dated_starts), "duration_sample": len(durations),
         "median_elapsed_days": median(durations) if durations else None,
         "same_day_completions": sum(days == 0 for days in durations),

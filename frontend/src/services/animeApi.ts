@@ -6,7 +6,7 @@ export interface AnimeEntry {
   score: number | null; episodes: number | null; episodes_watched: number;
   started_date: string | null; finished_date: string | null;
   start_raw: string; finish_raw: string; start_precision: string; finish_precision: string;
-  priority: string; times_watched_raw: number | null; is_rewatching: boolean; issues: string[];
+  priority: string; times_watched_raw: number | null; is_rewatching: boolean | null; issues: string[];
   metadata?: AnimeMetadata | null;
 }
 export interface AnimeMetadata {
@@ -44,7 +44,7 @@ export interface AnimeSummary {
   formats: Array<{ label: string; count: number; completed: number; rated: number; mean_score: number | null }>;
   years: Array<{ period: string; started: number; completed: number }>;
   months: Array<{ period: string; started: number; completed: number }>;
-  dated_completions: number; undated_completions: number; dated_starts: number;
+  dated_completions: number; undated_completions: number; future_completions: number; dated_starts: number;
   duration_sample: number; median_elapsed_days: number | null; same_day_completions: number;
   known_queue_remaining: number; queue_unknown_length: number; issues: Record<string, number>; as_of: string;
 }
@@ -76,6 +76,7 @@ export interface AnimeChanges {
 }
 export interface AnimeSyncState {
   configured: boolean; enabled: boolean; interval_hours: number; running: boolean; username: string | null;
+  latest_snapshot_id: number | null; manual_retry_at: string | null;
   last_attempt_at: string | null; last_success_at: string | null; next_sync_at: string | null; last_error: string | null;
 }
 export async function compareAnime(before: number, after: number): Promise<AnimeChanges> {

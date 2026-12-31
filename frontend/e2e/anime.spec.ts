@@ -21,9 +21,15 @@ test('Anime is a private parallel section with useful totals and no film scope',
 });
 
 test('status and score drilldowns survive reload, filter combinations and browser history', async ({ page }) => {
+  const filmRosters: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/profiles/' || path === '/profiles/tracked') filmRosters.push(path);
+  });
   await page.goto('/anime');
   await page.getByRole('region', { name: 'YOUR LIST, BY STATUS' }).getByRole('link', { name: 'Completed', exact: true }).click();
   await expect(page.getByLabel('Status', { exact: true })).toHaveValue('completed');
+  expect(filmRosters).toEqual([]);
   await expect(page.getByText('1–45 of 45 titles', { exact: true })).toBeVisible();
   await page.getByLabel('Score', { exact: true }).selectOption('10');
   await page.getByRole('button', { name: 'Apply filters' }).click();
@@ -46,6 +52,51 @@ test('timeline shows measured coverage and exact year evidence', async ({ page }
   await page.getByLabel('Completion year').selectOption('undated');
   await page.getByRole('button', { name: 'Apply filters' }).click();
   await expect(page.getByText('1–25 of 25 titles', { exact: true })).toBeVisible();
+});
+
+test('monthly starts and completions open different evidence on the selected snapshot', async ({ page }) => {
+  await page.goto('/anime?tab=timeline&anime_snapshot=7');
+  await page.getByRole('link', { name: '30 starts in 2025-01' }).click();
+  await expect(page).toHaveURL(/anime_snapshot=7.*anime_start_month=2025-01/);
+  await expect(page.getByText('1–30 of 30 titles', { exact: true })).toBeVisible();
+  await page.goBack();
+  await page.getByRole('link', { name: '20 completions in 2025-02' }).click();
+  await expect(page).toHaveURL(/anime_snapshot=7.*anime_finish_month=2025-02/);
+  await page.reload();
+  await expect(page.getByText('1–20 of 20 titles', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Completed in 2025-02 · Remove month' }).click();
+  await expect(page.getByText('1–50 of 65 titles', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('anime_finish_month')).toBe(false);
+});
+
+test('future completions reconcile with the library, original dates and CSV', async ({ page }) => {
+  const future = '2099-01-01';
+  await page.route('**/api/anime?*', route => route.fulfill({ json: {
+    ...animeFixture,
+    entries: animeFixture.entries.map(row => row.mal_id === 21 ?
+      { ...row, finished_date: future, finish_raw: future, finish_precision: 'full' } : row),
+    summary: { ...animeFixture.summary, undated_completions: 24, future_completions: 1, issues: { future_date: 1 } },
+  } }));
+  await page.goto('/anime?tab=timeline');
+  await page.getByRole('link', { name: 'Inspect future finish dates →' }).click();
+  await expect(page.getByLabel('Completion year')).toHaveValue('future');
+  await expect(page.getByText('1–1 of 1 titles', { exact: true })).toBeVisible();
+  const table = page.getByRole('region', { name: 'Anime results table' });
+  await expect(table).toContainText('MAL 21 · Future date');
+  await expect(table).toContainText(future);
+  const details = table.locator('summary').filter({ hasText: 'Entry details' });
+  await details.focus();
+  await details.press('Enter');
+  await expect(table.getByText('AniList average', { exact: true })).toBeVisible();
+  await expect(table.getByText('Fixture Studio', { exact: true })).toBeVisible();
+  await details.press('Enter');
+  await expect(details).toBeFocused();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export matching CSV' }).click();
+  const csv = await readFile((await (await downloaded).path())!, 'utf8');
+  expect(csv).toContain('"future_date"');
+  expect(csv).toContain('"2099-01-01"');
+  expect(csv).toContain('"2026-10-03"');
 });
 
 test('library paginates, searches and exports every matching row safely', async ({ page }) => {
@@ -190,6 +241,35 @@ test('backlog picks explain evidence, respect time filters and recover from no m
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 });
 
+test('a backlog affinity opens its scored, watched examples with the same snapshot', async ({ page }) => {
+  await page.goto('/anime?tab=discover&anime_snapshot=7');
+  await page.getByRole('link', { name: '25 scored examples for Drama' }).first().click();
+  await expect(page).toHaveURL(/anime_snapshot=7.*anime_genre=Drama/);
+  await expect(page.getByLabel('List scope')).toHaveValue('watched');
+  await expect(page.getByLabel('Score', { exact: true })).toHaveValue('rated');
+  await expect(page.getByText('1–25 of 25 titles', { exact: true })).toBeVisible();
+});
+
+test('all ranked candidates are reachable and adjusting the time limit resets the page', async ({ page }) => {
+  const template = animeFixture.taste!.recommendations[0];
+  const recommendations = Array.from({ length: 32 }, (_, i) => ({
+    ...template, mal_id: 101 + i, title: `Backlog ${i + 1}`,
+  }));
+  await page.route('**/api/anime?*', route => route.fulfill({ json: {
+    ...animeFixture, taste: { ...animeFixture.taste, recommendations },
+  } }));
+  await page.goto('/anime?tab=discover');
+  await page.getByRole('button', { name: 'Next picks' }).click();
+  await expect(page.getByText('Showing 31–32 of 32 matches.')).toBeFocused();
+  await expect(page).toHaveURL(/anime_pick_page=1/);
+  await page.reload();
+  await expect(page.getByRole('link', { name: /Backlog 32 on MyAnimeList/ })).toBeVisible();
+  await page.getByLabel('Estimated total time').selectOption('360');
+  await page.getByRole('button', { name: 'Update picks' }).click();
+  await expect(page.getByText('Showing the first 30 of 32 matches.')).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('anime_pick_page')).toBe(false);
+});
+
 test('snapshot comparisons show exact before-after evidence, filter and export', async ({ page }) => {
   const earlier = { id: 6, imported_at: '2026-10-01T12:00:00Z', titles: 64, source: 'MAL XML export' };
   const later = { ...animeFixture.history[0], source: 'MAL API' };
@@ -222,11 +302,70 @@ test('snapshot comparisons show exact before-after evidence, filter and export',
   await page.getByLabel('Earlier snapshot').selectOption('6');
   await page.reload();
   await expect(page.getByLabel('Earlier snapshot')).toHaveValue('6');
+  await expect(page.getByLabel('Change type')).toHaveValue('changed');
   const evidence = page.getByRole('region', { name: 'EVERY CHANGE, WITH EVIDENCE' });
   await evidence.getByRole('link', { name: 'Earlier entry →' }).first().click();
   await expect(page).toHaveURL(/anime_snapshot=6.*anime_id=1/);
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test('changes keep the exact pair, search and page through history and pins without refetching', async ({ page }) => {
+  const before = { id: 6, imported_at: '2026-10-01T12:00:00Z', titles: 65 };
+  const after = animeFixture.history[0];
+  const history = [after, before];
+  const changes = animeFixture.entries.slice(0, 31).map(row => ({
+    mal_id: row.mal_id, kind: 'changed', title: row.title, fields: ['title'],
+    before: { ...row, title: `Harbour ${row.mal_id}` }, after: row,
+  }));
+  await page.route('**/api/anime?*', route => route.fulfill({ json: {
+    ...animeFixture, snapshot: { ...animeFixture.snapshot, ...history[0] }, history,
+  } }));
+  const requests: string[] = [];
+  await page.route('**/api/anime/compare?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    requests.push([params.get('before'), params.get('after')].join(':'));
+    return route.fulfill({ json: {
+      before, after, changes, limitations: [], episode_balance_delta: 0,
+      counts: { added: 0, removed: 0, changed: changes.length, unchanged: 65 - changes.length },
+    } });
+  });
+  await page.goto('/anime?tab=changes');
+  await page.getByLabel('Change type').selectOption('changed');
+  await page.getByRole('button', { name: 'Next changes' }).click();
+  const matches = page.getByRole('status').filter({ hasText: 'Showing 26–31' });
+  await expect(matches).toBeFocused();
+  await expect(page).toHaveURL(/anime_change_page=1/);
+  const search = page.getByLabel('Search changes');
+  await search.fill('Harbour 27');
+  await expect(page.getByText('1 matching title changes', { exact: true })).toBeVisible();
+  await expect(page.getByText('Harbour 27 → Fixture Anime 27')).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('anime_change_page')).toBe(false);
+  await page.goBack();
+  await expect(matches).toBeVisible();
+  await expect(search).toHaveValue('');
+  await page.goForward();
+  await expect(search).toHaveValue('Harbour 27');
+  expect(requests).toEqual(['6:7']);
+  await page.getByRole('button', { name: 'Pin EVERY CHANGE, WITH EVIDENCE', exact: true }).click();
+  await page.locator('summary').filter({ hasText: 'Your workspace' }).click();
+  const pin = page.getByRole('link', { name: 'EVERY CHANGE, WITH EVIDENCE', exact: true });
+  const href = await pin.getAttribute('href');
+  const saved = new URL(href!, page.url()).searchParams;
+  expect(saved.get('anime_before')).toBe('6');
+  expect(saved.get('anime_after')).toBe('7');
+  expect(saved.get('anime_change_kind')).toBe('changed');
+  expect(saved.get('anime_change_q')).toBe('Harbour 27');
+  history.unshift({ ...after, id: 8 });
+  await page.goto(href!);
+  await page.reload();
+  await expect(page.getByLabel('Earlier snapshot')).toHaveValue('6');
+  await expect(page.getByLabel('Later snapshot')).toHaveValue('7');
+  await expect(search).toHaveValue('Harbour 27');
+  await expect(page.getByText('Harbour 27 → Fixture Anime 27')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear change filters' }).click();
+  await expect(page.getByText('31 matching title changes', { exact: true })).toBeVisible();
+  expect(requests.every(pair => pair === '6:7')).toBe(true);
 });
 
 test('saved comparison links retain older selections without listing unverified snapshots', async ({ page }) => {
@@ -281,6 +420,31 @@ test('single-snapshot workspace explains the next step without an empty comparis
   await page.getByText('MAL synchronization · setup needed', { exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sync MAL now', exact: true })).toBeDisabled();
   await expect(page.getByText('MAL_CLIENT_ID', { exact: true })).toBeVisible();
+});
+
+test('a newer sync refreshes stale history once, keeps the selected list and respects cooldown', async ({ page }) => {
+  const requests: string[] = [];
+  const added = { id: 8, imported_at: '2026-10-04T12:00:00Z', titles: 66 };
+  await page.route('**/api/anime?*', route => {
+    requests.push(new URL(route.request().url()).searchParams.get('snapshot_id') ?? 'latest');
+    return route.fulfill({ json: {
+      ...animeFixture, history: requests.length === 1 ? animeFixture.history : [added, ...animeFixture.history],
+    } });
+  });
+  await page.route('**/api/anime/sync', route => route.fulfill({ json: {
+    configured: true, enabled: true, interval_hours: 6, running: false, username: 'anime_fixture',
+    latest_snapshot_id: 8, manual_retry_at: '2099-01-01T00:10:00Z', last_attempt_at: null,
+    last_success_at: null, next_sync_at: null, last_error: null,
+  } }));
+  await page.goto('/anime?tab=library&anime_snapshot=7');
+  await page.getByText('Import history & source fingerprint').click();
+  await expect(page.getByRole('link', { name: /66 titles/ })).toHaveAttribute('href', /anime_snapshot=8/);
+  await expect(page.getByRole('link', { name: /65 titles · viewing/ })).toBeVisible();
+  await page.getByText('MAL synchronization · automatic', { exact: true }).click();
+  await expect(page.getByText('Manual checks resume at', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sync MAL now' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pause automatic MAL sync' })).toBeEnabled();
+  expect(requests).toEqual(['7', '7']);
 });
 
 test('MAL sync controls enable, refresh, pause and preserve errors honestly', async ({ page }) => {

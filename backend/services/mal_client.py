@@ -48,6 +48,12 @@ LIST_FIELDS = (
     "id,title,alternative_titles,media_type,num_episodes,status,"
     "start_date,end_date,mean,main_picture,synopsis,genres,studios"
 )
+# Private sync stores list facts only. Fetching synopses, posters and unrelated
+# catalogue fields would count against the response cap on every page.
+PRIVATE_LIST_FIELDS = (
+    "id,title,media_type,num_episodes,"
+    "list_status{status,score,num_episodes_watched,is_rewatching,start_date,finish_date}"
+)
 REQUEST_TIMEOUT_SECONDS = 20
 # MAL is not explicit about its rate limit; this is deliberately gentle. A
 # full list is a handful of requests, and being slow costs nothing here.
@@ -185,7 +191,7 @@ class MALClient:
                 if len(raw) > 8 * 1024 * 1024:
                     raise MALRequestError("the MyAnimeList API response exceeded the size limit")
             payload = json.loads(raw)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise MALRequestError("the MyAnimeList API returned invalid JSON") from exc
         except requests.RequestException as exc:
             raise MALRequestError("the MyAnimeList API response was interrupted") from exc
@@ -199,23 +205,29 @@ class MALClient:
         """All-or-nothing list for a private workspace; never silently skip rows."""
         path = f"/v2/users/{requests.utils.quote(username, safe='')}/animelist"
         url = f"https://{API_HOST}{path}"
-        params = {"fields": LIST_FIELDS, "limit": 500, "nsfw": "true"}
+        params = {"fields": PRIVATE_LIST_FIELDS, "limit": 500, "nsfw": "true"}
         result, seen_urls = [], set()
-        for _ in range(40):
-            if url in seen_urls or urlsplit(url).path != path:
+        for page_index in range(40):
+            try:
+                cursor = urlsplit(url)
+            except ValueError as exc:
+                raise MALRequestError("the MyAnimeList list cursor was invalid") from exc
+            if url in seen_urls or cursor.path != path:
                 raise MALRequestError("the MyAnimeList list cursor was invalid or repeated")
             seen_urls.add(url)
             payload = self._get(url, params)
             rows, paging = payload.get("data"), payload.get("paging")
-            if not isinstance(rows, list) or not isinstance(paging, dict):
+            # A next cursor promises more entries. An empty continuation
+            # would publish the fetched prefix as a complete, shorter list.
+            if not isinstance(rows, list) or not isinstance(paging, dict) or (page_index and not rows):
                 raise MALRequestError("the MyAnimeList list response was incomplete")
             result.extend(rows)
             if len(result) > 20000:
                 raise MALRequestError("the MyAnimeList list exceeded 20,000 titles")
             following = paging.get("next")
-            if not following:
+            if following is None:
                 return result
-            if not isinstance(following, str) or not rows:
+            if not isinstance(following, str) or not following or not rows:
                 raise MALRequestError("the MyAnimeList list cursor was invalid")
             url, params = following, None
         raise MALRequestError("the MyAnimeList list cursor did not terminate")
