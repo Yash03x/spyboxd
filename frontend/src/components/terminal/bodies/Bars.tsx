@@ -4,6 +4,8 @@ import React from 'react';
 
 export interface BarDatum {
   name: string;
+  /** Spoken equivalent for a label made of symbols, such as stars. */
+  accessibleName?: string;
   /** Drives the fill width. Compared against `max`. */
   weight: number;
   /** Rendered right of the track, pre-formatted. */
@@ -38,7 +40,10 @@ export default function Bars({ items, max }: BarsProps) {
           key={`${item.name}-${index}`}
           className="grid items-center border-b border-term-rule2 hover:bg-term-panelhd"
         >
-          <span className="min-w-0 font-term-sans text-sm text-term-ink2">{item.name}</span>
+          <span className="min-w-0 font-term-sans text-sm text-term-ink2"
+            role={item.accessibleName ? 'img' : undefined} aria-label={item.accessibleName}>
+            {item.name}
+          </span>
           <span className="relative block h-[8px] overflow-hidden rounded-sm bg-term-track">
             <span
               className="absolute inset-y-0 left-0"

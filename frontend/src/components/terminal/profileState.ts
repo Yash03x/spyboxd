@@ -15,6 +15,10 @@ export function importTier(profile: ProfileInfo): ImportTier {
   const status = profile.scraping_status;
   if (status === 'failed' || status === 'error') return 'failed';
   const coverage = profile.data_coverage;
+  // Missing lists or tags can make the overall upload partial even when
+  // the complete diary was read. Older coverage records lack this flag.
+  if (coverage?.diary_available === true) return 'full';
+  if (coverage?.diary_available === false) return 'partial';
   if (coverage?.is_partial === false) return 'full';
   if (coverage?.is_partial === true) return 'partial';
   return profile.total_films ? 'partial' : 'none';
@@ -22,30 +26,51 @@ export function importTier(profile: ProfileInfo): ImportTier {
 
 export const TIER_LABEL: Record<ImportTier, { label: string; tone: string }> = {
   full: { label: 'Full diary imported', tone: 'var(--ok)' },
-  partial: { label: 'Recent window only', tone: 'var(--accent)' },
+  partial: { label: 'Partial import', tone: 'var(--accent)' },
   none: { label: 'Nothing imported yet', tone: 'var(--muted)' },
-  failed: { label: 'Nothing since — feed backing off', tone: 'var(--bad)' },
+  failed: { label: 'Last import failed', tone: 'var(--bad)' },
 };
 
 export function importState(profile: ProfileInfo): { label: string; tone: string } {
-  return TIER_LABEL[importTier(profile)];
+  const tier = importTier(profile);
+  if (tier === 'partial' && profile.data_coverage?.mode?.startsWith('rss_')) {
+    return { label: 'Recent window only', tone: TIER_LABEL.partial.tone };
+  }
+  return TIER_LABEL[tier];
 }
 
-/**
- * How far back we can see this profile.
- *
- * Letterboxd publishes no join date on a public profile page — it exists only
- * in an account's own export — so a scraped profile used to read "Member since:
- * unknown". The first diary entry answers the same question honestly and we
- * hold it for everyone, so it is preferred and labelled for what it is.
- */
-export function sinceLabel(profile: ProfileInfo): { label: string; tone: string } {
-  const logged = profile.first_logged_date;
-  if (logged) {
-    return { label: new Date(logged).getFullYear().toString(), tone: 'var(--muted)' };
+/** The profile manager reports the whole import, including non-diary sources. */
+export function profileImportStatus(profile: ProfileInfo) {
+  const status = profile.scraping_status;
+  const coverage = profile.data_coverage;
+  if (status === 'failed' || status === 'error') {
+    return { label: 'error', tone: 'var(--bad)', details: 'The last import failed.' };
   }
-  if (profile.join_date) {
-    return { label: new Date(profile.join_date).getFullYear().toString(), tone: 'var(--muted)' };
+  if (status !== 'completed') {
+    return { label: 'awaiting sync', tone: 'var(--accent)', details: 'Waiting for an import.' };
+  }
+  if (coverage?.is_partial === true) {
+    const limitations = coverage.limitations ?? [];
+    const reason = limitations.find((text) => /unavailable|not refreshed/i.test(text));
+    return {
+      label: 'partial',
+      tone: 'var(--accent)',
+      details: reason || limitations[0] || coverage.summary || 'Some sources were omitted.',
+    };
+  }
+  return {
+    label: coverage?.is_partial === false ? 'full sync' : 'imported',
+    tone: coverage?.is_partial === false ? 'var(--ok)' : 'var(--muted)',
+    details: coverage?.summary || 'Coverage was not recorded for this import.',
+  };
+}
+
+/** The roster's SINCE column is the first recorded diary date. */
+export function sinceLabel(profile: ProfileInfo): { label: string; tone: string } {
+  const date = profile.first_logged_date;
+  if (date) {
+    const year = new Date(date).getUTCFullYear();
+    if (Number.isFinite(year)) return { label: String(year), tone: 'var(--muted)' };
   }
   return { label: 'no dates', tone: 'var(--dim)' };
 }

@@ -15,6 +15,7 @@
   padding: var(--toolbar-height) var(--gutter) clamp(36px, 3.2vw, 70px);
 }
 .cinema-hero {
+  background-color: var(--ember-bg);
   margin-top: calc(-1 * var(--toolbar-height));
   display: flex;
   flex-direction: column;

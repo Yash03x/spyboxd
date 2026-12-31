@@ -15,6 +15,7 @@ import Notes from '../../components/terminal/bodies/Notes';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { PanelSkeleton, panelState } from '../../components/terminal/states';
 import { count } from '../../components/terminal/plural';
+import { profileImportStatus } from '../../components/terminal/profileState';
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { useCurrentUser } from '../../hooks/useCurrentUser';
 import {
@@ -24,6 +25,8 @@ import {
   profileApi,
   type ProfileRequestStatus,
 } from '../../services/api';
+import { refreshProfileSurfaces } from '../../lib/profileCache';
+import { duration, relative } from './refreshTime';
 
 const REQUEST_STATE: Record<ProfileRequestStatus, { label: string; tone: string; next: string }> = {
   pending: {
@@ -65,28 +68,6 @@ const IDENTITY_COPY: Record<string, string> = {
 
 const CATALOG_RESULT_LIMIT = 100;
 const CATALOG_SEARCH_DELAY_MS = 250;
-
-function relative(iso: string | null | undefined): string {
-  if (!iso) return 'never';
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return 'never';
-  const hours = Math.round((Date.now() - then) / 36e5);
-  if (hours < 1) return 'just now';
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
-
-function duration(seconds: number | null): string {
-  if (seconds === null) return '—';
-  if (seconds < 90) return `${Math.round(seconds)}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 90) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  // Days, once there are any. A wait that is mostly somebody getting round
-  // to starting a batch reads as "2d 3h", not as "51h 0m".
-  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
-  return `${hours}h ${minutes % 60}m`;
-}
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -220,10 +201,10 @@ type LibraryState = (typeof LIBRARY_STATES)[number];
 function matchesLibraryState(status: string | undefined, state: LibraryState): boolean {
   if (state === 'all') return true;
   if (state === 'synced') return status === 'completed';
-  if (state === 'error') return status === 'error';
+  if (state === 'error') return status === 'error' || status === 'failed';
   // "Awaiting sync" is everything not yet read AND not failed -- the three
   // chips must partition the library, or a filtered count double-counts.
-  return status !== 'completed' && status !== 'error';
+  return status !== 'completed' && status !== 'error' && status !== 'failed';
 }
 
 export default function ProfilesTab({
@@ -233,7 +214,7 @@ export default function ProfilesTab({
   profiles: string[];
   selectionLoading?: boolean;
 }) {
-  const { isAdmin, userReady } = useAdminScope();
+  const { effectiveScope, isAdmin, userReady } = useAdminScope();
   const currentUserQuery = useCurrentUser();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -363,8 +344,9 @@ export default function ProfilesTab({
   });
 
   const suggestionsQuery = useQuery({
-    queryKey: ['follow-suggestions', 'data'],
-    queryFn: () => followGraphApi.getSuggestions({ limit: 20, minOverlap: 2 }),
+    queryKey: ['follow-suggestions', 'data', effectiveScope],
+    enabled: userReady,
+    queryFn: () => followGraphApi.getSuggestions({ scope: effectiveScope, limit: 20, minOverlap: 2 }),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
     retry: false,
@@ -386,34 +368,6 @@ export default function ProfilesTab({
     refetchOnWindowFocus: false,
   });
 
-  const refreshProfileSurfaces = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['profiles'] }),
-      queryClient.invalidateQueries({ queryKey: ['profile-catalog'] }),
-      queryClient.invalidateQueries({ queryKey: ['profile-requests'] }),
-      queryClient.invalidateQueries({ queryKey: ['admin-profile-requests'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-freshness'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-latency'] }),
-      queryClient.invalidateQueries({ queryKey: ['dashboard-analytics'] }),
-      queryClient.invalidateQueries({ queryKey: ['recent-changes'] }),
-      queryClient.invalidateQueries({ queryKey: ['follow-suggestions'] }),
-      queryClient.invalidateQueries({ queryKey: ['follow-graph'] }),
-      queryClient.invalidateQueries({ queryKey: ['current-user'] }),
-      // An import rewrites what every Data panel reports, not only the
-      // profile lists: the ledger, feed state, importer versions, the
-      // missing-surface counts and the lost-and-found inventory are all
-      // computed from the rows an upload just added.
-      queryClient.invalidateQueries({ queryKey: ['data-ledger'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-feeds'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-importers'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-counts'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-private'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-coverage'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-removed'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-lost'] }),
-      queryClient.invalidateQueries({ queryKey: ['data-lost-lists'] }),
-    ]);
-
   // Mutation configs hold only what is true for EVERY caller (the surface
   // refresh and busy bookkeeping). Outcome lines and input clearing belong to
   // the panel that initiated the call, and live in per-call callbacks --
@@ -421,21 +375,21 @@ export default function ProfilesTab({
   // form mid-typing and writing outcome lines under the wrong panel.
   const requestMutation = useMutation({
     mutationFn: (username: string) => profileApi.requestProfile(username),
-    onSuccess: () => void refreshProfileSurfaces(),
+    onSuccess: () => void refreshProfileSurfaces(queryClient),
     onMutate: (username) => addBusyUsername(username),
     onSettled: (_data, _error, username) => removeBusyUsername(username),
   });
 
   const trackMutation = useMutation({
     mutationFn: (profileId: number) => profileApi.trackExisting(profileId),
-    onSuccess: () => void refreshProfileSurfaces(),
+    onSuccess: () => void refreshProfileSurfaces(queryClient),
     onMutate: (profileId) => addBusyProfile(profileId),
     onSettled: (_data, _error, profileId) => removeBusyProfile(profileId),
   });
 
   const untrackMutation = useMutation({
     mutationFn: (username: string) => profileApi.stopTracking(username),
-    onSuccess: () => void refreshProfileSurfaces(),
+    onSuccess: () => void refreshProfileSurfaces(queryClient),
     onMutate: (username) => addBusyUsername(username),
     onSettled: (_data, _error, username) => {
       removeBusyUsername(username);
@@ -445,7 +399,7 @@ export default function ProfilesTab({
 
   const deleteMutation = useMutation({
     mutationFn: (username: string) => profileApi.deleteProfile(username),
-    onSuccess: () => void refreshProfileSurfaces(),
+    onSuccess: () => void refreshProfileSurfaces(queryClient),
     onMutate: (username) => addBusyUsername(username),
     onSettled: (_data, _error, username) => {
       removeBusyUsername(username);
@@ -458,10 +412,8 @@ export default function ProfilesTab({
       adminProfileRequestApi.updateRequest(id, status, adminNotes[id]?.trim() || undefined),
     onMutate: ({ id }) => setBusyRequestId(id),
     onSuccess: (result) => {
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['admin-profile-requests'] }),
-        queryClient.invalidateQueries({ queryKey: ['profile-requests'] }),
-      ]);
+      // Approving an already imported profile can change the caller's roster.
+      void refreshProfileSurfaces(queryClient);
       setAdminNotes((notes) => {
         const next = { ...notes };
         delete next[result.request.id];
@@ -489,7 +441,7 @@ export default function ProfilesTab({
   const placeholderMutation = useMutation({
     mutationFn: profileApi.createProfile,
     onSuccess: (_result, username) => {
-      void refreshProfileSurfaces();
+      void refreshProfileSurfaces(queryClient);
       setPlaceholderUsername('');
       setPlaceholderOutcome({
         ok: true,
@@ -512,7 +464,7 @@ export default function ProfilesTab({
     mutationFn: (files: FileList) =>
       profileApi.uploadFiles(files, { publish_owner_data: false, require_full_sync: true }),
     onSuccess: (result) => {
-      void refreshProfileSurfaces();
+      void refreshProfileSurfaces(queryClient);
       const summary = uploadSummary(result);
       setResidentialOutcome({ ok: (result.errors?.length ?? 0) === 0, text: summary.text });
       setResidentialFiles(null);
@@ -525,7 +477,7 @@ export default function ProfilesTab({
   const exportMutation = useMutation({
     mutationFn: (files: FileList) => profileApi.uploadFiles(files, { publish_owner_data: true }),
     onSuccess: (result) => {
-      void refreshProfileSurfaces();
+      void refreshProfileSurfaces(queryClient);
       const summary = uploadSummary(result);
       setExportOutcome({ ok: (result.errors?.length ?? 0) === 0, text: summary.text });
       setExportFiles(null);
@@ -665,10 +617,12 @@ export default function ProfilesTab({
             // do NOT hold inverted the fact. Our count is the roster's FILMS
             // column on Overview, and the gap between the two is the whole
             // subject of Data › What's missing.
-            head={['PROFILE', ['WATCHES', 'right'], ['LAST READ', 'right'], 'THEY REPORT']}
+            head={['PROFILE', ['WATCHES', 'right'], ['LAST IMPORT', 'right'], ['THEY REPORT', 'right']]}
             rows={(freshnessQuery.data?.profiles ?? []).map((entry) => {
+              const params = new URLSearchParams({ tab: 'circle', subject: entry.username });
+              profiles.forEach((username) => params.append('profiles', username));
               return {
-                href: `/people?tab=circle&subject=${encodeURIComponent(entry.username)}`,
+                href: `/people?${params}`,
                 cells: [
                   cell(`@${entry.username}`),
                   cell(entry.watch_events.toLocaleString(), {
@@ -778,6 +732,7 @@ export default function ProfilesTab({
             rows={filteredLibrary.map((profile) => {
               const busy = busyUsernames.has(profile.username);
               const primary = isPrimaryUsername(profile.username);
+              const state = profileImportStatus(profile);
               return {
                 cells: [
                   cell(`@${profile.username}`, { tone: 'var(--ink)' }),
@@ -785,7 +740,7 @@ export default function ProfilesTab({
                   cell(profile.rated_films?.toLocaleString() ?? '—', { align: 'right' }),
                   // A profile with no ratings has no average, not an average
                   // of zero.
-                  cell(profile.rated_films ? profile.avg_rating.toFixed(1) : '—', {
+                  cell(profile.rated_films ? profile.avg_rating?.toFixed(1) ?? '—' : '—', {
                     align: 'right',
                     tone: profile.rated_films ? 'var(--accent)' : 'var(--dim)',
                   }),
@@ -800,28 +755,8 @@ export default function ProfilesTab({
                       tone: profile.last_scraped_at ? 'var(--muted)' : 'var(--dim)',
                     },
                   ),
-                  cell(
-                    profile.scraping_status === 'completed'
-                      ? 'full sync'
-                      : profile.scraping_status === 'error'
-                        ? 'error'
-                        : 'awaiting sync',
-                    {
-                      align: 'right',
-                      size: '10px',
-                      tone:
-                        profile.scraping_status === 'completed'
-                          ? 'var(--ok)'
-                          : profile.scraping_status === 'error'
-                            ? 'var(--bad)'
-                            : 'var(--accent)',
-                    },
-                  ),
-                  cell(
-                    profile.data_coverage?.summary ||
-                      'Run the local full sync workflow to populate this profile.',
-                    { font: 's', size: '10px', tone: 'var(--dim)', wrap: true },
-                  ),
+                  cell(state.label, { align: 'right', size: '10px', tone: state.tone }),
+                  cell(state.details, { font: 's', size: '10px', tone: 'var(--dim)', wrap: true }),
                   // The library carries actions the catalog cannot: it lists
                   // profiles the catalog hides (errored, placeholders, and --
                   // for a non-admin -- anything tracked from outside their
@@ -1060,8 +995,8 @@ export default function ProfilesTab({
       <Panel
         title="WHO TO TRACK NEXT"
         src="profile_follow_edges × profiles absence"
-        blurb="Ranked by how many of the group already follow them. Same computation as the orbit panel in People, surfaced where you can act on it."
-        caveat="Costs nothing to compute: it reads follow edges we already hold rather than fetching anything new."
+        blurb="Accounts followed by at least two profiles in your current scope, sorted by shared follows."
+        caveat="Based on the follow lists in your latest imports."
       >
         {panelState({
           isLoading: suggestionsQuery.isLoading,
@@ -1347,7 +1282,7 @@ export default function ProfilesTab({
               <span className="font-term-sans text-t10 text-term-dim">
                 {residentialFiles?.length
                   ? `${count(residentialFiles.length, 'ZIP')} selected`
-                  : 'Schema-v2 bundles produced from public Letterboxd HTML.'}
+                  : 'Schema v2 or v3 bundles from public Letterboxd pages.'}
               </span>
               <ActionButton
                 label="IMPORT FULL SYNC"

@@ -235,7 +235,7 @@ const groupSignals = {
   ],
 };
 
-const publicDashboard = {
+export const publicDashboard = {
   system_stats: {
     total_profiles: profiles.length,
     total_movies_tracked: 4_321,
@@ -2275,12 +2275,18 @@ async function handleApiRoute(route: Route, state: ApiFixtureState, isAdmin: boo
         counterpart_profile_id: null,
         removed_at: '2026-08-02T00:00:00Z',
       });
+      const search = (url.searchParams.get('counterpart') ?? '').toLowerCase();
+      const removed = url.searchParams.get('only_removed') === 'true';
+      const matching = edges.filter(edge => Boolean(edge.removed_at) === removed
+        && String(edge.counterpart_username).toLowerCase().includes(search));
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 100);
       return json(route, {
         username: decodeURIComponent(followGraphMatch[1]),
         following_count: 268,
         followers_count: 741,
-        edges,
-        total: edges.length,
+        edges: matching.slice(offset, offset + limit),
+        total: matching.length,
       });
     }
   }
@@ -2383,6 +2389,7 @@ export async function installApiMocks(
       organization: null,
     };
     const statusListeners = new Set<(status: string) => void>();
+    const listeners = new Set<(state: typeof resources) => void>();
     const clerk = {
       loaded: true,
       status: 'ready',
@@ -2394,8 +2401,9 @@ export async function installApiMocks(
       __internal_lastEmittedResources: resources,
       __internal_updateProps: async () => undefined,
       addListener(listener: (state: typeof resources) => void, options?: { skipInitialEmit?: boolean }) {
-        if (!options?.skipInitialEmit) listener(resources);
-        return () => undefined;
+        listeners.add(listener);
+        if (!options?.skipInitialEmit) listener(clerk.__internal_lastEmittedResources);
+        return () => { listeners.delete(listener); };
       },
       on(event: string, listener: (value: string) => void, options?: { notify?: boolean }) {
         if (event === 'status') {
@@ -2425,7 +2433,7 @@ export async function installApiMocks(
         button.style.width = '36px';
         button.style.height = '36px';
         button.style.borderRadius = '9999px';
-        button.style.background = '#e55100';
+        button.style.background = '#ac4000';
         button.style.color = 'white';
         node.replaceChildren(button);
       },
@@ -2466,6 +2474,13 @@ export async function installApiMocks(
         node.replaceChildren();
       },
     };
+    // Another tab can end the session without a full page navigation.
+    window.addEventListener('fixture:session-ended', () => {
+      const signedOut = { client: { sessions: [] }, session: null, user: null, organization: null };
+      Object.assign(clerk, signedOut, { isSignedIn: false, __internal_lastEmittedResources: signedOut });
+      document.cookie = 'spyboxd-e2e-auth=; Max-Age=0; Path=/; SameSite=Lax';
+      for (const listener of listeners) listener(signedOut);
+    });
     Object.assign(globalThis, { Clerk: clerk });
   }, { signedIn: authenticated, username: letterboxdUsername ?? 'legacy_user' });
 

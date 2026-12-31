@@ -159,7 +159,7 @@ export function CalendarHeat({
   const max = Math.max(1, ...weeks.flat());
 
   return (
-    <div className="overflow-x-auto">
+    <div role="region" aria-label="Daily overlaps" tabIndex={0} className="overflow-x-auto">
       {/* Capped rather than stretched: this panel is full width so the grid
           would otherwise draw 200px-wide "days", and a heat map reads as a
           calendar only while its cells stay roughly square. */}
@@ -180,6 +180,8 @@ export function CalendarHeat({
                 key={`${weekIndex}-${dayIndex}`}
                 className="terminal-num grid place-items-center text-t9"
                 title={titles?.[weekIndex]?.[dayIndex]}
+                role={titles?.[weekIndex]?.[dayIndex] ? 'img' : undefined}
+                aria-label={titles?.[weekIndex]?.[dayIndex]}
                 style={{
                   height: cellHeight,
                   background: heatBackground(value, max),
