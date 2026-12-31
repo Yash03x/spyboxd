@@ -3,6 +3,7 @@ import api from './api';
 export interface ResearchSummary {
   watches: number; films: number; rated: number; average_rating: number | null;
   rewatches: number; members: number; active_members: number;
+  watch_date_fallbacks?: number;
   watches_per_member_30_days: number; low_rating_sample: boolean;
 }
 export interface ResearchRow {
@@ -20,10 +21,12 @@ export interface ResearchResponse {
     label: string; profiles: string[]; current: ResearchSummary; previous: ResearchSummary;
     change: { watches: number; watches_percent: number | null; rating: number | null };
     per_profile: Array<ResearchSummary & { username: string }>;
-    monthly: Array<ResearchSummary & { month: string }>;
+    monthly: Array<ResearchSummary & {
+      month: string; from: string; to: string; days: number; partial: boolean;
+    }>;
     traits: Array<ResearchSummary & { label: string }>;
   }>;
-  evidence: { rows: ResearchRow[]; total: number; offset: number; limit: number };
+  evidence: { rows: ResearchRow[]; total: number; offset: number; limit: number; revision: string };
   facets: string[];
   coverage: { status: string; undated_known_watches: number; warnings: string[] };
   method: string;
@@ -37,7 +40,7 @@ export interface RecommendationEvaluation {
   method: string; limitations: string;
 }
 
-export async function getResearch(profiles: string[], options: ResearchOptions): Promise<ResearchResponse> {
+export async function getResearch(profiles: string[], options: ResearchOptions, signal?: AbortSignal): Promise<ResearchResponse> {
   const params = new URLSearchParams();
   profiles.forEach((value) => params.append('profiles', value));
   options.compareProfiles.forEach((value) => params.append('compare_profiles', value));
@@ -46,11 +49,11 @@ export async function getResearch(profiles: string[], options: ResearchOptions):
   }
   params.set('offset', String(options.offset ?? 0));
   params.set('limit', String(options.limit ?? 50));
-  return (await api.get('/api/research', { params })).data;
+  return (await api.get('/api/research', { params, signal })).data;
 }
 
-export async function getRecommendationEvaluation(profiles: string[]): Promise<RecommendationEvaluation> {
+export async function getRecommendationEvaluation(profiles: string[], signal?: AbortSignal): Promise<RecommendationEvaluation> {
   const params = new URLSearchParams();
   profiles.forEach((profile) => params.append('profiles', profile));
-  return (await api.get('/api/recommendation-evaluation', { params })).data;
+  return (await api.get('/api/recommendation-evaluation', { params, signal })).data;
 }

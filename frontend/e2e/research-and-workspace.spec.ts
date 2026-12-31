@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { installApiMocks } from './fixtures/api';
+import { researchFixture } from './fixtures/research';
 
 const RESEARCH = '/films?tab=research&profiles=alpha&profiles=bravo&research_from=2026-07-01&research_to=2026-07-31';
 const STORAGE_KEY = 'spyboxd.workspace.v1:user_e2e';
@@ -14,7 +15,7 @@ test('research filters and second group reach the API, with uncertainty and relo
   await expect(page.getByText('5 known watches have no diary date', { exact: false })).toBeVisible();
   await page.getByText('Compare a second group · 0 selected', { exact: true }).click();
   await page.getByLabel('Compare @bravo', { exact: true }).check();
-  await expect(page.getByRole('heading', { name: 'Group B · 1 members' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Group B · 1 member', exact: true })).toBeVisible();
   await expect(page.getByText('Groups share members; their observations', { exact: false })).toBeVisible();
   await page.getByLabel('Research date basis').selectOption('logged');
   await page.getByLabel('Order research evidence').selectOption('title');
@@ -229,4 +230,55 @@ test('recommendation evaluation is lazy, shows the baseline and limits its claim
   expect(requests).toHaveLength(1);
   await page.getByText('Inspect the films used in this test', { exact: true }).click();
   await expect(page.getByText('Held Out Fixture Film (4.00★)', { exact: false }).first()).toBeVisible();
+});
+
+test('a stale evidence bookmark recovers the last actual page and keeps its group', async ({ page }) => {
+  await page.goto(RESEARCH + '&research_page=99#research-evidence');
+  await expect(page.getByText('51–60 of 60 events', { exact: true })).toBeVisible();
+  const url = new URL(page.url());
+  expect(url.searchParams.get('research_page')).toBe('1');
+  expect(url.searchParams.getAll('profiles')).toEqual(['alpha', 'bravo']);
+  expect(url.hash).toBe('#research-evidence');
+  await expect(page.getByRole('button', { name: 'Next evidence page' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Previous evidence page' }).click();
+  await expect(page.getByText('1–50 of 60 events', { exact: true })).toBeVisible();
+});
+
+test('monthly evidence retains the exact film, date basis and only distinct available peers', async ({ page }) => {
+  const request = page.waitForRequest(req => req.url().includes('/api/research?'));
+  await page.goto('/films?tab=research&profiles=alpha&profiles=bravo&research_from=2026-06-20&research_to=2026-07-03'
+    + '&research_basis=logged&research_movie=2&research_trait=Drama&compare_profiles=BRAVO&compare_profiles=bravo&compare_profiles=outside');
+  expect(new URL((await request).url()).searchParams.getAll('compare_profiles')).toEqual(['bravo']);
+  await expect(page.getByText('Watch fallback', { exact: true })).toBeVisible();
+  await page.getByText('Monthly evidence for group A', { exact: true }).click();
+  await page.getByRole('link', { name: /2026-07 · partial · 3 days/ }).click();
+  await expect(page).toHaveURL(/#research-evidence$/);
+  const params = new URL(page.url()).searchParams;
+  expect(params.getAll('profiles')).toEqual(['alpha', 'bravo']);
+  expect(params.getAll('compare_profiles')).toEqual(['bravo']);
+  expect(params.get('research_movie')).toBe('2');
+  expect(params.get('research_trait')).toBe('Drama');
+  expect(params.get('research_basis')).toBe('logged');
+  expect(params.get('research_from')).toBe('2026-07-01');
+  expect(params.get('research_to')).toBe('2026-07-03');
+  await expect(page.getByRole('link', { name: 'Evidence Film 02 (2024)' })).toBeVisible();
+});
+
+test('a same-count diary edit stops CSV export and changing filters clears the notice', async ({ page }) => {
+  const downloads: string[] = [];
+  page.on('download', download => downloads.push(download.suggestedFilename()));
+  await page.route('**/api/research?*', route => {
+    const url = new URL(route.request().url());
+    const data = researchFixture(url);
+    if (url.searchParams.get('limit') === '10000') data.evidence.revision = 'edited';
+    return route.fulfill({ json: data });
+  });
+  await page.goto(RESEARCH);
+  await page.getByRole('button', { name: 'Export all 60 matching watches (CSV)' }).click();
+  await expect(page.getByText('The data changed during export.', { exact: false })).toBeVisible();
+  expect(downloads).toEqual([]);
+  await page.getByLabel('Search research evidence').fill('Evidence Film 02');
+  await page.getByRole('button', { name: 'Apply research filters' }).click();
+  await expect(page.getByRole('button', { name: 'Export all 1 matching watches (CSV)' })).toBeVisible();
+  await expect(page.getByText('The data changed during export.', { exact: false })).toHaveCount(0);
 });

@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useAdminScope } from '../../hooks/useAdminScope';
 
 import Panel from '../../components/terminal/Panel';
 import Posters from '../../components/terminal/bodies/Posters';
@@ -17,8 +18,9 @@ export default function AvailabilityTab({
   profiles: string[];
   region: string;
 }) {
+  const { effectiveScope } = useAdminScope();
   const availabilityQuery = useQuery({
-    queryKey: ['tonight-availability', profiles, region],
+    queryKey: ['tonight-availability', effectiveScope, profiles, region],
     queryFn: () => tonightApi.getAvailability(profiles, region),
     enabled: profiles.length > 0,
     staleTime: 5 * 60 * 1000,
@@ -72,11 +74,13 @@ export default function AvailabilityTab({
               title: film.year ? `${film.title} (${film.year})` : film.title,
               posterUrl: film.poster_url,
               href: film.letterboxd_url ?? undefined,
-              sub: `${film.providers.join(', ')} · queued by ${film.usernames.map((name) => `@${name}`).join(', ')}`,
+              sub: `${film.providers.join(', ')}${region === 'ALL' && film.provider_regions?.length
+                ? ` · ${film.provider_regions.slice(0, 5).join(', ')}${film.provider_regions.length > 5 ? ` +${film.provider_regions.length - 5}` : ''}`
+                : ''} · queued by ${film.usernames.map((name) => `@${name}`).join(', ')}`,
               right: `${film.wanted_by} want it`,
               tone: film.wanted_by > 1 ? 'var(--ok)' : 'var(--accent)',
               rightCaption: film.checked_at
-                ? `read ${new Date(film.checked_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}`
+                ? `${film.stale ? 'stale · ' : ''}read ${new Date(film.checked_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}`
                 : 'read date unknown',
               // The freshness table one card down says a stale reading is
               // "shown greyed, not hidden"; nothing was ever greyed. The
@@ -120,7 +124,9 @@ export default function AvailabilityTab({
                   tone: 'var(--muted)',
                 }),
                 cell(
-                  entry.unknown
+                  entry.unknown && entry.stale
+                    ? 'Stale offers and unknown read dates'
+                    : entry.unknown
                     ? 'Some read dates unknown — verify offers'
                     : entry.stale
                     ? 'Stale — shown greyed, not hidden'
