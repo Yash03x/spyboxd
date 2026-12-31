@@ -15,6 +15,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from database.film_state import watched_pairs
+from database.list_state import usable_public_list_ids
 from database.models import (
     Movie,
     MovieList,
@@ -116,9 +117,7 @@ def build_list_progress(
         .join(MovieListItem, MovieListItem.movie_list_id == MovieList.id)
         .outerjoin(seen, seen.c.movie_id == MovieListItem.movie_id)
         .filter(
-            MovieList.profile_id.in_(profile_ids),
-            MovieList.is_public.is_(True),
-            MovieList.removed_at.is_(None),
+            MovieList.id.in_(usable_public_list_ids(profile_ids)),
             MovieListItem.removed_at.is_(None),
         )
         .group_by(MovieList.id, MovieList.name)
@@ -138,8 +137,8 @@ def build_list_progress(
         "count": len(lists),
         "caveat": (
             f"{len(lists)} public {'list belongs' if len(lists) == 1 else 'lists belong'} to this "
-            "selection. A private list is not counted at all — including one an account export "
-            "brought in — so an absent list is not a list nobody has started."
+            "selection with saved films. We skip private lists and lists whose reported size "
+            "differs from the number of saved films."
         ),
     }
 
@@ -167,14 +166,11 @@ def build_list_only_films(
     rows = (
         db.query(MovieListItem.movie_id, Movie, func.count(MovieListItem.id))
         .join(Movie, Movie.id == MovieListItem.movie_id)
-        .join(MovieList, MovieList.id == MovieListItem.movie_list_id)
         .filter(
             # Same scope as the panels above it: the selection's own public
             # lists. A blind spot drawn from a stranger's list is not one.
-            MovieList.profile_id.in_(profile_ids),
-            MovieList.is_public.is_(True),
+            MovieListItem.movie_list_id.in_(usable_public_list_ids(profile_ids)),
             MovieListItem.removed_at.is_(None),
-            MovieList.removed_at.is_(None),
             ~MovieListItem.movie_id.in_(select(seen.c.movie_id)),
         )
         .group_by(MovieListItem.movie_id, Movie.id)
@@ -200,7 +196,7 @@ def build_list_only_films(
         "count": len(films),
         "caveat": (
             f"On {min_lists} or more of the selection's own public lists and logged by nobody in "
-            "it. A film on one list is not yet a canonical blind spot, so it is left out."
+            "it. Lists with inconsistent film counts are excluded until the next complete import."
         ),
     }
 

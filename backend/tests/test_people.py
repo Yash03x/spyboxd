@@ -26,6 +26,7 @@ from database.models import (
     ProfileFavoriteMovie,
     ProfileFilm,
     ProfileSync,
+    Rating,
     Review,
     WatchEvent,
 )
@@ -56,6 +57,7 @@ TABLES = (
     Movie.__table__,
     MovieEnrichment.__table__,
     ProfileFilm.__table__,
+    Rating.__table__,
     ProfileFavoriteMovie.__table__,
     ProfileDataChange.__table__,
     WatchEvent.__table__,

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from typing import Sequence
 
-from sqlalchemy import JSON, String, and_, case, cast, func, literal, or_, select
+from sqlalchemy import JSON, Integer, Select, String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.orm import Query, Session
 
 from .models import Movie, ProfileFilm, Rating, Review, WatchEvent
@@ -13,12 +13,21 @@ from .models import Movie, ProfileFilm, Rating, Review, WatchEvent
 STAR_VALUES = tuple(half / 2 for half in range(1, 11))
 
 
-def watched_pairs(profile_ids: Sequence[int], *, include_removed_films: bool = False):
+def active_diary_event(*, as_of: date | None = None):
+    """Only observed, non-superseded occurrences can establish a watch."""
+    return and_(
+        WatchEvent.superseded_at.is_(None),
+        WatchEvent.watched_date <= (as_of or datetime.now(timezone.utc).date()),
+    )
+
+
+def watched_pairs(profile_ids: Sequence[int] | Select, *, include_removed_films: bool = False):
     """Return one (movie, profile) pair per known watch, regardless of rewatches.
 
     Most panels describe current libraries. A stale watchlist entry also stays
     excluded if its owner watched a film and later removed it from the library.
-    A superseded diary event never supplies evidence for either use.
+    Only a resolved ID can exclude a particular catalogue film. In particular,
+    an unresolved NULL in a NOT IN subquery would hide every recommendation.
     """
     library = select(ProfileFilm.movie_id, ProfileFilm.profile_id).where(
         ProfileFilm.profile_id.in_(profile_ids)
@@ -26,27 +35,34 @@ def watched_pairs(profile_ids: Sequence[int], *, include_removed_films: bool = F
     if not include_removed_films:
         library = library.where(ProfileFilm.removed_at.is_(None))
     diary = select(WatchEvent.movie_id, WatchEvent.profile_id).where(
-        WatchEvent.profile_id.in_(profile_ids), WatchEvent.superseded_at.is_(None)
+        WatchEvent.profile_id.in_(profile_ids), active_diary_event(),
     )
-    return library.union(diary).subquery()
+    # UNION handles repeated watches and aliases. Membership needs no sort
+    # to pick a preferred rating or date within a person's duplicate rows.
+    legacy = _legacy_candidates(profile_ids, include_removed=include_removed_films).c
+    known = select(legacy.movie_id, legacy.profile_id).where(legacy.movie_id.isnot(None))
+    return library.union(diary, known).subquery()
 
 
-def unmapped_ratings(db: Session, profile_ids: Sequence[int]) -> Query:
+def _unmapped(profile_ids, *, include_removed: bool = False):
     """A removed film still owns its legacy row. Keep the two lookups
     separate so PostgreSQL can use the two different unique keys.
     """
-    by_rating = db.query(ProfileFilm.id).filter(
+    by_rating = select(ProfileFilm.id).where(
         ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.legacy_rating_id == Rating.id,
-    ).exists()
-    by_movie = db.query(ProfileFilm.id).filter(
+    ).correlate(Rating).exists()
+    by_movie = select(ProfileFilm.id).where(
         ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.movie_id == Rating.movie_id,
-    ).exists()
-    return db.query(Rating.profile_id).filter(
-        Rating.profile_id.in_(profile_ids), Rating.removed_at.is_(None), ~by_rating, ~by_movie,
-    )
+    ).correlate(Rating).exists()
+    condition = and_(Rating.profile_id.in_(profile_ids), ~by_rating, ~by_movie)
+    return condition if include_removed else and_(condition, Rating.removed_at.is_(None))
 
 
-def _legacy_films(db: Session, profile_ids: Sequence[int], as_of: date):
+def unmapped_ratings(db: Session, profile_ids: Sequence[int]) -> Query:
+    return db.query(Rating.profile_id).filter(_unmapped(profile_ids))
+
+
+def _legacy_candidates(profile_ids, *, include_removed: bool = False):
     """Resolve stable identifiers before selecting one legacy row per person.
 
     A slug can have two owners. Only attach a canonical ID for an unambiguous
@@ -56,31 +72,38 @@ def _legacy_films(db: Session, profile_ids: Sequence[int], as_of: date):
     # identifier must not merge every unrelated film that also lacks one.
     number = func.nullif(func.trim(Rating.letterboxd_id), "")
     slug = func.lower(func.nullif(func.trim(Rating.film_slug), ""))
-    legacy = unmapped_ratings(db, profile_ids).outerjoin(Movie, Movie.letterboxd_id == number).with_entities(
+    legacy = select(
         Rating.id, Rating.profile_id, func.coalesce(Rating.movie_id, Movie.id).label("movie_id"),
         Rating.movie_title, Rating.movie_year, number.label("letterboxd_id"), slug.label("film_slug"),
         Rating.watched_date, Rating.rating, Rating.tags, Rating.is_rewatch, Rating.is_liked,
+    ).select_from(Rating).outerjoin(Movie, Movie.letterboxd_id == number).where(
+        _unmapped(profile_ids, include_removed=include_removed),
     ).cte()
     row = legacy.c
-    # Only look up slugs that still need resolution. A stable number beats
-    # any slug. An unnumbered catalogue row can absorb a legacy number only
-    # with corroborating details and no competing number for that slug.
-    slugs = select(
-        row.film_slug, func.count(row.letterboxd_id.distinct()).label("numbers"),
-    ).where(row.movie_id.is_(None), row.film_slug.isnot(None)).group_by(row.film_slug).subquery()
-    matches = select(
-        slugs.c.film_slug, slugs.c.numbers, func.count(Movie.id).label("owners"),
-        func.min(Movie.id).label("movie_id"),
-    ).join_from(slugs, Movie, Movie.letterboxd_slug == slugs.c.film_slug).group_by(
-        slugs.c.film_slug, slugs.c.numbers,
-    ).subquery()
+    # Count competing numbers only when they could identify this catalogue
+    # film. An unrelated work that reuses the slug must not change ownership.
     compatible = and_(
-        func.nullif(func.trim(Movie.letterboxd_id), "").is_(None), matches.c.numbers == 1,
+        func.nullif(func.trim(Movie.letterboxd_id), "").is_(None),
         func.lower(func.trim(Movie.title)) == func.lower(func.trim(row.movie_title)),
         or_(Movie.release_year.is_(None), row.movie_year.is_(None), Movie.release_year == row.movie_year),
     )
-    candidates = select(
-        row.id, row.profile_id, func.coalesce(row.movie_id, Movie.id).label("movie_id"),
+    matches = select(
+        row.film_slug, func.count(Movie.id.distinct()).label("owners"),
+        func.min(Movie.id).label("movie_id"),
+        func.count(row.letterboxd_id.distinct()).filter(compatible).label("numbers"),
+    ).join_from(legacy, Movie, Movie.letterboxd_slug == row.film_slug).where(
+        row.movie_id.is_(None), row.film_slug.isnot(None),
+    ).group_by(row.film_slug).subquery()
+    # Competing numbers cannot establish a match between members. Each
+    # member's own matching state still owns its alias, even after removal.
+    unambiguous = or_(row.letterboxd_id.is_(None), matches.c.numbers == 1)
+    resolved = func.coalesce(row.movie_id, case((unambiguous, Movie.id)))
+    already_owned = select(ProfileFilm.id).where(
+        ProfileFilm.profile_id == row.profile_id,
+        ProfileFilm.movie_id == func.coalesce(row.movie_id, Movie.id),
+    ).correlate(legacy, Movie).exists()
+    return select(
+        row.id, row.profile_id, resolved.label("movie_id"),
         row.movie_title, row.movie_year, row.letterboxd_id,
         # A reused slug is not a unique link. Fall through to title and year.
         case((matches.c.owners > 1, None), else_=row.film_slug).label("film_slug"),
@@ -88,7 +111,11 @@ def _legacy_films(db: Session, profile_ids: Sequence[int], as_of: date):
     ).select_from(legacy).outerjoin(matches, matches.c.film_slug == row.film_slug).outerjoin(
         Movie, and_(Movie.id == matches.c.movie_id, matches.c.owners == 1,
                     or_(row.letterboxd_id.is_(None), compatible)),
-    ).subquery()
+    ).where(~already_owned).subquery()
+
+
+def _legacy_films(profile_ids: Sequence[int], as_of: date):
+    candidates = _legacy_candidates(profile_ids)
     row = candidates.c
     identity = case(
         (row.movie_id.isnot(None), literal("movie:") + cast(row.movie_id, String)),
@@ -109,21 +136,17 @@ def _legacy_films(db: Session, profile_ids: Sequence[int], as_of: date):
         ).label("priority"),
     ).subquery()
     row = ranked.c
-    already_owned = select(ProfileFilm.id).where(
-        ProfileFilm.profile_id == row.profile_id, ProfileFilm.movie_id == row.movie_id,
-    ).exists()
     return select(
         row.id, row.profile_id, row.movie_id, row.film_key,
-        func.coalesce(Movie.title, row.movie_title).label("movie_title"),
-        func.coalesce(Movie.release_year, row.movie_year).label("movie_year"),
+        row.movie_title, row.movie_year,
         row.watched_date, row.rating, row.tags, row.is_rewatch, row.is_liked,
-    ).select_from(ranked).outerjoin(Movie, Movie.id == row.movie_id).where(
-        row.priority == 1, ~already_owned,
-    )
+        row.watched_date.label("first_watched_date"), literal(1).label("watch_count"),
+        case((row.is_rewatch.is_(True), 1), else_=0).label("rewatch_count"),
+    ).where(row.priority == 1)
 
 
-def active_films(db: Session, profile_ids: Sequence[int], *, include_legacy: bool, as_of: date | None = None):
-    """One row per profile and film, even in a partially migrated library."""
+def active_film_state(db: Session, profile_ids, *, include_legacy: bool, as_of: date | None = None):
+    """One vote per member and film, before joining catalogue metadata."""
     tags = ProfileFilm.tags
     if include_legacy and db.get_bind().dialect.name == "postgresql":
         # ProfileFilm.tags is JSONB on PostgreSQL. Rating.tags is JSON.
@@ -131,15 +154,28 @@ def active_films(db: Session, profile_ids: Sequence[int], *, include_legacy: boo
     current = select(
         ProfileFilm.id, ProfileFilm.profile_id, ProfileFilm.movie_id,
         (literal("movie:") + cast(ProfileFilm.movie_id, String)).label("film_key"),
-        Movie.title.label("movie_title"), Movie.release_year.label("movie_year"),
+        cast(None, String).label("movie_title"), cast(None, Integer).label("movie_year"),
         ProfileFilm.latest_watched_date.label("watched_date"), ProfileFilm.rating,
         tags.label("tags"), (ProfileFilm.rewatch_count > 0).label("is_rewatch"), ProfileFilm.is_liked,
-    ).select_from(ProfileFilm).join(Movie, Movie.id == ProfileFilm.movie_id).where(
+        ProfileFilm.first_watched_date, ProfileFilm.watch_count, ProfileFilm.rewatch_count,
+    ).where(
         ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None),
     )
     if include_legacy:
-        current = current.union_all(_legacy_films(db, profile_ids, as_of or datetime.now(timezone.utc).date()))
-    return current.subquery("active_films")
+        current = current.union_all(_legacy_films(profile_ids, as_of or datetime.now(timezone.utc).date()))
+    return current.subquery()
+
+
+def active_films(db: Session, profile_ids: Sequence[int], *, include_legacy: bool, as_of: date | None = None):
+    """Retain unresolved titles for views that can display a film without a catalogue ID."""
+    state = active_film_state(db, profile_ids, include_legacy=include_legacy, as_of=as_of)
+    row = state.c
+    return select(
+        row.id, row.profile_id, row.movie_id, row.film_key,
+        func.coalesce(Movie.title, row.movie_title).label("movie_title"),
+        func.coalesce(Movie.release_year, row.movie_year).label("movie_year"),
+        row.watched_date, row.rating, row.tags, row.is_rewatch, row.is_liked,
+    ).select_from(state).join(Movie, Movie.id == row.movie_id, isouter=include_legacy).subquery("active_films")
 
 
 @dataclass(frozen=True)

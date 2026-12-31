@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
+from database.film_state import active_diary_event
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm, WatchEvent
 from services.content_traits import review_for_movie
 from services.profile_stats import (
@@ -28,8 +29,7 @@ def _activity(db: Session, profile_ids: Sequence[int], *columns):
     """Keep date-only aggregates on the diary table, including every rewatch."""
     return db.query(*columns).filter(
         WatchEvent.profile_id.in_(profile_ids),
-        WatchEvent.superseded_at.is_(None),
-        WatchEvent.watched_date.isnot(None),
+        active_diary_event(),
     )
 
 
@@ -72,7 +72,7 @@ def _undated_count(db: Session, profile_ids: Sequence[int]) -> int:
     dated = db.query(WatchEvent.id).filter(
         WatchEvent.profile_id == ProfileFilm.profile_id,
         WatchEvent.movie_id == ProfileFilm.movie_id,
-        WatchEvent.superseded_at.is_(None),
+        active_diary_event(),
     ).exists()
     return (
         db.query(func.count(ProfileFilm.id))

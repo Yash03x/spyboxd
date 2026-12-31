@@ -8,12 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import combinations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from sqlalchemy import func, select, union
+from sqlalchemy import Float, and_, cast, func, select, union
 from sqlalchemy.orm import Session, load_only
 
 from services.content_traits import film_themes, microgenres, review_for_movie
 from services.film_artwork import backdrop_url, film_poster_url
 
+from database.film_state import STAR_VALUES, active_diary_event, active_film_state, watched_pairs
+from database.list_state import public_list_memberships
 from database.models import (
     Movie,
     MovieEnrichment,
@@ -21,7 +23,6 @@ from database.models import (
     MovieListItem,
     MovieWatchProvider,
     Profile,
-    ProfileFilm,
     ProfileFollowEdge,
     ProfileSync,
     Review,
@@ -907,19 +908,25 @@ class InsightsService:
         analytical_enrichment: bool = False,
         content_only: bool = False,
         research_dimension: Optional[str] = None,
+        include_legacy: bool = False,
     ) -> List[StateRow]:
         profile_ids = [profile.id for profile in profiles]
         if not profile_ids:
             return []
+        # Project one vote per film. An unresolved old title cannot be tied
+        # to a particular catalogue entry or used to exclude a recommendation.
+        state = active_film_state(self.db, profile_ids, include_legacy=include_legacy)
+        film = state.c
         query = (
-            self.db.query(ProfileFilm, Profile, Movie, MovieEnrichment)
-            .join(Profile, Profile.id == ProfileFilm.profile_id)
-            .join(Movie, Movie.id == ProfileFilm.movie_id)
-            .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
-            .filter(
-                ProfileFilm.profile_id.in_(profile_ids),
-                ProfileFilm.removed_at.is_(None),
+            select(
+                film.profile_id, Profile.username, Movie, MovieEnrichment,
+                film.rating, film.is_liked, film.tags, film.first_watched_date,
+                film.watched_date, film.watch_count, film.rewatch_count,
             )
+            .select_from(state)
+            .join(Profile, Profile.id == film.profile_id)
+            .join(Movie, Movie.id == film.movie_id)
+            .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
         )
         if research_dimension is not None:
             # Research still needs the entire selection for date coverage and
@@ -953,23 +960,22 @@ class InsightsService:
                     MovieEnrichment.production_countries,
                 )
             )
-        rows = query.all()
         return [
             StateRow(
-                profile_id=profile.id,
-                username=profile.username,
-                movie_id=movie.id,
-                rating=_safe_float(profile_film.rating),
-                liked=bool(profile_film.is_liked),
-                tags=_as_string_list(profile_film.tags),
-                first_watched_date=profile_film.first_watched_date,
-                latest_watched_date=profile_film.latest_watched_date,
-                watch_count=int(profile_film.watch_count or 0),
-                rewatch_count=int(profile_film.rewatch_count or 0),
-                movie=movie,
-                enrichment=enrichment,
+                profile_id=row.profile_id,
+                username=row.username,
+                movie_id=row.Movie.id,
+                rating=row.rating if row.rating in STAR_VALUES else None,
+                liked=bool(row.is_liked),
+                tags=_as_string_list(row.tags),
+                first_watched_date=row.first_watched_date,
+                latest_watched_date=row.watched_date,
+                watch_count=int(row.watch_count or 0),
+                rewatch_count=int(row.rewatch_count or 0),
+                movie=row.Movie,
+                enrichment=row.MovieEnrichment,
             )
-            for profile_film, profile, movie, enrichment in rows
+            for row in self.db.execute(query)
         ]
 
     def _event_rows(
@@ -983,7 +989,7 @@ class InsightsService:
                 ActivityRow(*row) for row in (
                     self.db.query(WatchEvent.profile_id, WatchEvent.movie_id,
                                   WatchEvent.is_rewatch, WatchEvent.source_kind)
-                    .filter(WatchEvent.profile_id.in_(profile_ids), WatchEvent.superseded_at.is_(None))
+                    .filter(WatchEvent.profile_id.in_(profile_ids), active_diary_event())
                     .yield_per(1000)
                 )
             ]
@@ -993,7 +999,7 @@ class InsightsService:
             .join(Movie, Movie.id == WatchEvent.movie_id)
             .filter(
                 WatchEvent.profile_id.in_(profile_ids),
-                WatchEvent.superseded_at.is_(None),
+                active_diary_event(),
             )
             .all()
         )
@@ -1005,7 +1011,7 @@ class InsightsService:
                 movie_id=movie.id,
                 watched_date=event.watched_date,
                 logged_date=event.logged_date,
-                rating=_safe_float(event.rating),
+                rating=event.rating if event.rating in STAR_VALUES else None,
                 liked=bool(event.is_liked),
                 rewatch=bool(event.is_rewatch),
                 tags=_as_string_list(event.tags),
@@ -1419,7 +1425,7 @@ class InsightsService:
                 )
                 .filter(
                     WatchEvent.profile_id.in_([profile.id for profile in profiles]),
-                    WatchEvent.superseded_at.is_(None),
+                    active_diary_event(),
                 )
                 .group_by(WatchEvent.profile_id)
                 .all()
@@ -1468,6 +1474,14 @@ class InsightsService:
             likes_dataset = datasets.get("likes")
             watchlist_dataset = datasets.get("watchlist")
             lists_dataset = datasets.get("lists")
+            list_items = datasets.get("list_items")
+            has_lists = bool(list_counts.get(profile.id))
+            membership_read = list_items is not None and list_items.is_authoritative
+            lists_date = dates.get("lists")
+            if has_lists and dates.get("list_items"):
+                # A refreshed list index supplies titles and counts only.
+                # A selected list can have an even older item import below.
+                lists_date = dates["list_items"]
             metadata_dataset = datasets.get("profile") or datasets.get("metadata")
             diary_read = dates.get("diary") or dates.get("watch_events")
 
@@ -1573,8 +1587,11 @@ class InsightsService:
                     "lists",
                     captured=int(list_counts.get(profile.id, 0)),
                     expected=lists_dataset.source_row_count if lists_dataset else None,
-                    last_updated=dates.get("lists"),
-                    authoritative=lists_dataset.is_authoritative if lists_dataset else False,
+                    last_updated=lists_date,
+                    authoritative=bool(lists_dataset and lists_dataset.is_authoritative
+                                       and (membership_read or not has_lists)),
+                    warnings=["List contents were not included in the last import."]
+                    if has_lists and not membership_read else [],
                     unavailable_reason=self._dataset_unavailable_reason(
                         sync,
                         lists_dataset,
@@ -3337,13 +3354,9 @@ class InsightsService:
                 allowed, Profile.is_active.is_(True), Profile.scraping_status == "completed",
             ).cte("visible_people")
             ids = select(people.c.id)
+            seen = watched_pairs(ids)
             movies = union(
-                select(ProfileFilm.movie_id).where(
-                    ProfileFilm.profile_id.in_(ids), ProfileFilm.removed_at.is_(None),
-                ),
-                select(WatchEvent.movie_id).where(
-                    WatchEvent.profile_id.in_(ids), WatchEvent.superseded_at.is_(None),
-                ),
+                select(seen.c.movie_id),
                 select(WatchlistItem.movie_id).where(
                     WatchlistItem.profile_id.in_(ids), WatchlistItem.removed_at.is_(None),
                 ),
@@ -3552,25 +3565,25 @@ class InsightsService:
                 }
             )
 
-        selected_list_record: Optional[Dict[str, Any]] = None
         selected_list = None
+        selected_list_row = None
+        list_conflict = None
+        retained_membership = False
         if mode == "list_mission":
+            membership = public_list_memberships(selected_ids, list_id=list_id)
             selected_list_row = (
                 self.db.query(
-                    MovieList.id,
-                    MovieList.profile_id,
-                    Profile.username,
-                    MovieList.name,
-                    MovieList.movie_count,
-                    MovieList.is_ranked,
+                    membership, Profile.username, MovieList.name, MovieList.movie_count, MovieList.is_ranked,
+                    ProfileSync.completed_at.label("items_read"),
                 )
-                .join(Profile, Profile.id == MovieList.profile_id)
-                .filter(
-                    MovieList.id == list_id,
-                    MovieList.profile_id.in_(selected_ids),
-                    MovieList.is_public.is_(True),
-                    MovieList.removed_at.is_(None),
-                )
+                .select_from(membership)
+                .join(MovieList, MovieList.id == membership.c.id)
+                .join(Profile, Profile.id == membership.c.profile_id)
+                .outerjoin(ProfileSync, and_(
+                    ProfileSync.id == membership.c.items_sync_id,
+                    ProfileSync.profile_id == membership.c.profile_id,
+                    ProfileSync.status == "completed",
+                ))
                 .one_or_none()
             )
             if selected_list_row is None:
@@ -3582,29 +3595,27 @@ class InsightsService:
                     },
                     status_code=404,
                 )
-            (
-                selected_list_id,
-                selected_list_profile_id,
-                selected_list_owner,
-                selected_list_name,
-                selected_list_movie_count,
-                selected_list_is_ranked,
-            ) = selected_list_row
             selected_list = self._public_list_summary(
-                list_id=selected_list_id,
-                owner=selected_list_owner,
-                name=selected_list_name,
-                movie_count=selected_list_movie_count,
-                is_ranked=selected_list_is_ranked,
+                list_id=selected_list_row.id,
+                owner=selected_list_row.username,
+                name=selected_list_row.name,
+                movie_count=selected_list_row.movie_count,
+                is_ranked=selected_list_row.is_ranked,
             )
-            selected_list_record = {
-                **selected_list,
-                "profile_id": int(selected_list_profile_id),
-            }
+            if selected_list_row.conflict:
+                list_conflict = (
+                    f"The selected list reports {selected_list_row.movie_count} entries, "
+                    f"but the saved copy has {selected_list_row.captured}. "
+                    "Refresh the list contents before choosing a film from it."
+                )
+            retained_membership = (
+                selected_list_row.captured > 0
+                and selected_list_row.items_sync_id != selected_list_row.header_sync_id
+            )
         # A profile can have an active diary entry before a full film-state
         # import. Either establishes that they saw it. Only the current film
         # state supplies their rating or like, never a vote per diary entry.
-        states = self._state_rows(profiles, lightweight_enrichment=True)
+        states = self._state_rows(profiles, lightweight_enrichment=True, include_legacy=True)
         event_rows = self._event_rows(profiles, coverage_only=True)
         watched_by_movie: Dict[int, List[StateRow]] = defaultdict(list)
         seen_by_movie: Dict[int, set[int]] = defaultdict(set)
@@ -3646,21 +3657,30 @@ class InsightsService:
             # A film is unseen by the selected group, so only completed,
             # permitted peers can supply its average. Aggregate before fetching
             # movie details and never load an outsider's profile or film tags.
-            peers = (
-                self.db.query(Movie, func.avg(ProfileFilm.rating), func.count(ProfileFilm.rating))
-                .select_from(ProfileFilm)
-                .join(Profile, Profile.id == ProfileFilm.profile_id)
-                .join(Movie, Movie.id == ProfileFilm.movie_id)
-                .filter(
-                    ProfileFilm.removed_at.is_(None), Profile.is_active.is_(True),
-                    Profile.scraping_status == "completed", ~Profile.id.in_(selected_ids),
-                )
-                .group_by(Movie.id)
+            permitted = select(Profile.id).where(
+                Profile.is_active.is_(True), Profile.scraping_status == "completed",
+                ~Profile.id.in_(selected_ids),
             )
             if self.allowed_profile_ids is not None:
-                peers = peers.filter(Profile.id.in_(self.allowed_profile_ids))
+                permitted = permitted.where(Profile.id.in_(self.allowed_profile_ids))
             elif self.allowed_usernames is not None:
-                peers = peers.filter(func.lower(Profile.username).in_(self.allowed_usernames))
+                permitted = permitted.where(func.lower(Profile.username).in_(self.allowed_usernames))
+            peer_ids = select(permitted.cte().c.id)
+            films = active_film_state(self.db, peer_ids, include_legacy=True).c
+            # A diary-only watch adds a possible discovery but no rating.
+            # An unrated rewatch never adds a second vote to the aggregate.
+            evidence = select(films.movie_id, films.rating).union_all(
+                select(WatchEvent.movie_id, cast(None, Float)).where(
+                    WatchEvent.profile_id.in_(peer_ids), active_diary_event(),
+                ).distinct()
+            ).subquery()
+            valid = evidence.c.rating.in_(STAR_VALUES)
+            peers = (
+                self.db.query(Movie, func.avg(evidence.c.rating).filter(valid), func.count().filter(valid))
+                .select_from(evidence)
+                .join(Movie, Movie.id == evidence.c.movie_id)
+                .group_by(Movie.id)
+            )
             for movie, average, count in peers:
                 if movie.id in seen_by_movie:
                     continue
@@ -3692,12 +3712,12 @@ class InsightsService:
                 candidate["blind_spot_source"] = source
                 candidate_ids.add(movie_id)
 
-        if mode == "list_mission" and selected_list_record is not None:
+        if selected_list is not None and not list_conflict:
             list_rows = (
                 self.db.query(MovieListItem, Movie)
                 .join(Movie, Movie.id == MovieListItem.movie_id)
                 .filter(
-                    MovieListItem.movie_list_id == selected_list_record["id"],
+                    MovieListItem.movie_list_id == selected_list["id"],
                     MovieListItem.removed_at.is_(None),
                 )
                 .order_by(MovieListItem.position.asc(), MovieListItem.id.asc())
@@ -3714,9 +3734,9 @@ class InsightsService:
                     },
                 )
                 candidate["list_item"] = {
-                    "list_id": selected_list_record["id"],
-                    "owner": selected_list_record["owner"],
-                    "name": selected_list_record["name"],
+                    "list_id": selected_list["id"],
+                    "owner": selected_list["owner"],
+                    "name": selected_list["name"],
                     "position": int(list_item.position),
                     "notes": list_item.notes,
                 }
@@ -3970,6 +3990,14 @@ class InsightsService:
             surfaces = [row for row in entry["surfaces"] if row["surface"] in required]
             profile_coverage.append({"username": username, "surfaces": surfaces})
             for surface in surfaces:
+                if surface["surface"] == "lists" and selected_list_row is not None:
+                    if selected_list_row.items_read is not None or retained_membership:
+                        surface["last_updated"] = _iso_datetime(selected_list_row.items_read)
+                    if list_conflict or retained_membership:
+                        surface["status"] = "partial"
+                        surface["warnings"].append(list_conflict or (
+                            "The latest list update did not include its films. Picks use the earlier saved copy."
+                        ))
                 if not surface.get("last_updated"):
                     continue
                 if datetime.fromisoformat(surface["last_updated"]) < cutoff:
@@ -4077,6 +4105,15 @@ class InsightsService:
                         "Watchlist overlap is not treated as empty when a selected profile has no authoritative watchlist import.",
                     ]
                 )
+            )
+
+        if list_conflict:
+            coverage["status"] = "blocked"
+            coverage["blockers"].append(list_conflict)
+        elif retained_membership:
+            coverage["warnings"].extend(
+                warning for surface in required_surfaces if surface["surface"] == "lists"
+                for warning in surface["warnings"] if warning not in coverage["warnings"]
             )
 
         recommendation_regions = {

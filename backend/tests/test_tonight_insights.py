@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from backend.tests.test_additive_migrations import _validated_test_database_url
 from database.models import (
     Base, Movie, MovieEnrichment, MovieList, MovieListItem, MovieWatchProvider,
-    Profile, ProfileFilm, ProfileSync, SyncDataset, WatchEvent, WatchlistItem,
+    Profile, ProfileFilm, ProfileSync, Rating, SyncDataset, WatchEvent, WatchlistItem,
 )
 from services.group_activity import build_season_shape, build_weekday_rhythm
 from services.insights import InsightRequestError, InsightsService
@@ -102,6 +102,65 @@ def test_diary_watches_exclude_proposed_rewatches_and_never_add_rating_votes(dia
     assert [item["movie"]["movie_id"] for item in picks(service, rewatch="unseen")] == [3]
     assert [item["movie"]["movie_id"] for item in picks(service, mode="unseen_pick")] == [3]
     assert picks(service, mode="collective_blind_spots") == []
+
+
+def test_future_diary_rows_do_not_move_the_calendar_or_complete_a_list(diary):
+    db, profiles, service = diary
+    future = datetime.now(timezone.utc).date() + timedelta(days=600)
+    for movie in (2, 3, 4):
+        db.add(WatchEvent(profile_id=3, movie_id=movie, watched_date=future,
+                          event_key=f"future-{movie}", source_kind="diary"))
+    db.flush()
+    calendar = service.signal_calendar(["alpha", "bravo", "charlie"], gap_days=0, from_date=None, to_date=None)
+    assert calendar["to"] == "2025-06-01"
+    assert len(calendar["events"]) == 1
+    assert calendar["coverage"]["dated_watch_events"] == 4
+    assert build_weekday_rhythm(db, profiles)["total"] == build_season_shape(db, profiles)["total"] == 4
+    assert all(row["seen"] == 2 for row in build_list_progress(db, profiles)["lists"])
+    assert build_blind_spot_favourites(db, [profiles[0], profiles[2]])["count"] == 1
+    assert [row["movie"]["movie_id"] for row in picks(service, rewatch="unseen")] == [3]
+    assert service.watch_provider_regions()["regions"] == [{"code": "DE", "movie_count": 3}]
+
+
+def test_legacy_ratings_resolve_once_for_picks_blind_spots_and_list_progress(diary):
+    db, profiles, service = diary
+    db.get(Movie, 3).letterboxd_slug = "next"
+    db.add_all([
+        # The removed library row still owns this alias.
+        Rating(profile_id=1, movie_title="Next", film_slug="next", rating=5),
+        Rating(profile_id=2, movie_title="Next", movie_id=3, rating=4.5, watched_date=date(2025, 6, 2)),
+        Rating(profile_id=2, movie_title="Older title", film_slug="next", rating=1, watched_date=date(2025, 6, 1)),
+        Rating(profile_id=3, movie_title="Favourite", movie_id=2, rating=4),
+        Rating(profile_id=3, movie_title="Unresolved", rating=3),
+    ])
+    db.flush()
+    rows = {row["movie"]["movie_id"]: row for row in picks(service)}
+    assert rows[3]["watched_by"] == ["bravo"]
+    assert rows[3]["unseen_by"] == ["alpha", "charlie"]
+    assert rows[3]["score_breakdown"]["rated_members"] == 1
+    assert any("Rated 4.5" in text for text in rows[3]["reasons"])
+    assert picks(service, mode="unseen_pick") == picks(service, rewatch="unseen") == []
+    assert build_blind_spot_favourites(db, [profiles[0], profiles[2]])["count"] == 0
+    assert all(row["seen"] == 3 for row in build_list_progress(db, profiles)["lists"])
+    assert build_list_only_films(db, profiles)["films"] == []
+    # A NULL ID must not exclude every other catalogue film via NOT IN.
+    only = build_list_only_films(db, [profiles[0], profiles[2]], min_lists=1)
+    assert [row["title"] for row in only["films"]] == ["Next"]
+
+
+def test_permitted_peer_diary_can_suggest_a_film_without_casting_a_vote(diary):
+    db, _, service = diary
+    db.add(Rating(profile_id=3, movie_title="Outside", movie_id=4, rating=4.5))
+    for index, movie in enumerate((4, 4, 5)):
+        db.add(WatchEvent(profile_id=3, movie_id=movie, watched_date=date(2025, 6, 1),
+                          event_key=f"peer-{index}", source_kind="diary", rating=1))
+    db.flush()
+    result = service.watch_together(["alpha", "bravo"], mode="unseen_pick", region="ALL",
+                                    max_runtime=None, genre=None, availability=None, limit=20)
+    rows = {row["movie"]["movie_id"]: row for row in result["recommendations"]}
+    assert set(rows) == {3, 4, 5}
+    assert any("Rated 4.5" in text for text in rows[4]["reasons"])
+    assert not any("Rated" in text for text in rows[5]["reasons"])
 
 
 def test_public_list_membership_counts_each_viewer_and_movie_once(diary):
@@ -318,6 +377,49 @@ def test_tonight_uses_the_last_authoritative_read_of_each_surface(diary):
     assert any("@bravo lists baseline is over 14 days old" in w for w in mission["coverage"]["warnings"])
     assert not any("watchlist" in w.casefold() for w in mission["coverage"]["warnings"])
     assert [row["surface"] for row in mission["profile_coverage"][1]["surfaces"]] == ["ratings", "lists"]
+
+
+def test_list_headers_cannot_refresh_or_contradict_the_saved_members(diary):
+    db, profiles, service = diary
+    old = datetime.now(timezone.utc) - timedelta(days=120)
+    saved = db.get(MovieList, 1)
+    for stage, when in enumerate([old, datetime.now(timezone.utc)]):
+        sync = ProfileSync(profile_id=1, source_kind="full_html_upload", status="completed",
+                           completed_at=when, source_fingerprint=uuid4().hex, importer_version="test")
+        db.add(sync)
+        db.flush()
+        saved.last_seen_profile_sync_id = sync.id
+        db.add(SyncDataset(profile_sync_id=sync.id, dataset_name="lists", is_authoritative=True,
+                           source_row_count=2, imported_row_count=2, metadata_payload={"source_present": True}))
+        if stage == 0:
+            for item in saved.items:
+                item.last_seen_profile_sync_id = sync.id
+            db.add(SyncDataset(profile_sync_id=sync.id, dataset_name="list_items", is_authoritative=True,
+                               source_row_count=3, imported_row_count=3, metadata_payload={"source_present": True}))
+        db.flush()
+
+    def mission():
+        return service.watch_together(
+            ["alpha", "bravo"], mode="list_mission", list_id=1, region="ALL",
+            max_runtime=None, genre=None, availability=None, limit=20,
+        )
+
+    retained = mission()
+    surface = next(item for item in retained["profile_coverage"][0]["surfaces"] if item["surface"] == "lists")
+    assert surface["last_updated"] == old.isoformat()
+    assert surface["status"] == "partial"
+    assert retained["recommendations"]
+    assert any("earlier saved copy" in text for text in retained["coverage"]["warnings"])
+
+    saved.movie_count = 0
+    db.flush()
+    conflict = mission()
+    assert conflict["coverage"]["status"] == "blocked"
+    assert any("saved copy has 3" in text for text in conflict["coverage"]["blockers"])
+    assert conflict["recommendations"] == []
+    assert [row["name"] for row in build_list_progress(db, profiles)["lists"]] == ["Right"]
+    assert build_list_only_films(db, profiles)["count"] == 0
+    assert len(saved.items) == 3
 
 
 def test_member_and_admin_scope_cover_discoveries_and_region_counts(diary):

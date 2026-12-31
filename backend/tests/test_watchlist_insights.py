@@ -1,7 +1,7 @@
 """Watchlist insights: a dead list ranked by the circle that already watched."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from itertools import count
 from typing import Any, Optional, Sequence
 
@@ -24,6 +24,7 @@ from database.models import (
     Profile,
     ProfileAccessRequest,
     ProfileFilm,
+    Rating,
     UserTrackedProfile,
     WatchEvent,
     WatchlistItem,
@@ -48,6 +49,7 @@ TABLES = (
     Profile.__table__,
     Movie.__table__,
     ProfileFilm.__table__,
+    Rating.__table__,
     WatchEvent.__table__,
     MovieEnrichment.__table__,
     MovieWatchProvider.__table__,
@@ -267,6 +269,25 @@ def test_diary_only_watches_leave_the_queue_unless_superseded(database: Session)
     assert result["coverage"]["watchlist_films"] == 1
     assert [film["title"] for film in result["recommendations"]] == ["Corrected"]
     assert [film["title"] for film in result["longest_waiting"]] == ["Corrected"]
+
+
+def test_prior_legacy_watches_leave_the_queue_but_future_diary_entries_do_not(database: Session) -> None:
+    subject = _profile(database, "subject")
+    circle = _circle(database)
+    for title in ("Current", "Removed"):
+        film = _queued(database, subject, circle, title, other_ratings=[4.5])
+        database.add(Rating(profile_id=subject.id, movie_title=title, movie_id=film.id,
+                            removed_at=datetime.now(timezone.utc) if title == "Removed" else None))
+    upcoming = _queued(database, subject, circle, "Upcoming", other_ratings=[4.5])
+    database.add_all([
+        Rating(profile_id=subject.id, movie_title="Unknown"),
+        WatchEvent(profile_id=subject.id, movie_id=upcoming.id, event_key="future", source_kind="diary",
+                   watched_date=datetime.now(timezone.utc).date() + timedelta(days=1)),
+    ])
+    database.commit()
+    result = _insights(database, subject)
+    assert [film["title"] for film in result["recommendations"]] == ["Upcoming"]
+    assert result["coverage"]["watchlist_films"] == 1
 
 
 def test_a_library_row_that_was_later_removed_still_means_watched(

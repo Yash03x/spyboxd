@@ -122,6 +122,30 @@ def test_unique_slug_can_bridge_a_missing_number_but_never_a_conflicting_one(lib
         )["summary"]["same_day_events"] == 1
 
 
+def test_another_profiles_reused_slug_cannot_revive_a_removed_alias(library):
+    db, repo = library
+    day = date(2025, 1, 3)
+    db.add_all([
+        ProfileFilm(profile_id=1, movie_id=1, removed_at=datetime.now(timezone.utc)),
+        ProfileFilm(profile_id=2, movie_id=1, rating=4, latest_watched_date=day),
+        Rating(profile_id=3, movie_title="Other", movie_year=1980, letterboxd_id="702",
+               film_slug="echo", watched_date=day, rating=1),
+    ] + [
+        Rating(profile_id=i, movie_title="Echo", movie_year=2001, letterboxd_id="701",
+               film_slug="echo", watched_date=day, rating=4.5)
+        for i in (1, 2)
+    ])
+    db.flush()
+    for ids in ([1, 2], [1, 2, 3]):
+        totals = profile_film_totals(db, ids)
+        assert totals[1].total_films == 0
+        assert totals[2].total_films == 1
+        assert totals[2].avg_rating == 4
+    for source in ("ratings", "events"):
+        result = repo.get_group_correlation_metrics(["alpha", "bravo", "charlie"], event_source=source)
+        assert result["summary"]["shared_titles"] == result["summary"]["same_day_events"] == 0
+
+
 def test_blank_identifiers_and_ambiguous_slugs_do_not_manufacture_consensus(library):
     db, repo = library
     day = date(2025, 1, 3)
