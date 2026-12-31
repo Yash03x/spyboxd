@@ -165,6 +165,8 @@ test('enlarged type keeps the dashboard and toolbar actions reachable', async ({
   await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
   const dashboard = page.getByRole('link', { name: 'Open My Dashboard' });
   await expect(dashboard).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Open user menu' })).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.spy-public-access .spy-icon-button')).toBeInViewport({ ratio: 1 });
   await fitsPage(page);
   expect(await dashboard.evaluate(link => link.scrollWidth <= link.clientWidth)).toBe(true);
   await dashboard.click();

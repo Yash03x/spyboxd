@@ -266,7 +266,7 @@ function PublicHeader({ isSignedIn }: { isSignedIn: boolean | undefined }) {
   return (
     <header className="spy-public-header">
       <Wordmark />
-      <div className="spy-public-access flex min-w-0 items-center gap-2">
+      <div className="spy-public-access flex shrink-0 items-center gap-2">
         {publicOnly ? <span>Public view</span> : isSignedIn ? (
           <>
             <Link

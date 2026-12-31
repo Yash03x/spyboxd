@@ -488,7 +488,7 @@ test('Tonight keeps its selection in the viewport and never paints a broken post
 
 test('Tonight offers Worldwide and every supported availability country', async ({ page }) => {
   const countries = ['AT', 'AU', 'CA', 'DE', 'GB', 'IN', 'US', 'ZA'];
-  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):8000\/api\/watch-provider-regions$/, (route) => (
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):8000\/api\/watch-provider-regions\?scope=tracked$/, (route) => (
     route.fulfill({
       status: 200,
       contentType: 'application/json',
