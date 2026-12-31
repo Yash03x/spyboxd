@@ -194,3 +194,41 @@ def test_group_trends_order_by_watch_volume_before_limiting(monkeypatch):
 def test_invalid_taste_order_is_rejected_before_querying():
     with pytest.raises(InsightRequestError, match='Taste order'):
         InsightsService(None).taste_dna([], dimensions=['genre'], limit=12, sort_by='invalid')
+
+
+def test_stale_nonmatches_warn_even_when_no_offers_survive(recommender):
+    from sqlalchemy.orm import object_session
+
+    add, query, _ = recommender
+    movie = add(1, "Old check", runtime=90, provider_type="rent")
+    db = object_session(movie)
+    row = db.get(MovieEnrichment, movie.id)
+    row.raw_payload = {
+        **row.raw_payload,
+        "_spyboxd": {"provider_payload_fetched_at": (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()},
+    }
+    db.commit()
+    result = query(availability="flatrate")
+    assert result["recommendations"] == []
+    assert result["coverage"]["status"] == "partial"
+    assert any("stale" in warning for warning in result["coverage"]["warnings"])
+
+
+def test_country_expiry_on_a_stored_offer_applies_to_worldwide_results():
+    now = datetime.now(timezone.utc)
+    expiry = (now - timedelta(hours=1)).isoformat()
+    enrichment = MovieEnrichment(raw_payload={
+        "_spyboxd": {"provider_region_expires_at": {"DE": expiry}},
+    })
+    stored = [MovieWatchProvider(region="DE", fetched_at=now)]
+    assert _availability_health(enrichment, stored, "DE", now=now)["status"] == "stale"
+    assert _availability_health(enrichment, stored, "ALL", now=now)["status"] == "stale"
+
+
+def test_malformed_region_is_not_a_successful_worldwide_read():
+    now = datetime.now(timezone.utc)
+    enrichment = MovieEnrichment(raw_payload={
+        "watch_providers": {"results": {"UK": None, "invalid": {}, "世界": {}}},
+        "_spyboxd": {"provider_payload_fetched_at": now.isoformat()},
+    })
+    assert _availability_health(enrichment, [], "ALL", now=now)["status"] == "unknown"

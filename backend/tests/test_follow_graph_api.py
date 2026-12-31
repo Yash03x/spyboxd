@@ -267,6 +267,35 @@ def test_follow_graph_direction_filter_include_removed_and_pagination(
     )
 
 
+def test_follow_graph_reciprocity_is_local_active_and_independent_of_pagination(database, client_for):
+    _seed_alpha_graph(database)
+    database.add_all([
+        _edge(1, "follower", "zOe", position=12),
+        _edge(1, "follower", "carol", removed_at=datetime(2026, 7, 9, tzinfo=timezone.utc)),
+        _edge(4, "following", "dave"),
+        _edge(1, "following", "d_ve"),
+    ])
+    user = _legacy_user(database, tracked_profile_ids=(1,))
+    client = client_for(user)
+    url = "/api/profiles/alpha/follow-graph"
+
+    page = client.get(url, params={"direction": "following", "limit": 1}).json()
+    assert page["total"] == 4
+    assert page["edges"][0]["counterpart_username"] == "Zoe"
+    assert page["edges"][0]["is_mutual"] is True
+    match = client.get(url, params={"counterpart": "@ZO"}).json()
+    assert match["total"] == 2
+    assert all(edge["is_mutual"] for edge in match["edges"])
+    assert client.get(url, params={"counterpart": "d_ve"}).json()["total"] == 1
+    assert client.get(url, params={"counterpart": "%"}).json()["total"] == 0
+    for name in ("carol", "dave"):
+        assert client.get(url, params={"counterpart": name}).json()["edges"][0]["is_mutual"] is False
+    removed = client.get(url, params={"only_removed": "true", "limit": 1}).json()
+    assert removed["total"] == 2
+    assert removed["edges"][0]["counterpart_username"] == "carol"
+    assert removed["edges"][0]["is_mutual"] is False
+
+
 def test_follow_graph_unknown_profile_is_404(database, client_for):
     user = _legacy_user(database)
 
@@ -535,3 +564,24 @@ def test_only_removed_returns_unfollows_without_the_active_edges_around_them(
     # And it is the same edge the include_removed page reports, not a subset
     # that happened to fit.
     assert payload["total"] == 1
+
+
+def test_suggestions_honor_monitored_admin_scope_and_skip_unready_profiles(database, client_for):
+    _seed_suggestion_edges(database)
+    admin = _legacy_user(database, admin=True, tracked_profile_ids=(1, 2))
+    client = client_for(admin)
+    url = "/api/follow-graph/suggestions"
+    monitored = client.get(url, params={"scope": "tracked"}).json()
+    assert monitored["monitored_profiles"] == 2
+    assert monitored["suggestions"]
+    assert all(entry["followed_by"] == ["alpha", "beta"] for entry in monitored["suggestions"])
+    global_data = client.get(url, params={"scope": "global"}).json()
+    assert global_data["monitored_profiles"] == 4
+    assert global_data["suggestions"][0]["followed_by"] == ["alpha", "beta", "gamma"]
+    database.get(Profile, 3).scraping_status = "pending"
+    database.get(Profile, 4).is_active = False
+    database.commit()
+    assert client.get(url, params={"scope": "global"}).json()["monitored_profiles"] == 2
+
+    member = _legacy_user(database, "member", tracked_profile_ids=(1, 2))
+    assert client_for(member).get(url, params={"scope": "global"}).status_code == 403

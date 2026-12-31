@@ -4,9 +4,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from api.routes.people_scope import PeopleScope, comparison_subject
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
-from services.profile_access import accessible_profiles, require_profile_access
 from services.watchlist_insights import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -24,6 +24,7 @@ def get_watchlist_insights(
     # Providers are imported per country, so an unset region means "do not
     # claim anything about where this can be streamed".
     region: str | None = Query(default=None, min_length=2, max_length=2),
+    scope: PeopleScope | None = None,
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
@@ -42,10 +43,7 @@ def get_watchlist_insights(
     partial queue instead of presenting it as the whole watchlist.
     """
 
-    profile = require_profile_access(db, user, username)
-    authorized_profile_ids = [
-        visible_profile.id for visible_profile in accessible_profiles(db, user)
-    ]
+    profile, authorized_profile_ids = comparison_subject(db, user, username, scope)
     return build_watchlist_insights(
         db,
         profile,

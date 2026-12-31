@@ -10,7 +10,7 @@ from auth import ClerkUser, get_current_user
 from database.connection import get_db
 from services.discovery import build_discovery
 from services.insights import InsightRequestError, InsightsService
-from services.profile_access import accessible_profiles
+from services.profile_access import ensure_app_user, scoped_profiles
 from services.research import build_research, evaluate_recommendations
 from services.wrapped import build_wrapped
 
@@ -87,13 +87,13 @@ def get_recommendation_evaluation(
         raise _translate_request_error(exc) from exc
 
 
-def _service(db: Session, user: ClerkUser) -> InsightsService:
-    visible_profiles = accessible_profiles(db, user)
-    if user.is_admin:
+def _service(db: Session, user: ClerkUser, scope: Optional[str] = None) -> InsightsService:
+    if user.is_admin and scope != "tracked":
+        ensure_app_user(db, user)
         return InsightsService(db)
     return InsightsService(
         db,
-        allowed_profile_ids=[profile.id for profile in visible_profiles],
+        allowed_profile_ids=[profile.id for profile in scoped_profiles(db, user, scope)],
     )
 
 
@@ -232,12 +232,13 @@ def get_taste_timeline(
 def get_public_lists(
     profiles: Optional[List[str]] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=2_147_483_647),
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
-    """List bounded, public list missions available for the selected profiles."""
+    """Page selected public lists, with totals across all matching lists."""
     try:
-        return _service(db, user).public_lists(profiles or [], limit=limit)
+        return _service(db, user).public_lists(profiles or [], limit=limit, offset=offset)
     except InsightRequestError as exc:
         raise _translate_request_error(exc) from exc
 
@@ -245,6 +246,7 @@ def get_public_lists(
 @router.get("/watch-together")
 def get_watch_together(
     profiles: List[str] = Query(...),
+    scope: Optional[str] = Query(default=None, pattern="^(tracked|global)$"),
     mode: str = Query(
         default="unseen_pick",
         pattern="^(watchlist_overlap|unseen_pick|collective_blind_spots|list_mission)$",
@@ -261,7 +263,7 @@ def get_watch_together(
 ):
     """Recommend transparent group candidates without inventing missing watchlists."""
     try:
-        return _service(db, user).watch_together(
+        return _service(db, user, scope).watch_together(
             profiles,
             mode=mode,
             region=region.upper(),
@@ -278,9 +280,10 @@ def get_watch_together(
 
 @router.get("/watch-provider-regions")
 def get_watch_provider_regions(
+    scope: Optional[str] = Query(default=None, pattern="^(tracked|global)$"),
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
     """List countries represented in the cached TMDB watch-provider payloads."""
 
-    return _service(db, user).watch_provider_regions()
+    return _service(db, user, scope).watch_provider_regions()

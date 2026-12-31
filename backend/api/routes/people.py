@@ -12,6 +12,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from api.routes.people_scope import PeopleScope, comparison_roster
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
 from database.models import Profile
@@ -170,13 +171,21 @@ def get_decade_drift(
 def get_pair_blind_spots(
     profiles: List[str] = Query(...),
     limit: int = Query(default=12, ge=1, le=50),
+    scope: PeopleScope | None = None,
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
     """Films the rest of the circle rates highly that neither of the pair logged."""
 
-    pair = _selected_profiles(db, user, profiles[:2])
-    circle = accessible_profiles(db, user)
+    circle = comparison_roster(db, user, scope)
+    # Preserve the shared case-collision and access checks. An empty selection
+    # would expand to the caller's entire roster, which is never a pair request.
+    supplied = [name for name in profiles[:2] if name.strip()]
+    names = authorize_profile_usernames(db, user, supplied) if supplied else []
+    requested = {name.casefold() for name in names}
+    pair = [profile for profile in circle if profile.username.casefold() in requested]
+    if len(pair) != len(requested):
+        raise HTTPException(status_code=403, detail="Both profiles must belong to the selected scope.")
     return build_pair_blind_spots(db, pair, circle, limit=limit)
 
 

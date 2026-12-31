@@ -4,10 +4,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from api.routes.people_scope import PeopleScope, comparison_subject
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
 from services.obscurity import DEFAULT_LIMIT, MAX_LIMIT, build_obscurity_index
-from services.profile_access import accessible_profiles, require_profile_access
 
 
 router = APIRouter(prefix="/api", tags=["obscurity"])
@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api", tags=["obscurity"])
 def get_profile_obscurity(
     username: str,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    scope: PeopleScope | None = None,
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
@@ -47,10 +48,7 @@ def get_profile_obscurity(
     with ``--refresh``.
     """
 
-    profile = require_profile_access(db, user, username)
-    authorized_profile_ids = [
-        visible_profile.id for visible_profile in accessible_profiles(db, user)
-    ]
+    profile, authorized_profile_ids = comparison_subject(db, user, username, scope)
     return build_obscurity_index(
         db,
         profile,
