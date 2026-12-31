@@ -7,7 +7,7 @@ import { PosterSlot } from '../../components/terminal/bodies/Posters';
 import { useQuery } from '@tanstack/react-query';
 
 import Panel from '../../components/terminal/Panel';
-import { LibraryNote, libraryTotals } from '../../components/terminal/LibraryNote';
+import { LibraryNote, libraryTotals, ratingBars, ratingSource } from '../../components/terminal/LibraryNote';
 import PanelCollection from '../../components/terminal/PanelCollection';
 import Bars from '../../components/terminal/bodies/Bars';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
@@ -27,21 +27,6 @@ import {
   type ProfileInfo,
   type RecentChange,
 } from '../../services/api';
-
-const RATING_ORDER = ['5.0', '4.5', '4.0', '3.5', '3.0', '2.5', '2.0', '1.5', '1.0', '0.5'];
-
-const STAR_LABEL: Record<string, string> = {
-  '5.0': '★★★★★',
-  '4.5': '★★★★½',
-  '4.0': '★★★★',
-  '3.5': '★★★½',
-  '3.0': '★★★',
-  '2.5': '★★½',
-  '2.0': '★★',
-  '1.5': '★½',
-  '1.0': '★',
-  '0.5': '½',
-};
 
 function relativeDays(iso: string | null | undefined): string {
   if (!iso) return 'never';
@@ -162,7 +147,7 @@ export default function OverviewTab() {
   const stats = analyticsQuery.data?.system_stats;
   const activity = analyticsQuery.data?.activity_data ?? [];
   const totals = analyticsQuery.data ? libraryTotals(analyticsQuery.data) : undefined;
-  const distribution = totals?.distribution ?? {};
+  const ratings = totals ? ratingBars(totals) : [];
   const pairs = analyticsQuery.data?.group_signals.aligned_pairs ?? [];
 
   // ---- 01 · the group in five numbers -------------------------------------
@@ -183,15 +168,6 @@ export default function OverviewTab() {
         { big: totals.average, unit: 'GROUP AVG' },
       ]
     : undefined;
-
-  // ---- 06 · how the group rates -------------------------------------------
-  const ratingTotal = totals?.rated ?? 0;
-  const ratingBars = RATING_ORDER.filter((key) => key in distribution).map((key) => ({
-    name: STAR_LABEL[key] ?? key,
-    weight: distribution[key],
-    value: distribution[key].toLocaleString(),
-    sub: ratingTotal ? `${Math.round((distribution[key] / ratingTotal) * 100)}%` : '',
-  }));
 
   // Completed profiles only: the aggregates beside this grid are computed
   // over completed imports, and a row for a profile whose scrape has not
@@ -325,7 +301,7 @@ export default function OverviewTab() {
         placement="profiles"
         title="EVERYONE WE ARE WATCHING"
         src="profiles · refresh_runs"
-        caveat="SINCE is the earliest diary entry we hold, not a join date — Letterboxd publishes no join date on a public page, and guessing one would be the easiest lie in the product. Stop watching somebody and their history stays: the store is append-only, so untracking hides a profile without deleting anything."
+        caveat="SINCE is the earliest diary entry we hold, not a join date. Untracking a profile hides it from your monitored set and keeps its history intact."
       >
         {panelState({
           isLoading: profilesQuery.isLoading,
@@ -401,12 +377,12 @@ export default function OverviewTab() {
       <Panel
         placement="ratings"
         title="HOW THE GROUP RATES"
-        src={stats?.library ? 'profile_films.rating' : 'ratings.rating'}
+        src={ratingSource(stats)}
       >
         {panelState({
           isLoading: analyticsQuery.isLoading,
           error: analyticsQuery.error,
-          isEmpty: ratingBars.length === 0,
+          isEmpty: ratings.length === 0,
           onRetry: () => analyticsQuery.refetch(),
           errorTitle: 'The rating distribution could not be loaded',
           errorBody: 'The aggregate endpoint did not answer.',
@@ -415,7 +391,7 @@ export default function OverviewTab() {
             body: 'A profile has to have rated something before a distribution exists.',
           },
           skeleton: <BarsSkeleton rows={10} />,
-        }) ?? <Bars items={ratingBars} />}
+        }) ?? <Bars items={ratings} />}
       </Panel>
 
       <Panel

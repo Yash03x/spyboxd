@@ -65,7 +65,7 @@ def publish_metadata_batch(db: Session, snapshot_ids: dict[int, int], batch: dic
 
 
 def bounded_number(value, low, high):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and low <= value <= high:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high and math.isfinite(value):
         return value
     return None
 
@@ -160,6 +160,7 @@ class JikanClient:
 
 ANILIST_QUERY = '''query ($ids: [Int]) {
   Page(perPage: 50) {
+    pageInfo { hasNextPage }
     media(idMal_in: $ids, type: ANIME) {
       id idMal status genres duration episodes averageScore season seasonYear
       studios(isMain: true) { nodes { name } }
@@ -195,10 +196,24 @@ def safe_anilist_tags(values):
     return sorted(tags.values(), key=lambda tag: (-tag['rank'], tag['name'].casefold()))
 
 
+def _catalogue_values(record, key):
+    values = record.get(key) if record is not None else None
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise MetadataError('AniList returned a malformed collection; existing metadata retained.')
+    return values
+
+
 def normalize_anilist(data):
     if not isinstance(data, dict) or type(data.get('idMal')) is not int or data['idMal'] <= 0:
         raise MetadataError('AniList response has no valid MAL identity.')
-    distribution = (data.get('stats') or {}).get('scoreDistribution') or []
+    if (any(data.get(field) is not None and not isinstance(data[field], dict) for field in ('stats', 'studios'))
+            or (data.get('season') is not None and not isinstance(data['season'], str))):
+        raise MetadataError('AniList returned malformed title details; existing metadata retained.')
+    distribution = _catalogue_values(data.get('stats'), 'scoreDistribution')
+    genres = _catalogue_values(data, 'genres')
+    studios = _catalogue_values(data.get('studios'), 'nodes')
     scored_by = sum(bounded_number(row.get('amount'), 0, 1_000_000_000) or 0 for row in distribution if isinstance(row, dict))
     average = bounded_number(data.get('averageScore'), 1, 100)
     duration = bounded_number(data.get('duration'), 1, 1440)
@@ -206,9 +221,9 @@ def normalize_anilist(data):
     return {
         'source': 'AniList', 'community_source': 'AniList',
         'release_status': data.get('status') if data.get('status') in ('FINISHED', 'RELEASING', 'NOT_YET_RELEASED', 'CANCELLED', 'HIATUS') else None,
-        'genres': sorted({value[:100] for value in data.get('genres', []) if isinstance(value, str) and value}),
+        'genres': sorted({value.strip()[:100] for value in genres if isinstance(value, str) and value.strip()}),
         'themes': [tag['name'] for tag in tags], 'tags': tags, 'tag_source': 'AniList',
-        'tag_min_rank': MIN_TAG_RANK, 'studios': names((data.get('studios') or {}).get('nodes')),
+        'tag_min_rank': MIN_TAG_RANK, 'studios': names(studios),
         'community_score': average / 10 if average and scored_by else None,
         'scored_by': scored_by or None, 'episode_minutes': duration,
         'duration_label': f'{duration} min per ep' if duration else '',
@@ -244,9 +259,16 @@ class AniListClient:
                 payload = json.loads(raw)
                 if not isinstance(payload, dict) or payload.get('errors'):
                     raise MetadataError('AniList returned an incomplete GraphQL result.')
-                media = (payload.get('data') or {}).get('Page', {}).get('media')
+                page = (payload.get('data') or {}).get('Page', {})
+                media = page.get('media')
                 if not isinstance(media, list):
                     raise MetadataError('AniList returned an unexpected catalogue result.')
+                # Seeing a MAL ID only once on the first page cannot establish
+                # a unique mapping if the rest of the batch is still missing.
+                info = page.get('pageInfo')
+                if (info is not None or len(media) >= 50) and (
+                        not isinstance(info, dict) or info.get('hasNextPage') is not False):
+                    raise MetadataError('AniList returned a partial catalogue page. Retry with fewer IDs.')
                 result = {}
                 ambiguous = set()
                 for item in media:
@@ -262,7 +284,7 @@ class AniListClient:
                     else:
                         result[key] = normalized
                 return result
-        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        except (requests.RequestException, ValueError, TypeError, AttributeError, RecursionError) as exc:
             if isinstance(exc, MetadataError):
                 raise
             raise MetadataError('Public anime metadata could not be read.') from exc
@@ -339,9 +361,11 @@ def build_taste(entries: list[dict]):
     baseline = mean([row['score'] for row in training]) if training else None
     buckets = {field: defaultdict(list) for field in ('genres', 'studios', 'themes', 'microgenres')}
     for row in watched:
+        meta = row.get('metadata') or {}
         for field, groups in buckets.items():
-            meta = row.get('metadata') or {}
-            values = microgenres(meta.get('genres', []), meta.get('themes', [])) if field == 'microgenres' else meta.get(field, [])
+            values = meta.get(field, [])
+            if field == 'microgenres' and field not in meta:
+                values = microgenres(meta.get('genres', []), meta.get('themes', []))
             for name in dict.fromkeys(values):
                 groups[name].append(row)
 
@@ -357,11 +381,12 @@ def build_taste(entries: list[dict]):
     for row in entries:
         meta = row.get('metadata') or {}
         community = meta.get('community_score')
-        if row.get('score') is not None and community is not None:
+        if row.get('score') is not None and community is not None and meta.get('scored_by'):
             comparisons.append({'mal_id': row['mal_id'], 'title': row['title'], 'score': row['score'], 'community_score': community, 'community_source': meta.get('community_source', meta.get('source')), 'scored_by': meta.get('scored_by'), 'delta': round(row['score'] - community, 2)})
         if row['episodes_watched'] > 0:
             # Keep source progress untouched; exclude impossible totals from estimates.
-            if row.get('episodes') and row['episodes_watched'] > row['episodes']:
+            episodes = row.get('episodes') or meta.get('episodes')
+            if episodes and row['episodes_watched'] > episodes:
                 inconsistent += 1
             elif meta.get('episode_minutes'):
                 minutes += row['episodes_watched'] * meta['episode_minutes']
@@ -379,7 +404,8 @@ def build_taste(entries: list[dict]):
     picks = []
     for row in entries:
         # A plan entry with recorded progress is not unseen; do not recommend it as such.
-        if row['status'] != 'plan_to_watch' or row['episodes_watched'] != 0 or not row.get('metadata'):
+        if (row['status'] != 'plan_to_watch' or row['episodes_watched'] != 0
+                or row.get('is_rewatching') or row.get('times_watched_raw') or not row.get('metadata')):
             continue
         meta = row['metadata']
         if meta.get('release_status') in ('NOT_YET_RELEASED', 'CANCELLED'):

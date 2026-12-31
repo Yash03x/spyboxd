@@ -5,25 +5,19 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-import { ArrowRight, LogOut } from 'lucide-react';
+import { ArrowDown, ArrowRight, LogOut } from 'lucide-react';
+import { publicOnly } from '../app/publicOnly';
 import { Backdrop } from '../components/cinema/Artwork';
 import { Wordmark } from '../components/terminal/Rail';
 import Panel from '../components/terminal/Panel';
-import { LibraryNote, libraryTotals } from '../components/terminal/LibraryNote';
+import { LibraryNote, libraryTotals, ratingBars, ratingSource } from '../components/terminal/LibraryNote';
 import Bars from '../components/terminal/bodies/Bars';
 import Notes from '../components/terminal/bodies/Notes';
 import Rows, { cell } from '../components/terminal/bodies/Rows';
-import MonthlyActivity from '../components/terminal/bodies/MonthlyActivity';
+import MonthlyActivity, { completedAverages } from '../components/terminal/bodies/MonthlyActivity';
 import { BarsSkeleton, PanelError, PanelSkeleton } from '../components/terminal/states';
 import { ThemeToggle } from '../components/terminal/theme';
 import { publicDashboardApi } from '../services/api';
-
-const RATING_ORDER = ['5.0', '4.5', '4.0', '3.5', '3.0', '2.5', '2.0', '1.5', '1.0', '0.5'];
-
-const STAR_LABEL: Record<string, string> = {
-  '5.0': '★★★★★', '4.5': '★★★★½', '4.0': '★★★★', '3.5': '★★★½', '3.0': '★★★',
-  '2.5': '★★½', '2.0': '★★', '1.5': '★½', '1.0': '★', '0.5': '½',
-};
 
 /**
  * The signed-out landing page. Deliberately outside the private sections — no rail,
@@ -35,10 +29,18 @@ const STAR_LABEL: Record<string, string> = {
  * signed-in workspace.
  */
 export default function PublicDashboard() {
+  return publicOnly ? <Dashboard /> : <DashboardWithAccount />;
+}
+
+function DashboardWithAccount() {
   const { isSignedIn } = useAuth();
+  return <Dashboard isSignedIn={isSignedIn} />;
+}
+
+function Dashboard({ isSignedIn = false }: { isSignedIn?: boolean }) {
   const dashboardQuery = useQuery({
     queryKey: ['public-dashboard-analytics'],
-    queryFn: publicDashboardApi.getAnalytics,
+    queryFn: ({ signal }) => publicDashboardApi.getAnalytics(signal),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -52,16 +54,18 @@ export default function PublicDashboard() {
           <div className="cinema-story">
             <h1 className="cinema-title">Film diaries</h1>
             <p>Explore what people watch, how they rate it and where their tastes overlap.</p>
-            <Link href={isSignedIn ? '/overview' : '/sign-in?redirect_url=%2Foverview'} className="cinema-cta">
-              {isSignedIn ? 'See recent watches' : 'Sign in to explore'} <ArrowRight aria-hidden />
-            </Link>
+            {isSignedIn ? (
+              <Link href="/overview" className="cinema-cta">See recent watches <ArrowRight aria-hidden /></Link>
+            ) : (
+              <a href="#activity" className="cinema-cta">Explore activity <ArrowDown aria-hidden /></a>
+            )}
           </div>
         </div>
       </div>
-      <div className="spy-public-content">
+      <div className="spy-public-content" id="activity" tabIndex={-1}>
         <div className="spy-page-heading">
           <h2>Movie activity at a glance, without exposing anyone&apos;s profile.</h2>
-          <p>These are anonymous totals across all imported profiles. Names, titles and viewing dates stay private.</p>
+          <p>These totals cover completed imports. Names, film titles and individual viewing dates stay private.</p>
         </div>
         <div className="spy-panels">{content}</div>
       </div>
@@ -87,7 +91,7 @@ export default function PublicDashboard() {
         <PanelError
           severity="fatal"
           title="The public dashboard could not be loaded."
-          body="The aggregate endpoint did not respond. Nothing on this page can be shown without it."
+          body="We couldn’t reach the latest totals. Try loading them again."
           onRetry={() => dashboardQuery.refetch()}
           actionLabel="RELOAD"
         />
@@ -98,6 +102,25 @@ export default function PublicDashboard() {
   const analytics = dashboardQuery.data;
   const stats = analytics.system_stats;
   const signals = analytics.signal_counts;
+  if (!stats.total_profiles) {
+    return renderShell(
+      <Panel title="Waiting for the first import" src="profiles" wide>
+        <p className="spy-blurb">
+          {analytics.data_health.active_profiles
+            ? 'Profiles are being monitored, but none has a completed import yet.'
+            : 'There are no imported profiles yet.'}
+          {' '}Ratings, diary activity and overlap counts will appear here after the first import.
+        </p>
+        <div className="flex flex-wrap items-center gap-3 px-[var(--panel-inset)] py-3">
+          <button type="button" className="spy-button" disabled={dashboardQuery.isFetching}
+            onClick={() => dashboardQuery.refetch()}>
+            {dashboardQuery.isFetching ? 'Checking…' : 'Check for updates'}
+          </button>
+          {isSignedIn && <Link className="text-term-accent underline" href="/data?tab=profiles">Choose profiles</Link>}
+        </div>
+      </Panel>,
+    );
+  }
   const feeds = analytics.data_health.feeds;
   const feedNote = feeds && feeds.active > 0
     ? ` Recent activity: ${feeds.fresh} of ${feeds.active} feeds checked successfully in the previous ${Math.ceil(feeds.window_seconds / 60)} minutes as of ${new Date(feeds.checked_at).toLocaleString('en-GB', {
@@ -110,30 +133,15 @@ export default function PublicDashboard() {
       })
     : 'Not yet';
 
-  const { distribution, rated: ratingTotal, films, average } = libraryTotals(analytics);
-  const ratingBars = RATING_ORDER.filter((key) => key in distribution).map((key) => ({
-    name: STAR_LABEL[key] ?? key,
-    weight: distribution[key],
-    value: distribution[key].toLocaleString(),
-    sub: ratingTotal ? `${Math.round((distribution[key] / ratingTotal) * 100)}%` : '',
-  }));
+  const totals = libraryTotals(analytics);
+  const { films, average } = totals;
 
   // A month still in progress is not a month with less watching in it. The
   // average is taken over completed months only, and the partial one is named
   // rather than quietly dragging the figure down.
   const activity = analytics.activity_data ?? [];
-  const completedMonths = activity.filter((entry) => !entry.is_partial);
+  const completed = completedAverages(activity);
   const partialMonth = activity.find((entry) => entry.is_partial);
-  const completed = {
-    months: completedMonths.length,
-    watchAverage: completedMonths.length
-      ? completedMonths.reduce((sum, entry) => sum + entry.movies_watched, 0) / completedMonths.length
-      : 0,
-    uniqueAverage: completedMonths.length
-      ? completedMonths.reduce((sum, entry) => sum + (entry.unique_movies ?? 0), 0) /
-        completedMonths.length
-      : 0,
-  };
   const partialLabel = partialMonth
     ? new Date(`${partialMonth.month}-01T00:00:00Z`).toLocaleDateString('en-GB', {
         month: 'long',
@@ -141,7 +149,9 @@ export default function PublicDashboard() {
         timeZone: 'UTC',
       })
     : null;
-  const activityCaveat = partialLabel
+  const activityCaveat = !completed
+    ? (partialLabel ? `${partialLabel} is still in progress. Monthly averages need a complete month.` : null)
+    : partialLabel
     ? `${partialLabel} is month to date and is excluded from the completed-month average, which is taken over ${completed.months} completed month${completed.months === 1 ? '' : 's'}.`
     : `Averaged over ${completed.months} completed month${completed.months === 1 ? '' : 's'}.`;
 
@@ -167,10 +177,10 @@ export default function PublicDashboard() {
 
       <Panel
         title="HOW EVERYBODY RATES"
-        src={stats.library ? 'profile_films.rating' : 'ratings.rating'} placement="ratings"
-        blurb="The whole distribution, not an average. Anonymous — a bar is a count of ratings, never a person."
+        src={ratingSource(stats)} placement="ratings"
+        blurb={totals.rated ? `Share of ${totals.rated.toLocaleString()} ratings at each star level. Unrated films are excluded.` : 'No star ratings have been imported yet.'}
       >
-        <Bars items={ratingBars} />
+        {totals.rated > 0 && <Bars items={ratingBars(totals)} />}
       </Panel>
 
       <Panel
@@ -178,22 +188,24 @@ export default function PublicDashboard() {
         src="watch_events.watched_date"
         placement="months"
         stats={
-          completed.months
+          completed
             ? [
                 { big: completed.watchAverage.toFixed(1), unit: 'WATCHES / MONTH' },
-                { big: completed.uniqueAverage.toFixed(1), unit: 'UNIQUE FILMS / MONTH' },
+                { big: completed.uniqueAverage?.toFixed(1) ?? '—', unit: 'UNIQUE FILMS / MONTH' },
               ]
             : undefined
         }
-        caveat={activityCaveat}
+        caveat={completed && completed.uniqueAverage == null
+          ? `${activityCaveat} Some months lack distinct film counts, so the unique-film average is unavailable.`
+          : activityCaveat}
       >
         <MonthlyActivity activity={activity} />
       </Panel>
 
       <Panel
         title="ANONYMOUS OVERLAP TOTALS"
-        src="ratings × ratings"
-        blurb="How much overlap exists in the dataset. Names, profile pairs, titles, ratings and watch dates stay inside the signed-in workspace."
+        src={stats.mixed_library ? 'profile_films · older ratings' : stats.library ? 'profile_films.latest_watched_date' : 'ratings.watched_date'}
+        blurb="Each person contributes their latest recorded date for a film. Matching dates alone can’t tell us whether they watched together."
         wide
       >
         <Rows
@@ -201,9 +213,9 @@ export default function PublicDashboard() {
           head={['WHAT', ['COUNT', 'right']]}
           rows={[
             ['Same-day watches', signals.same_day_events],
-            ['Within a day', signals.one_day_gap_events],
+            ['One day apart', signals.one_day_gap_events],
             ['Shared titles', signals.shared_titles],
-            ['Profiles carrying diary dates', signals.profiles_with_diary_dates],
+            ['Profiles with diary dates', signals.profiles_with_diary_dates],
           ].map(([label, value]) => ({
             cells: [
               cell(label as string, { font: 's', size: '11px' }),
@@ -213,12 +225,12 @@ export default function PublicDashboard() {
         />
       </Panel>
 
-      <Panel title="WHAT SIGNING IN ADDS" src="the private workspace" wide>
+      {!publicOnly && <Panel title="WHAT SIGNING IN ADDS" src="the private workspace" wide>
         <Notes
           items={[
             {
               label: 'Who watched the same thing, and when',
-              text: 'Same film, close in time, named on both sides — with the honest account of how sure we are about each one.',
+              text: 'Compare diary dates for the same film and see which entries support each overlap.',
             },
             {
               label: 'What one person is like, and how two relate',
@@ -230,7 +242,7 @@ export default function PublicDashboard() {
             },
             {
               label: 'Where the data came from, and what is missing',
-              text: 'Every panel names the table it reads and says what it is waiting for. Nothing here is a claim without a source.',
+              text: 'Check which profiles have been refreshed, how far their diaries go back and where dates are missing.',
             },
           ]}
         />
@@ -245,7 +257,7 @@ export default function PublicDashboard() {
             Latest profile import: {lastSync}
           </span>
         </div>
-      </Panel>
+      </Panel>}
     </>,
   );
 }
@@ -254,8 +266,8 @@ function PublicHeader({ isSignedIn }: { isSignedIn: boolean | undefined }) {
   return (
     <header className="spy-public-header">
       <Wordmark />
-      <div className="spy-public-access flex min-w-0 items-center gap-2">
-        {isSignedIn ? (
+      <div className="spy-public-access flex shrink-0 items-center gap-2">
+        {publicOnly ? <span>Public view</span> : isSignedIn ? (
           <>
             <Link
               href="/overview"

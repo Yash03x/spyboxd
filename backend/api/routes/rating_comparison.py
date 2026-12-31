@@ -4,9 +4,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from api.routes.people_scope import PeopleScope, comparison_subject
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
-from services.profile_access import accessible_profiles, require_profile_access
 from services.rating_comparison import DEFAULT_LIMIT, MAX_LIMIT, build_rating_comparison
 
 
@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api", tags=["rating comparison"])
 def get_rating_comparison(
     username: str,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    scope: PeopleScope | None = None,
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
@@ -34,10 +35,7 @@ def get_rating_comparison(
     unaffected.
     """
 
-    profile = require_profile_access(db, user, username)
-    authorized_profile_ids = [
-        visible_profile.id for visible_profile in accessible_profiles(db, user)
-    ]
+    profile, authorized_profile_ids = comparison_subject(db, user, username, scope)
     return build_rating_comparison(
         db,
         profile,

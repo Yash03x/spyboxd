@@ -7,12 +7,13 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+import re
 from uuid import uuid4
 
 from sqlalchemy import or_, update
-from database.models import AppUser, PersonalAnimeSync
+from database.models import AppUser, PersonalAnimeImport, PersonalAnimeSync
 from services.anime_export import (AnimeImportError, AnimeStorageLimit, STATUS_LABELS, _date_value,
-                                   latest_snapshot, save_snapshot)
+                                   changed_entry_fields, latest_snapshot, save_snapshot)
 from services.anime_metadata import aware
 from services.mal_client import MALClient, MALError, MALRequestError
 
@@ -31,23 +32,35 @@ def configured():
     return bool(os.getenv("MAL_CLIENT_ID", "").strip())
 
 
+def _latest_identity(db, owner_id):
+    # Status is polled even when the sync controls are closed. Avoid loading
+    # and decoding a potentially 20,000-title payload on each check.
+    return db.query(PersonalAnimeImport.id, PersonalAnimeImport.mal_username).filter(
+        PersonalAnimeImport.user_id == owner_id
+    ).order_by(PersonalAnimeImport.id.desc()).first()
+
+
 def sync_status(db, owner_id):
     state = db.get(PersonalAnimeSync, owner_id)
+    latest = _latest_identity(db, owner_id)
     now = datetime.now(timezone.utc)
+    retry_at = aware(state.last_attempt_at) + COOLDOWN if state and state.last_attempt_at else None
     return {"configured": configured(), "enabled": bool(state and state.enabled),
             "interval_hours": 6,
+            "manual_retry_at": retry_at.isoformat() if retry_at and retry_at > now else None,
             "last_attempt_at": state.last_attempt_at.isoformat() if state and state.last_attempt_at else None,
             "last_success_at": state.last_success_at.isoformat() if state and state.last_success_at else None,
             "next_sync_at": state.next_sync_at.isoformat() if state and state.next_sync_at and state.enabled else None,
             "running": bool(state and state.lease_expires_at and aware(state.lease_expires_at) > now),
             "last_error": state.last_error if state else None,
-            "username": (snapshot.mal_username if (snapshot := latest_snapshot(db, owner_id)) else None)}
+            "username": latest.mal_username if latest else None,
+            "latest_snapshot_id": latest.id if latest else None}
 
 
 def set_enabled(db, owner, enabled):
     if enabled and not configured():
         raise SyncUnavailable("Add MAL_CLIENT_ID to the API environment before enabling automatic sync.", 503)
-    if enabled and not latest_snapshot(db, owner.id):
+    if enabled and not _latest_identity(db, owner.id):
         raise SyncUnavailable("Import your MAL export first to identify the account to sync.")
     db.query(AppUser).filter_by(id=owner.id).with_for_update().one()
     state = db.get(PersonalAnimeSync, owner.id)
@@ -70,6 +83,12 @@ def _number(value, label, *, minimum=0, maximum=1_000_000):
     return value
 
 
+def _valid_text(value, limit):
+    # JSON can contain NUL or isolated surrogate escapes. Neither can be
+    # stored as PostgreSQL JSONB, and a late write error would strand the lease.
+    return isinstance(value, str) and len(value) <= limit and not re.search(r"[\x00\ud800-\udfff]", value)
+
+
 def normalize_entries(rows):
     result, seen = [], set()
     for row in rows:
@@ -81,17 +100,17 @@ def normalize_entries(rows):
             raise MALRequestError("MAL returned duplicate title IDs; previous snapshot retained")
         seen.add(mal_id)
         name = title.get("title")
-        if (not isinstance(name, str) or not name.strip() or len(name) > 500
+        if (not _valid_text(name, 500) or not name.strip()
                 or not isinstance(status.get("status"), str) or status["status"] not in STATUS_LABELS):
             raise MALRequestError("MAL returned an invalid title or list status; previous snapshot retained")
         watched = _number(status.get("num_episodes_watched"), "episode progress")
         episodes = _number(title.get("num_episodes", 0), "episode count") or None
         score = _number(status.get("score"), "score", maximum=10) or None
-        rewatching = status.get("is_rewatching", False)
+        rewatching = status.get("is_rewatching")
         if type(rewatching) is not bool:
-            raise MALRequestError("MAL returned an invalid rewatch flag")
-        dates = [status.get(key) or "" for key in ("start_date", "finish_date")]
-        if any(not isinstance(value, str) or len(value) > 20 for value in dates):
+            raise MALRequestError("MAL returned a missing or invalid rewatch flag. Previous snapshot retained.")
+        dates = [status[key] if status.get(key) is not None else "" for key in ("start_date", "finish_date")]
+        if any(not _valid_text(value, 20) for value in dates):
             raise MALRequestError("MAL returned an invalid list date")
         start, sp = _date_value(dates[0])
         finish, fp = _date_value(dates[1])
@@ -116,6 +135,14 @@ def normalize_entries(rows):
     return sorted(result, key=lambda row: row["mal_id"])
 
 
+def _list_changed(previous, incoming):
+    if len(previous) != len(incoming):
+        return True
+    by_id = {row["mal_id"]: row for row in previous}
+    return any(row["mal_id"] not in by_id or changed_entry_fields(by_id[row["mal_id"]], row)
+               for row in incoming)
+
+
 def sync_owner(db, owner_id, *, client=None, scheduled=False, now=None):
     now = now or datetime.now(timezone.utc)
     if client is None and not configured():
@@ -127,6 +154,7 @@ def sync_owner(db, owner_id, *, client=None, scheduled=False, now=None):
     if not baseline:
         raise SyncUnavailable("Import a MAL export before syncing.")
     baseline_id, username, mal_user_id = baseline.id, baseline.mal_username, baseline.mal_user_id
+    previous = baseline.payload["entries"]
     state = db.get(PersonalAnimeSync, owner_id)
     if state is None:
         state = PersonalAnimeSync(user_id=owner_id, enabled=False)
@@ -145,17 +173,18 @@ def sync_owner(db, owner_id, *, client=None, scheduled=False, now=None):
     db.commit()  # No database lock is held during provider requests.
     try:
         entries = normalize_entries((client or MALClient()).fetch_private_list(username))
-        if not entries and baseline.payload["entries"]:
+        if not entries and previous:
             raise MALRequestError("MAL returned an empty list. Import an empty XML export explicitly if you intend to clear it.")
+        changed = _list_changed(previous, entries)
         owner = db.query(AppUser).filter_by(id=owner_id, is_active=True).with_for_update().first()
         db.refresh(state)
         if not owner or state.lease_token != token or aware(state.lease_expires_at) <= datetime.now(timezone.utc):
             raise SyncUnavailable("The sync was cancelled or expired. Existing imports are unchanged.")
-        latest = latest_snapshot(db, owner_id)
-        if latest.id != baseline_id:
+        latest = _latest_identity(db, owner_id)
+        if not latest or latest.id != baseline_id:
             raise SyncUnavailable("A newer import arrived during sync. It was preserved; retry later.")
         created = False
-        if entries != sorted(latest.payload["entries"], key=lambda row: row["mal_id"]):
+        if changed:
             canonical = json.dumps(entries, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
             # Include the predecessor so a real later reversion can be saved,
             # while identical consecutive successful checks create no duplicates.

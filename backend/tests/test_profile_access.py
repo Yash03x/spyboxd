@@ -401,12 +401,89 @@ def test_me_returns_canonical_identity_and_primary_profile_status(database):
         backend_main.app.dependency_overrides.clear()
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
     assert response.json() == {
         "user_id": "new_user",
         "is_admin": False,
         "letterboxd_username": "FilmFan",
         "primary_profile_status": "pending",
     }
+
+
+def test_roster_aggregates_all_profiles_in_a_fixed_number_of_queries(database):
+    profiles = [_profile(i, f"Member{i}") for i in range(1, 18)]
+    profiles[-1].is_active = False
+    database.add_all(profiles + [
+        Movie(id=1, canonical_key="cat:1", title="Echo", normalized_title="echo"),
+        Movie(id=2, canonical_key="cat:2", title="Echo", normalized_title="echo"),
+        ProfileFilm(id=1, profile_id=1, movie_id=1, rating=4.5, is_liked=True, watch_count=3),
+        ProfileFilm(id=2, profile_id=1, movie_id=2, rating=None),
+        ProfileFilm(id=3, profile_id=2, movie_id=1, rating=0.5, removed_at=datetime.now(timezone.utc)),
+        Rating(id=1, profile_id=3, movie_title="Old record", rating=3.0),
+        Rating(id=2, profile_id=4, movie_title="No stars", rating=0),
+        Rating(id=3, profile_id=4, movie_title="Removed", rating=2.0, removed_at=datetime.now(timezone.utc)),
+        Rating(id=4, profile_id=17, movie_title="Hidden", rating=4.0),
+    ])
+    database.commit()
+    statements = []
+
+    @event.listens_for(database.get_bind(), "before_cursor_execute")
+    def count_queries(_connection, _cursor, statement, *_args):
+        statements.append(statement)
+
+    roster = backend_main._serialize_profiles(database, profiles)["profiles"]
+    assert len(statements) <= 4
+    assert len(roster) == 16
+    assert [p["total_films"] for p in roster[:4]] == [2, 0, 1, 1]
+    assert [p["rated_films"] for p in roster[:4]] == [1, 0, 1, 0]
+    assert [p["liked_films"] for p in roster[:4]] == [1, 0, 0, 0]
+    assert roster[0]["avg_rating"] == 4.5
+    assert roster[2]["avg_rating"] == 3.0
+    assert backend_main._serialize_profiles(database, []) == {"profiles": []}
+    assert len(statements) <= 4
+
+
+def test_profile_totals_match_the_library_and_recent_watches_keep_occurrences(database):
+    day = datetime.now(timezone.utc).date()
+    last_year = date(day.year - 1, 12, 31)
+    removed = datetime.now(timezone.utc)
+    profile = _profile(1, "Alpha")
+    database.add_all([profile, _profile(2, "Other"),
+        Movie(id=1, canonical_key="cat:1", title="Echo", normalized_title="echo", release_year=2001),
+        Movie(id=2, canonical_key="cat:2", title="Echo", normalized_title="echo", release_year=2001),
+        ProfileFilm(id=1, profile_id=1, movie_id=1, rating=4, latest_watched_date=day,
+                    is_liked=True, watch_count=2, rewatch_count=1, tags=["mystery"]),
+        ProfileFilm(id=2, profile_id=1, movie_id=2, latest_watched_date=day, tags=["mystery"]),
+        ProfileFilm(id=3, profile_id=2, movie_id=2, rating=5),
+        WatchEvent(id=1, event_key="one", profile_id=1, movie_id=1, source_kind="diary_csv",
+                   watched_date=last_year, rating=2.5),
+        WatchEvent(id=2, event_key="again", profile_id=1, movie_id=1, source_kind="diary_csv",
+                   watched_date=day, rating=4, is_rewatch=True),
+        WatchEvent(id=3, event_key="two", profile_id=1, movie_id=2, source_kind="diary_csv", watched_date=day),
+        WatchEvent(id=4, event_key="old", profile_id=1, movie_id=2, source_kind="diary_csv",
+                   watched_date=day, superseded_at=removed),
+        WatchEvent(id=5, event_key="other", profile_id=2, movie_id=2, source_kind="diary_csv", watched_date=day),
+        Review(id=1, profile_id=1, movie_title="Gone", removed_at=removed),
+    ])
+    database.commit()
+    admin = _user("admin_user", admin=True)
+    analysis = asyncio.run(backend_main.get_analysis("Alpha", db=database, user=admin))
+    snapshot = asyncio.run(backend_main.get_public_profile("Alpha", db=database, user=admin))
+    catalog = list_profile_catalog(database, admin)
+    assert catalog["profiles"][0]["total_films"] == 2
+    for source in (snapshot, analysis):
+        assert source["total_films"] == 2
+        assert source["rated_films"] == source["liked_films"] == 1
+        assert source["avg_rating"] == 4
+    assert analysis["profile_header"]["films_this_year"] == 2
+    assert analysis["tag_counts"] == [{"tag": "mystery", "count": 2}]
+    assert analysis["rating_distribution"] == {"4.0": 1}
+    assert analysis["recent_reviews"] == []
+    assert [r["rating"] for r in analysis["recent_ratings"]] == [4.0]
+    recent = analysis["recent_watching_trend"]
+    assert [entry["movie_id"] for entry in recent] == [2, 1, 1]
+    assert [entry["rating"] for entry in recent] == [None, 4, 2.5]
+    assert recent[1]["is_rewatch"]
 
 
 def test_profile_analysis_exposes_review_spoiler_metadata(database):
@@ -1323,6 +1400,94 @@ def test_dashboard_library_keeps_same_title_films_and_diary_only_ratings_in_scop
     }
     assert repo.get_system_stats(usernames=["Beta"])["library"]["films"] == 1
     assert repo.get_system_stats(usernames=[])["library"] is None
+    # Only movie 2 is shared. Alpha's diary-only five stars belong to it,
+    # while the four-star rating is for a different film with the same name.
+    pair, = result["group_signals"]["aligned_pairs"]
+    assert pair["shared_titles"] == pair["rating_overlap_count"] == 1
+    assert pair["average_rating_gap"] == 2.0
+
+
+def test_top_movies_require_distinct_raters_of_the_same_film_in_scope(database):
+    database.add_all([_profile(i, f"member{i}") for i in range(1, 5)])
+    database.add_all([
+        Movie(id=i, title="Echo", normalized_title="echo", release_year=2000, canonical_key=f"test:{i}")
+        for i in range(1, 4)
+    ])
+    for movie_id, stars in enumerate(([4.0, 3.0, 2.0], [4.5, 5.0, 4.0], [5.0, 5.0, None]), start=1):
+        for profile_id, rating in enumerate([*stars, 1.0], start=1):
+            database.add(ProfileFilm(
+                id=movie_id * 10 + profile_id, profile_id=profile_id, movie_id=movie_id,
+                rating=rating, watch_count=3, rewatch_count=2,
+            ))
+    database.commit()
+    repo = AnalyticsRepository(database)
+    scope = ["member1", "member2", "member3"]
+    movies = repo.get_top_rated_movies(usernames=scope)
+    assert [(row["movie_id"], row["total_ratings"], row["average_rating"]) for row in movies] == [
+        (2, 3, 4.5), (1, 3, 3.0),
+    ]
+    assert repo.get_top_rated_movies(usernames=scope, limit=1) == movies[:1]
+    assert repo.get_top_rated_movies(usernames=scope[:2]) == []
+    database.get(ProfileFilm, 23).removed_at = datetime.now(timezone.utc)
+    database.commit()
+    assert repo.get_top_rated_movies(usernames=scope) == movies[1:]
+
+
+def test_dashboard_overlap_uses_active_movie_ids_and_latest_dates(database):
+    day = date(2026, 7, 12)
+    removed = datetime(2026, 7, 15, tzinfo=timezone.utc)
+    database.add_all([
+        _profile(1, "Alpha"), _profile(2, "Beta"), _profile(3, "Outside"),
+        Movie(id=1, title="Echo", normalized_title="echo", release_year=2000, canonical_key="test:a"),
+        Movie(id=2, title="Echo", normalized_title="echo", release_year=2000, canonical_key="test:b"),
+        Rating(id=1, profile_id=1, movie_id=1, movie_title="Echo", movie_year=2000, rating=4.0, watched_date=day),
+        Rating(id=2, profile_id=2, movie_id=2, movie_title="Echo", movie_year=2000, rating=4.0, watched_date=day),
+        ProfileFilm(id=1, profile_id=1, movie_id=1, rating=4.0, latest_watched_date=day),
+        ProfileFilm(id=2, profile_id=2, movie_id=2, rating=4.0, latest_watched_date=day),
+        ProfileFilm(id=3, profile_id=1, movie_id=2, rating=1.0, latest_watched_date=day, removed_at=removed),
+        ProfileFilm(id=4, profile_id=3, movie_id=2, rating=3.5, latest_watched_date=day),
+    ])
+    database.commit()
+    repo = AnalyticsRepository(database)
+    signals = repo.build_dashboard_analytics_snapshot(usernames=["Alpha", "Beta"])["group_signals"]
+    assert signals["summary"]["shared_titles"] == 0
+    assert signals["summary"]["same_day_events"] == 0
+    assert signals["aligned_pairs"] == []
+    # Reintroducing the film revives just that pairing. A repeat watch is not
+    # another rating, and an unrated watch does not imply agreement.
+    former = database.get(ProfileFilm, 3)
+    former.removed_at = None
+    former.rating = None
+    former.latest_watched_date = date(2026, 7, 13)
+    former.watch_count = 2
+    former.rewatch_count = 1
+    database.commit()
+    result = repo.build_dashboard_analytics_snapshot(usernames=["Alpha", "Beta"])
+    assert result["group_signals"]["summary"]["one_day_gap_events"] == 1
+    pair, = result["group_signals"]["aligned_pairs"]
+    assert pair["shared_titles"] == 1
+    assert pair["rating_overlap_count"] == 0
+    assert pair["average_rating_gap"] is None
+    assert result["top_rated_movies"] == []
+
+
+def test_legacy_dashboard_does_not_average_zero_stars_or_removed_records(database):
+    removed = datetime(2026, 7, 15, tzinfo=timezone.utc)
+    database.add_all([_profile(1, "Alpha"), _profile(2, "Beta")])
+    database.add_all([
+        Rating(id=1, profile_id=1, movie_title="Old", rating=1.5, removed_at=removed),
+        Rating(id=2, profile_id=2, movie_title="Old", rating=3.5),
+        Rating(id=3, profile_id=1, movie_title="Unrated", rating=0.0),
+        Review(id=1, profile_id=1, movie_title="Old", removed_at=removed),
+        Review(id=2, profile_id=2, movie_title="Old"),
+    ])
+    database.commit()
+    snapshot = AnalyticsRepository(database).build_dashboard_analytics_snapshot()
+    assert snapshot["system_stats"]["library"] is None
+    assert snapshot["system_stats"]["global_avg_rating"] == 3.5
+    assert snapshot["system_stats"]["total_reviews"] == 1
+    assert snapshot["rating_distribution"] == {"3.5": 1}
+    assert snapshot["group_signals"]["summary"]["shared_titles"] == 0
 
 
 def test_summary_does_not_hide_unmigrated_profiles_or_make_unrated_films_zero(database):

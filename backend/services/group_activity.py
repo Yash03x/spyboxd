@@ -12,8 +12,10 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
+from database.film_state import active_diary_event
 from database.models import Movie, MovieEnrichment, Profile, ProfileFilm, WatchEvent
 from services.content_traits import review_for_movie
 from services.profile_stats import (
@@ -21,6 +23,14 @@ from services.profile_stats import (
     MARATHON_MAX_HOURS,
     MARATHON_MIN_FILMS,
 )
+
+
+def _activity(db: Session, profile_ids: Sequence[int], *columns):
+    """Keep date-only aggregates on the diary table, including every rewatch."""
+    return db.query(*columns).filter(
+        WatchEvent.profile_id.in_(profile_ids),
+        active_diary_event(),
+    )
 
 
 def _dated_events(
@@ -32,7 +42,8 @@ def _dated_events(
         return []
 
     rows = (
-        db.query(
+        _activity(
+            db, profile_ids,
             WatchEvent.profile_id,
             WatchEvent.watched_date,
             Movie.title,
@@ -41,11 +52,7 @@ def _dated_events(
         )
         .join(Movie, Movie.id == WatchEvent.movie_id)
         .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
-        .filter(
-            WatchEvent.profile_id.in_(profile_ids),
-            WatchEvent.superseded_at.is_(None),
-            WatchEvent.watched_date.isnot(None),
-        )
+        .order_by(WatchEvent.profile_id, WatchEvent.watched_date, WatchEvent.id)
         .all()
     )
     return [(row[0], row[1], row[2] or "", review_for_movie(row).runtime_for(row[3])[0]) for row in rows]
@@ -56,20 +63,27 @@ def _undated_count(db: Session, profile_ids: Sequence[int]) -> int:
 
     ``watch_events.watched_date`` is NOT NULL, so an undated *event* cannot
     exist — counting those would always return zero and quietly claim full
-    coverage. An undated film is a ``profile_films`` row with no first-watch
-    date, which is what a ratings snapshot without a diary produces.
+    coverage. A snapshot can lack a first-watch date even after a later
+    diary import dates that same person's film.
     """
 
     if not profile_ids:
         return 0
+    dated = db.query(WatchEvent.id).filter(
+        WatchEvent.profile_id == ProfileFilm.profile_id,
+        WatchEvent.movie_id == ProfileFilm.movie_id,
+        active_diary_event(),
+    ).exists()
     return (
-        db.query(ProfileFilm)
+        db.query(func.count(ProfileFilm.id))
         .filter(
             ProfileFilm.profile_id.in_(profile_ids),
             ProfileFilm.removed_at.is_(None),
             ProfileFilm.first_watched_date.is_(None),
+            ProfileFilm.latest_watched_date.is_(None),
+            ~dated,
         )
-        .count()
+        .scalar()
     )
 
 
@@ -177,11 +191,12 @@ def build_weekday_rhythm(db: Session, profiles: Sequence[Profile]) -> Dict[str, 
     is as fine-grained as time gets — there is no late-night pattern to find."""
 
     profile_ids = [profile.id for profile in profiles]
-    events = _dated_events(db, profile_ids)
-
     counts = [0] * 7
-    for _, watched_date, _, _ in events:
-        counts[watched_date.weekday()] += 1
+    if profile_ids:
+        weekday = extract("dow", WatchEvent.watched_date)
+        for day, count in _activity(db, profile_ids, weekday, func.count()).group_by(weekday):
+            # PostgreSQL and SQLite number Sunday zero. The chart starts Monday.
+            counts[(int(day) + 6) % 7] = count
 
     total = sum(counts)
     undated = _undated_count(db, profile_ids)
@@ -216,13 +231,14 @@ def build_season_shape(db: Session, profiles: Sequence[Profile]) -> Dict[str, An
     """
 
     profile_ids = [profile.id for profile in profiles]
-    events = _dated_events(db, profile_ids)
-
     counts = [0] * 12
     years: set[int] = set()
-    for _, watched_date, _, _ in events:
-        counts[watched_date.month - 1] += 1
-        years.add(watched_date.year)
+    if profile_ids:
+        year = extract("year", WatchEvent.watched_date)
+        month = extract("month", WatchEvent.watched_date)
+        for y, m, count in _activity(db, profile_ids, year, month, func.count()).group_by(year, month):
+            counts[int(m) - 1] += count
+            years.add(int(y))
 
     total = sum(counts)
     ordered = sorted(range(12), key=lambda index: counts[index])
@@ -245,7 +261,7 @@ def build_season_shape(db: Session, profiles: Sequence[Profile]) -> Dict[str, An
         "quietest": MONTH_NAMES[quietest] if quietest is not None else None,
         "caveat": (
             f"Folded from {len(years)} year{'s' if len(years) != 1 else ''} of dated watches. "
-            "A month that looks quiet here is a habit, not a bad month — the years are stacked."
+            "Months can have different diary coverage. A low count alone cannot establish a seasonal habit."
             if total
             else "No dated watches in the selection, so there is no seasonal shape to fold."
         ),
@@ -274,29 +290,25 @@ def build_logging_lag(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any
     if not profile_ids:
         return {"buckets": [], "measured": 0, "total": 0, "caveat": "No profiles selected."}
 
-    rows = (
-        db.query(WatchEvent.watched_date, WatchEvent.logged_date)
-        .filter(
-            WatchEvent.profile_id.in_(profile_ids),
-            WatchEvent.superseded_at.is_(None),
-            WatchEvent.watched_date.isnot(None),
-        )
-        .all()
-    )
+    rows = _activity(
+        db, profile_ids, WatchEvent.watched_date, WatchEvent.logged_date, func.count()
+    ).group_by(WatchEvent.watched_date, WatchEvent.logged_date)
 
     counts = {label: 0 for label, _, _ in LAG_BUCKETS}
-    measured = 0
-    for watched_date, logged_date in rows:
+    total = measured = invalid = 0
+    for watched_date, logged_date, count in rows:
+        total += count
         if logged_date is None:
             continue
         delta = (logged_date - watched_date).days
         if delta < 0:
             # A log dated before the watch is a data error, not a negative lag.
+            invalid += count
             continue
-        measured += 1
+        measured += count
         for label, low, high in LAG_BUCKETS:
             if delta >= low and (high is None or delta <= high):
-                counts[label] += 1
+                counts[label] += count
                 break
 
     return {
@@ -309,10 +321,11 @@ def build_logging_lag(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any
             for label, _, _ in LAG_BUCKETS
         ],
         "measured": measured,
-        "total": len(rows),
+        "total": total,
         "caveat": (
-            f"{measured:,} of {len(rows):,} dated watches carry a log date. Log dates come from the "
+            f"{measured:,} of {total:,} dated watches have usable log dates. Log dates come from the "
             "official export only — public pages never publish one, so scraped-only profiles cannot "
             "appear here at all."
+            + (f" Excluded {invalid:,} log dates earlier than their watch date." if invalid else "")
         ),
     }

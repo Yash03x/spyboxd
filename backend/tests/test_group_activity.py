@@ -322,3 +322,28 @@ def test_longest_marathon_days_are_longest_not_most_recent(database: Session) ->
     assert result["marathons"][0]["date"] == "2024-01-05"
     # The count still reflects everything that qualified, not the slice.
     assert result["count"] == 2
+
+
+def test_undated_state_with_an_active_diary_entry_is_not_an_excluded_film(database):
+    viewer = _profile(database, "viewer")
+    other = _profile(database, "other")
+    film = _movie(database, "Shared")
+    _film_row(database, viewer, film, None)
+    _film_row(database, other, film, None)
+    _watch(database, viewer, film, date(2025, 6, 1))
+    _watch(database, viewer, film, date(2025, 6, 1))
+    assert build_weekday_rhythm(database, [viewer])["undated"] == 0
+    assert build_weekday_rhythm(database, [viewer, other])["undated"] == 1
+    assert build_weekday_rhythm(database, [viewer])["days"][-1]["watches"] == 2
+
+
+def test_lag_counts_repeated_dates_and_excludes_invalid_log_order(database):
+    viewer = _profile(database, "viewer")
+    film = _movie(database, "Repeated")
+    for logged in (None, date(2025, 5, 31), date(2025, 6, 2), date(2025, 6, 2)):
+        _watch(database, viewer, film, date(2025, 6, 1), logged_date=logged)
+    lag = build_logging_lag(database, [viewer])
+    assert lag["total"] == 4
+    assert lag["measured"] == 2
+    assert lag["buckets"][1] == {"label": "Next day", "events": 2, "share": 1}
+    assert "earlier than" in lag["caveat"]

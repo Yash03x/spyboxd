@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { installApiMocks } from './fixtures/api';
+import { installApiMocks, publicDashboard } from './fixtures/api';
 
 const publicDashboardUrl = /^http:\/\/(?:127\.0\.0\.1|localhost):8000\/api\/public\/dashboard$/;
 
@@ -33,6 +33,13 @@ test('the aggregate dashboard is the anonymous landing page', async ({ page }) =
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId('public-dashboard')).toBeVisible();
   await expect(page.getByRole('heading', { name: /without exposing anyone's profile/i })).toBeVisible();
+  const backdrop = page.locator('.spy-welcome .cinema-backdrop');
+  const heading = page.locator('#activity h2').first();
+  await expect.poll(async () => {
+    const art = await backdrop.boundingBox();
+    const text = await heading.boundingBox();
+    return !!art && !!text && art.y + art.height <= text.y;
+  }).toBe(true);
   const signInLink = page.getByRole('link', { name: 'Sign in to monitor profiles' });
   const createAccountLink = page.getByRole('link', { name: 'Create account' });
   await expect(createAccountLink).toHaveAttribute('href', '/sign-up');
@@ -56,6 +63,37 @@ test('the aggregate dashboard is the anonymous landing page', async ({ page }) =
   expect(theme === 'dark' || theme === 'light').toBe(true);
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme))
     .toContain(theme);
+});
+
+test('the public dashboard remains usable when the sign-in service never loads', async ({ page }) => {
+  // Omit the fixture that normally injects a ready Clerk session.
+  await page.route('https://clerk.example.test/**', route => route.fulfill({ status: 204 }));
+  await page.route(publicDashboardUrl, route => route.fulfill({ json: publicDashboard }));
+  await page.goto('/');
+  await expect(page.getByText('4,325', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Explore activity' }).click();
+  await expect(page).toHaveURL(/\/#activity$/);
+  await expect(page.locator('#activity')).toBeInViewport();
+  await page.goto('/overview');
+  await expect(page).toHaveURL(/\/sign-in(?:\/|\?|$)/);
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toHaveCount(0);
+});
+
+test('the first completed import replaces the public empty state on refresh', async ({ page }) => {
+  await installApiMocks(page, { authenticated: false });
+  await page.route(publicDashboardUrl, route => route.fulfill({ json: {
+    ...publicDashboard,
+    system_stats: { ...publicDashboard.system_stats, total_profiles: 0 },
+    data_health: { active_profiles: 1, completed_profiles: 0, last_synced_at: null },
+    activity_data: [],
+  } }), { times: 1 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Waiting for the first import' })).toBeVisible();
+  await expect(page.getByText(/none has a completed import/)).toBeVisible();
+  await expect(page.getByText('4,325', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await expect(page.getByText('4,325', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Waiting for the first import' })).toHaveCount(0);
 });
 
 test('sign-up uses one required Letterboxd username as the Spyboxd identity', async ({ page }) => {
@@ -113,6 +151,9 @@ for (const authenticated of [false, true]) {
 
     await expectPublicAuthControl(page, authenticated);
     await expect(page.getByText('The public dashboard could not be loaded.')).toBeVisible();
+    await page.unroute(publicDashboardUrl);
+    await page.getByRole('button', { name: 'RELOAD' }).click();
+    await expect(page.getByText('4,325', { exact: true })).toBeVisible();
   });
 }
 
@@ -125,3 +166,22 @@ for (const path of ['/dashboard', '/profiles', '/analysis', '/compare', '/spy-si
     await expect(page).toHaveURL(/\/sign-in(?:\/|\?|$)/);
   });
 }
+
+test('signing out in another tab hides the workspace without an anonymous retry', async ({ page }) => {
+  await installApiMocks(page);
+  const unauthenticated: string[] = [];
+  page.on('request', request => {
+    const { port, pathname } = new URL(request.url());
+    if (port === '8000' && !request.headers().authorization && pathname !== '/api/public/dashboard') {
+      unauthenticated.push(pathname);
+    }
+  });
+  await page.goto('/overview');
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture:session-ended')));
+  await expect(page.getByRole('heading', { name: 'Your session ended' })).toBeVisible();
+  await expect(page.locator('.spy-shell')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Sign in again' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(unauthenticated).toEqual([]);
+});

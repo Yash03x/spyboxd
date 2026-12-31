@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from database.models import (
@@ -82,7 +83,7 @@ def parse_rating_value(value):
 
 def _bounded_rating(value: Any) -> Optional[float]:
     rating = parse_rating_value(value)
-    if rating is None or not 0.5 <= rating <= 5.0:
+    if rating is None or not 0.5 <= rating <= 5.0 or not (rating * 2).is_integer():
         return None
     return rating
 
@@ -96,25 +97,41 @@ def _row_year(row: Mapping[str, Any]) -> Optional[int]:
     return parse_integer(first_value(row, ("Year", "Release Year")), minimum=1800)
 
 
-def _legacy_key(identity: MovieIdentity) -> Tuple[str, Optional[int]]:
-    return identity.title, identity.release_year
+def _diary_watch_date(row: Mapping[str, Any]) -> Optional[date]:
+    # In an official diary export Date is when the log was submitted, even
+    # when the separate Watched Date cell happens to be blank.
+    return parse_date(row.get("Watched Date", row.get("Date")))
 
 
-def _identity_lookup(all_films: pd.DataFrame) -> Dict[Tuple[str, Optional[int]], MovieIdentity]:
-    lookup: Dict[Tuple[str, Optional[int]], MovieIdentity] = {}
+_IdentityLookup = Mapping[Tuple[str, Optional[int]], Optional[MovieIdentity]]
+
+
+def _identity_lookup(all_films: pd.DataFrame) -> _IdentityLookup:
+    """A title and year may only supply missing metadata for a unique work."""
+    lookup: Dict[Tuple[str, Optional[int]], Optional[MovieIdentity]] = {}
     for row in frame_records(all_films):
         identity = movie_identity_from_row(row)
         if identity is not None:
-            lookup[(identity.normalized_title, identity.release_year)] = identity
+            key = (identity.normalized_title, identity.release_year)
+            previous = lookup.setdefault(key, identity)
+            if previous and previous.canonical_key != identity.canonical_key:
+                lookup[key] = None
     return lookup
 
 
 def _enrich_identity(
     identity: MovieIdentity,
-    lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    lookup: _IdentityLookup,
 ) -> MovieIdentity:
     fallback = lookup.get((identity.normalized_title, identity.release_year))
     if fallback is None:
+        return identity
+    if (
+        (identity.letterboxd_id and fallback.letterboxd_id
+         and identity.letterboxd_id != fallback.letterboxd_id)
+        or (identity.letterboxd_slug and fallback.letterboxd_slug
+            and identity.letterboxd_slug != fallback.letterboxd_slug)
+    ):
         return identity
     return MovieIdentity(
         title=identity.title or fallback.title,
@@ -139,14 +156,10 @@ def _new_legacy_payload(
         "movie_title": identity.title,
         "movie_year": identity.release_year,
         "letterboxd_id": identity.letterboxd_id,
-        "rating": parse_rating_value(first_value(row, ("Rating", "Stars"))),
+        "rating": _bounded_rating(first_value(row, ("Rating", "Stars"))),
         # Letterboxd export `Date` values are account-activity timestamps. They
         # are not watch dates unless the row came from diary.csv.
-        "watched_date": (
-            parse_date(first_value(row, ("Watched Date", "Date")))
-            if allow_watched_date
-            else None
-        ),
+        "watched_date": _diary_watch_date(row) if allow_watched_date else None,
         "is_rewatch": parse_boolean(first_value(row, ("Rewatch", "Is_Rewatch", "Is Rewatch"))),
         "is_liked": parse_boolean(first_value(row, ("Liked", "Is_Liked", "Is Liked"))),
         "tags": parse_tags(first_value(row, ("Tags", "Tag"))),
@@ -156,56 +169,44 @@ def _new_legacy_payload(
     }
 
 
-def _merge_legacy_payload(
-    target: Dict[str, Any],
-    row: Mapping[str, Any],
-    identity: MovieIdentity,
-    *,
-    allow_watched_date: bool,
-) -> None:
-    if not target.get("letterboxd_id") and identity.letterboxd_id:
-        target["letterboxd_id"] = identity.letterboxd_id
-    if not target.get("film_slug") and identity.letterboxd_slug:
-        target["film_slug"] = identity.letterboxd_slug
-    if not target.get("poster_url") and identity.poster_url:
-        target["poster_url"] = identity.poster_url
-    if target.get("rating") is None:
-        target["rating"] = parse_rating_value(first_value(row, ("Rating", "Stars")))
-    if allow_watched_date and target.get("watched_date") is None:
-        target["watched_date"] = parse_date(first_value(row, ("Watched Date", "Date")))
-    target["is_rewatch"] = bool(target.get("is_rewatch")) or parse_boolean(
-        first_value(row, ("Rewatch", "Is_Rewatch", "Is Rewatch"))
-    )
-    target["is_liked"] = bool(target.get("is_liked")) or parse_boolean(
-        first_value(row, ("Liked", "Is_Liked", "Is Liked"))
-    )
-    target["has_review"] = bool(target.get("has_review")) or parse_boolean(
-        first_value(row, ("Has_Review", "Has Review"))
-    )
-    existing_tags = list(target.get("tags") or [])
-    seen_tags = {tag.casefold() for tag in existing_tags}
-    for tag in parse_tags(first_value(row, ("Tags", "Tag"))):
-        if tag.casefold() not in seen_tags:
-            existing_tags.append(tag)
-            seen_tags.add(tag.casefold())
-    target["tags"] = existing_tags
-    target["identity"] = _enrich_identity(identity, {
-        (target["identity"].normalized_title, target["identity"].release_year): target["identity"]
+def _merge_legacy_payload(target: Dict[str, Any], incoming: Dict[str, Any]) -> None:
+    """Combine facts about the same work in source order, before or after resolution."""
+    for field in ("letterboxd_id", "film_slug", "poster_url", "movie_year", "rating"):
+        if target[field] is None:
+            target[field] = incoming[field]
+    watched_date = incoming["watched_date"]
+    if watched_date and (not target["watched_date"] or watched_date > target["watched_date"]):
+        target["watched_date"] = watched_date
+    for field in ("is_rewatch", "is_liked", "has_review"):
+        target[field] = target[field] or incoming[field]
+    if incoming["tags"]:
+        target["tags"] = parse_tags([*target["tags"], *incoming["tags"]])
+    # Retain the current library title and slug, even for an older diary alias.
+    identity = incoming["identity"]
+    target["identity"] = _enrich_identity(target["identity"], {
+        (identity.normalized_title, identity.release_year): identity
     })
+
+
+def _has_current_ratings(analyzer_profile) -> bool:
+    return _source_present(analyzer_profile, "ratings.csv") or _frame_has_any_column(
+        getattr(analyzer_profile, "all_films", None), ("Rating", "Stars")
+    )
 
 
 def _build_legacy_movies(
     analyzer_profile,
     profile_id: int,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
-) -> Dict[Tuple[str, Optional[int]], Dict[str, Any]]:
-    movies: Dict[Tuple[str, Optional[int]], Dict[str, Any]] = {}
+    identity_lookup: _IdentityLookup,
+) -> Dict[str, Dict[str, Any]]:
+    movies: Dict[str, Dict[str, Any]] = {}
 
     def ingest_frame(
         frame: pd.DataFrame,
         *,
         force_liked: bool = False,
         allow_watched_date: bool = False,
+        derived_ratings: bool = False,
     ) -> None:
         for row in frame_records(frame):
             if force_liked:
@@ -213,54 +214,37 @@ def _build_legacy_movies(
             identity = movie_identity_from_row(row)
             if identity is None:
                 continue
+            # The HTML scraper also emits ratings.csv without IDs. When
+            # several films share this key, only the comprehensive rows can
+            # attach a rating to the right film. Never make a third film.
+            title_year = (identity.normalized_title, identity.release_year)
+            if (derived_ratings and not identity.letterboxd_id and not identity.letterboxd_slug
+                    and title_year in identity_lookup and identity_lookup[title_year] is None):
+                continue
             identity = _enrich_identity(identity, identity_lookup)
-            key = _legacy_key(identity)
-            if key not in movies:
-                movies[key] = _new_legacy_payload(
-                    profile_id,
-                    identity,
-                    row,
-                    allow_watched_date=allow_watched_date,
-                )
+            key = identity.canonical_key
+            payload = _new_legacy_payload(
+                profile_id, identity, row, allow_watched_date=allow_watched_date,
+            )
+            if key in movies:
+                _merge_legacy_payload(movies[key], payload)
             else:
-                _merge_legacy_payload(
-                    movies[key],
-                    row,
-                    identity,
-                    allow_watched_date=allow_watched_date,
-                )
+                movies[key] = payload
 
     ingest_frame(getattr(analyzer_profile, "all_films", pd.DataFrame()))
-    ingest_frame(getattr(analyzer_profile, "ratings", pd.DataFrame()))
+    ingest_frame(getattr(analyzer_profile, "ratings", pd.DataFrame()), derived_ratings=True)
     ingest_frame(getattr(analyzer_profile, "watched", pd.DataFrame()))
-    ingest_frame(
-        getattr(analyzer_profile, "diary", pd.DataFrame()),
-        allow_watched_date=True,
-    )
+    diary = getattr(analyzer_profile, "diary", pd.DataFrame())
+    if _frame_has_any_column(diary, ("Rating", "Stars")) and _has_current_ratings(analyzer_profile):
+        # A member may clear their film rating after logging a rated watch.
+        # Keep the historical value on the event without restoring it as
+        # the current rating on an explicitly unrated film.
+        diary = diary.drop(columns=["Rating", "Stars"], errors="ignore")
+    ingest_frame(diary, allow_watched_date=True)
     # A row's presence in Letterboxd's likes.csv is itself the liked signal;
     # official exports do not include a redundant boolean column.
     ingest_frame(getattr(analyzer_profile, "likes", pd.DataFrame()), force_liked=True)
 
-    # Review tags apply to the reviewed film. Unioning them here makes both
-    # source kinds compute the same film-level tag union: an official export
-    # (whose diary rows lack review-only tags) no longer narrows the
-    # film-level tags an HTML sync previously established. Tags-only merge —
-    # a review row never creates a film-level payload on its own.
-    for row in frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())):
-        review_tags = parse_tags(first_value(row, ("Tags", "Tag")))
-        if not review_tags:
-            continue
-        identity = movie_identity_from_row(row)
-        if identity is None:
-            continue
-        identity = _enrich_identity(identity, identity_lookup)
-        payload = movies.get(_legacy_key(identity))
-        if payload is None:
-            continue
-        existing_tags = {tag.casefold() for tag in payload["tags"]}
-        payload["tags"].extend(
-            tag for tag in review_tags if tag.casefold() not in existing_tags
-        )
     return movies
 
 
@@ -278,7 +262,9 @@ def _stable_digest(prefix: str, parts: Sequence[Any]) -> str:
     return f"{prefix}:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
 
 
-def _get_or_create_sync(analyzer_profile, profile_id: int, db: Session) -> Tuple[ProfileSync, bool]:
+def _get_or_create_sync(
+    analyzer_profile, profile_id: int, db: Session, *, started_at: Optional[datetime] = None
+) -> Tuple[ProfileSync, bool]:
     source_kind = clean_text(getattr(analyzer_profile, "source_kind", None), max_length=50) or "uploaded_csv_bundle"
     source_fingerprint = clean_text(getattr(analyzer_profile, "source_fingerprint", None), max_length=200)
     if not source_fingerprint:
@@ -314,10 +300,10 @@ def _get_or_create_sync(analyzer_profile, profile_id: int, db: Session) -> Tuple
         return sync, True
     else:
         sync.status = "running"
-        sync.started_at = _utcnow()
         sync.completed_at = None
         sync.error_message = None
         sync.manifest = getattr(analyzer_profile, "manifest", {}) or {}
+    sync.started_at = started_at or _utcnow()
     db.flush()
     return sync, was_completed
 
@@ -328,8 +314,8 @@ def _reconcile_legacy_rows(
     profile_id: int,
     sync: ProfileSync,
     resolver: MovieResolver,
-    legacy_movies: Mapping[Tuple[str, Optional[int]], Dict[str, Any]],
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    legacy_movies: Mapping[int, Dict[str, Any]],
+    identity_lookup: _IdentityLookup,
     films_authoritative: bool,
     reviews_authoritative: bool,
     rating_authoritative: bool,
@@ -357,16 +343,33 @@ def _reconcile_legacy_rows(
     ratings_by_movie_id: Dict[int, Rating] = {}
     pending_title_updates: List[Tuple[Rating, str, Optional[int]]] = []
     pending_replacements: List[Rating] = []
-    for payload in legacy_movies.values():
-        identity = payload["identity"]
-        movie = resolver.resolve(identity)
+    # The optional ratings table has a unique title/year constraint. Keep
+    # an existing owner across source reordering, or use the first film on
+    # the first read. Every movie still gets its own normalized ProfileFilm.
+    title_owners: Dict[Tuple[str, Optional[int]], int] = {}
+    for movie_id, payload in legacy_movies.items():
         legacy_key = (normalize_title(payload["movie_title"]), payload["movie_year"])
-        rating = ratings_by_movie.get(movie.id) or ratings_by_legacy_key.get(legacy_key)
+        current = all_ratings_by_legacy_key.get(legacy_key)
+        if legacy_key not in title_owners or (current and current.movie_id == movie_id):
+            title_owners[legacy_key] = movie_id
+
+    for movie_id, payload in legacy_movies.items():
+        legacy_key = (normalize_title(payload["movie_title"]), payload["movie_year"])
+        if title_owners[legacy_key] != movie_id:
+            continue
+        rating = ratings_by_movie.get(movie_id) or ratings_by_legacy_key.get(legacy_key)
+        if rating is not None and rating.movie_id is None and (
+            (rating.letterboxd_id and payload["letterboxd_id"]
+             and rating.letterboxd_id != payload["letterboxd_id"])
+            or (rating.film_slug and payload["film_slug"] and rating.film_slug != payload["film_slug"])
+        ):
+            # An unlinked legacy row can still identify a different work.
+            rating = None
         conflicting_rating = all_ratings_by_legacy_key.get(legacy_key)
         title_occupied = (
             rating is None
             and conflicting_rating is not None
-            and conflicting_rating.movie_id != movie.id
+            and conflicting_rating.movie_id != movie_id
         )
         if title_occupied and not films_authoritative:
             # A partial source cannot retire an existing alias.
@@ -375,7 +378,7 @@ def _reconcile_legacy_rows(
         if created_rating:
             rating = Rating(
                 profile_id=profile_id,
-                movie_id=movie.id,
+                movie_id=movie_id,
                 first_seen_profile_sync_id=sync.id,
             )
             if title_occupied:
@@ -385,7 +388,7 @@ def _reconcile_legacy_rows(
                 pending_replacements.append(rating)
             else:
                 db.add(rating)
-        rating.movie_id = movie.id
+        rating.movie_id = movie_id
         rating.last_seen_profile_sync_id = sync.id
         rating.removed_at = None
         if created_rating or not films_authoritative:
@@ -410,11 +413,21 @@ def _reconcile_legacy_rows(
             rating.tags = payload["tags"]
         rating.film_slug = payload["film_slug"] or rating.film_slug
         rating.poster_url = payload["poster_url"] or rating.poster_url
-        if not title_occupied:
-            db.flush()
+        if not created_rating:
             seen_rating_ids.add(rating.id)
-        ratings_by_movie_id[movie.id] = rating
+        ratings_by_movie_id[movie_id] = rating
 
+    if diary_authoritative and not films_authoritative:
+        # A complete diary can arrive on its own. Losing the last log for
+        # a film clears its timing, not its current rating or membership.
+        for rating in existing_ratings:
+            if rating.id not in seen_rating_ids and rating.removed_at is None:
+                rating.watched_date = None
+                rating.is_rewatch = False
+
+    # Only pre-existing IDs participate in removal detection. Assign the
+    # newly created IDs and persist changed ratings together.
+    db.flush()
     if films_authoritative:
         stale_rating_ids = [
             rating.id for rating in existing_ratings if rating.id not in seen_rating_ids
@@ -452,7 +465,7 @@ def _reconcile_legacy_rows(
     claimed_review_ids = set()
     review_occurrences: Dict[Tuple[int, Optional[str]], int] = defaultdict(int)
     review_count = 0
-    for row_number, row in enumerate(frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())), start=1):
+    for row in frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())):
         identity = movie_identity_from_row(row)
         if identity is None:
             continue
@@ -503,7 +516,7 @@ def _reconcile_legacy_rows(
         review.movie_year = identity.release_year
         review.letterboxd_id = identity.letterboxd_id or review.letterboxd_id
         review.review_text = clean_text(first_value(row, ("Review", "Review Text"))) or ""
-        review.rating = parse_rating_value(first_value(row, ("Rating", "Stars")))
+        review.rating = _bounded_rating(first_value(row, ("Rating", "Stars")))
         review.published_date = published_date
         review.likes_count = parse_integer(
             first_value(row, ("Review_Likes", "Review Likes", "Likes_Count", "Likes Count")),
@@ -524,6 +537,19 @@ def _reconcile_legacy_rows(
         tags_value = first_value(row, ("Tags", "Tag"))
         if tags_value is not None:
             review.tags = parse_tags(tags_value)
+        # Match by the resolved movie. A review can contribute tags and a
+        # stable ID under a different alias, but cannot create a library row.
+        film = legacy_movies.get(movie.id)
+        if film is not None:
+            film["has_review"] = True
+            if tags_value is not None:
+                film["tags"] = parse_tags([*film["tags"], *review.tags])
+            legacy = ratings_by_movie_id.get(movie.id)
+            if legacy is not None:
+                legacy.letterboxd_id = movie.letterboxd_id or legacy.letterboxd_id
+                legacy.film_slug = legacy.film_slug or movie.letterboxd_slug
+                if tags_authoritative:
+                    legacy.tags = film["tags"]
         db.flush()
         claimed_review_ids.add(review.id)
         review_count += 1
@@ -544,16 +570,17 @@ def _prepare_diary_events(
     *,
     analyzer_profile,
     resolver: MovieResolver,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    identity_lookup: _IdentityLookup,
 ) -> Tuple[List[Dict[str, Any]], int]:
     prepared: List[Dict[str, Any]] = []
     skipped = 0
     occurrences: Dict[Tuple[int, str], int] = defaultdict(int)
+    entry_ids: set[str] = set()
     username = analyzer_profile.username
 
     for row_number, row in enumerate(frame_records(getattr(analyzer_profile, "diary", pd.DataFrame())), start=1):
         identity = movie_identity_from_row(row)
-        watched_date = parse_date(first_value(row, ("Watched Date", "Date")))
+        watched_date = _diary_watch_date(row)
         if identity is None or watched_date is None:
             skipped += 1
             continue
@@ -562,6 +589,10 @@ def _prepare_diary_events(
         occurrence_key = (movie.id, watched_date.isoformat())
         occurrences[occurrence_key] += 1
         source_entry_id = source_entry_id_from_row(row)
+        if source_entry_id:
+            if source_entry_id in entry_ids:
+                raise ValueError(f"Duplicate viewing ID in diary.csv at row {row_number}")
+            entry_ids.add(source_entry_id)
         event_key = diary_event_key(
             username=username,
             identity=MovieIdentity(
@@ -607,10 +638,9 @@ def _upsert_profile_films(
     *,
     profile_id: int,
     sync: ProfileSync,
-    legacy_movies: Mapping[Tuple[str, Optional[int]], Dict[str, Any]],
+    legacy_movies: Mapping[int, Dict[str, Any]],
     ratings_by_movie_id: Mapping[int, Rating],
     prepared_events: Sequence[Dict[str, Any]],
-    resolver: MovieResolver,
     all_films_authoritative: bool,
     diary_authoritative: bool,
     rating_authoritative: bool,
@@ -633,21 +663,22 @@ def _upsert_profile_films(
         movie_id = event["movie"].id
         values = aggregate[movie_id]
         values["dates"].append(event["watched_date"])
+        if event["rating"] is not None:
+            values["rating"] = event["rating"]
         values["watch_count"] += 1
         values["rewatch_count"] += int(event["is_rewatch"])
         values["is_liked"] = values["is_liked"] or event["is_liked"]
         values["has_review"] = values["has_review"] or event["has_review"]
-        values["tags"] = list(dict.fromkeys([*values["tags"], *event["tags"]]))
+        values["tags"] = parse_tags([*values["tags"], *event["tags"]])
 
     states: Dict[int, Dict[str, Any]] = {}
-    for payload in legacy_movies.values():
-        movie = resolver.resolve(payload["identity"])
-        values = aggregate.get(movie.id, {})
-        states[movie.id] = {
+    for movie_id, payload in legacy_movies.items():
+        values = aggregate.get(movie_id, {})
+        states[movie_id] = {
             "rating": _bounded_rating(payload["rating"]),
             "is_liked": bool(payload["is_liked"]) or bool(values.get("is_liked")),
             "has_review": bool(payload["has_review"]) or bool(values.get("has_review")),
-            "tags": list(dict.fromkeys([*(payload.get("tags") or []), *(values.get("tags") or [])])),
+            "tags": parse_tags([*payload["tags"], *values.get("tags", [])]),
             "dates": values.get("dates", []),
             "watch_count": values.get("watch_count", 0),
             "rewatch_count": values.get("rewatch_count", 0),
@@ -656,10 +687,7 @@ def _upsert_profile_films(
         states.setdefault(
             movie_id,
             {
-                "rating": next(
-                    (event["rating"] for event in reversed(prepared_events) if event["movie"].id == movie_id and event["rating"] is not None),
-                    None,
-                ),
+                "rating": values.get("rating"),
                 "is_liked": values["is_liked"],
                 "has_review": values["has_review"],
                 "tags": values["tags"],
@@ -708,9 +736,14 @@ def _upsert_profile_films(
         item.removed_at = None
         result[movie_id] = item
 
-    if all_films_authoritative:
+    if all_films_authoritative or diary_authoritative:
         for movie_id, item in existing.items():
-            if movie_id not in states and item.removed_at is None:
+            if movie_id in states or item.removed_at is not None:
+                continue
+            if diary_authoritative:
+                item.first_watched_date = item.latest_watched_date = None
+                item.watch_count = item.rewatch_count = 0
+            if all_films_authoritative:
                 item.removed_at = now
     db.flush()
     return result, len(states)
@@ -790,7 +823,7 @@ def _upsert_watchlist(
     profile_id: int,
     sync: ProfileSync,
     resolver: MovieResolver,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    identity_lookup: _IdentityLookup,
     authoritative: bool,
     db: Session,
 ) -> int:
@@ -1148,7 +1181,7 @@ def _upsert_source_activities(
     profile_id: int,
     sync: ProfileSync,
     resolver: MovieResolver,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    identity_lookup: _IdentityLookup,
     db: Session,
 ) -> int:
     """Store official-export dates without upgrading them into watch events."""
@@ -1220,7 +1253,8 @@ def _upsert_source_activities(
 def _list_source_key(name: str, url: Optional[str]) -> str:
     normalized_url = normalize_letterboxd_url(url)
     if normalized_url:
-        return f"url:{normalized_url.casefold()}"
+        # Paths (in particular boxd.it short codes) can be case-sensitive.
+        return f"url:{normalized_url}"
     return f"name:{normalize_title(name)}"
 
 
@@ -1230,38 +1264,125 @@ def _upsert_lists(
     profile_id: int,
     sync: ProfileSync,
     resolver: MovieResolver,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    identity_lookup: _IdentityLookup,
     metadata_authoritative: bool,
     db: Session,
 ) -> Tuple[int, int]:
     existing_lists = db.query(MovieList).filter(MovieList.profile_id == profile_id).all()
-    by_key = {item.source_list_key: item for item in existing_lists if item.source_list_key}
-    by_name = {normalize_title(item.name): item for item in existing_lists}
-    seen_list_ids = set()
+    by_url = defaultdict(list)
+    by_name = defaultdict(list)
+    stored_keys = {item.source_list_key: item for item in existing_lists if item.source_list_key}
+    for item in existing_lists:
+        url = normalize_letterboxd_url(item.letterboxd_url)
+        if not url and (item.source_list_key or "").startswith("url:"):
+            url = item.source_list_key[4:]
+        if url:
+            by_url[url].append(item)
+        by_name[normalize_title(item.name)].append(item)
+    seen: Dict[int, MovieList] = {}
+    member_list_ids: set[int] = set()
+    visibility: Dict[int, bool] = {}
+    empty_list_ids: set[int] = set()
+    has_flat_items = _source_present(analyzer_profile, "list_items.csv")
+
+    def observe_visibility(movie_list: MovieList, row: Mapping[str, Any], *, member: bool) -> None:
+        # A private declaration on any row wins. Unknown flag values must
+        # never be interpreted as permission to publish a list.
+        private = ("List_Private", "List Private") if member else ("Private", "Is_Private")
+        public = ("List_Public", "List Public") if member else ("Public", "Is_Public")
+        for key in (*private, *public):
+            if key not in row or is_missing(row[key]):
+                continue
+            allowed = {"no", "false", "0", "0.0", "n", "off"} if key in private else {
+                "yes", "true", "1", "1.0", "y", "on",
+            }
+            visible = str(row[key]).strip().casefold() in allowed
+            visibility[movie_list.id] = visibility.get(movie_list.id, True) and visible
+
+    # Establish the identities in the whole incoming bundle before applying
+    # either source. One side may supply a URL while the other only has a name.
+    metadata = []
+    members = []
+    incoming_urls = defaultdict(set)
+    for row in frame_records(getattr(analyzer_profile, "list_metadata", pd.DataFrame())):
+        name = clean_text(first_value(row, ("Title", "Name", "List_Name", "List Name", "list_name")), max_length=200)
+        if not name:
+            raise ValueError("Missing list name in lists.csv")
+        url = normalize_letterboxd_url(first_value(row, ("URL", "List_URL", "List URL")))
+        if url:
+            incoming_urls[normalize_title(name)].add(url)
+        metadata.append((name, url, row))
+    for frame in getattr(analyzer_profile, "lists", []) or []:
+        if frame is None:
+            continue
+        first = frame.iloc[0].to_dict() if not frame.empty else {}
+        name = clean_text(first_value(first, ("List_Name", "List Name", "list_name")), max_length=200)
+        name = name or clean_text(frame.attrs.get("list_name"), max_length=200)
+        if not name:
+            raise ValueError("Missing name for list membership")
+        url = normalize_letterboxd_url(first_value(first, ("List_URL", "List URL"))) or normalize_letterboxd_url(
+            frame.attrs.get("list_url")
+        )
+        if url:
+            incoming_urls[normalize_title(name)].add(url)
+        members.append((name, url, first, frame))
 
     def get_list(name: str, url: Optional[str], row: Optional[Mapping[str, Any]] = None) -> MovieList:
+        normalized_name = normalize_title(name)
+        if not url:
+            choices = incoming_urls[normalized_name]
+            if len(choices) > 1 or len(by_name[normalized_name]) > 1:
+                raise ValueError("Ambiguous list name in import; include the list URL")
+            url = next(iter(choices), None)
+        # An explicit URL must never fall back to a namesake, including a
+        # previously private list whose members were not refreshed this time.
+        candidates = by_url[url] if url else by_name[normalized_name]
+        if len(candidates) > 1:
+            raise ValueError("Ambiguous saved list identity; include a unique list URL")
+        movie_list = candidates[0] if candidates else None
         source_key = _list_source_key(name, url)
-        movie_list = by_key.get(source_key) or by_name.get(normalize_title(name))
         if movie_list is None:
+            # Older imports folded case in short codes or retained an old
+            # key after a URL change. Only repair a legacy key if it actually
+            # collides, leaving the original list and its members intact.
+            previous = stored_keys.get(source_key)
+            if previous is not None:
+                corrected = _list_source_key(previous.name, previous.letterboxd_url)
+                if corrected in stored_keys:
+                    raise ValueError("Ambiguous stored list URLs; cannot safely match this import")
+                previous.source_list_key = corrected
+                stored_keys[corrected] = previous
+                db.flush()
             movie_list = MovieList(
                 profile_id=profile_id,
                 name=name[:200],
                 source_list_key=source_key,
+                is_public=sync.source_kind != "letterboxd_export",
                 first_seen_profile_sync_id=sync.id,
             )
             db.add(movie_list)
             db.flush()
-            by_key[source_key] = movie_list
-            by_name[normalize_title(name)] = movie_list
+            stored_keys[source_key] = movie_list
+            if url:
+                by_url[url].append(movie_list)
+            by_name[normalized_name].append(movie_list)
         elif not movie_list.source_list_key:
-            movie_list.source_list_key = source_key
-        movie_list.name = name[:200]
-        movie_list.letterboxd_url = normalize_letterboxd_url(url)
+            movie_list.source_list_key = _list_source_key(name, movie_list.letterboxd_url or url)
+        if row is not None or (movie_list.id not in seen and normalize_letterboxd_url(name) != url):
+            movie_list.name = name[:200]
+        if url:
+            movie_list.letterboxd_url = url
         movie_list.last_seen_profile_sync_id = sync.id
         movie_list.removed_at = None
         if row is not None:
+            if movie_list.id in seen:
+                raise ValueError("Duplicate list metadata in import; include a unique list URL")
             movie_list.description = clean_text(first_value(row, ("Description", "Notes")))
-            movie_list.movie_count = parse_integer(first_value(row, ("Film_Count", "Film Count", "Count")), minimum=0) or 0
+            count = parse_integer(first_value(row, ("Film_Count", "Film Count", "Count")), minimum=0)
+            if count is not None:
+                movie_list.movie_count = count
+                if has_flat_items and count == 0:
+                    empty_list_ids.add(movie_list.id)
             # Ranked/published/tags mirror the is_public presence guard below:
             # a metadata row from a source that does not carry these columns
             # (pre-upgrade scraper bundles, official exports) must preserve
@@ -1269,10 +1390,7 @@ def _upsert_lists(
             ranked_value = first_value(row, ("Ranked", "Is_Ranked", "Is Ranked"))
             if ranked_value is not None:
                 movie_list.is_ranked = parse_boolean(ranked_value)
-            if first_value(row, ("Private", "Is_Private")) is not None:
-                movie_list.is_public = not parse_boolean(first_value(row, ("Private", "Is_Private")))
-            elif first_value(row, ("Public", "Is_Public")) is not None:
-                movie_list.is_public = parse_boolean(first_value(row, ("Public", "Is_Public")), default=True)
+            observe_visibility(movie_list, row, member=False)
             published_value = first_value(row, ("Published Date", "Published_Date", "Date"))
             if published_value is not None:
                 movie_list.published_date = parse_date(published_value)
@@ -1282,46 +1400,25 @@ def _upsert_lists(
             tags_value = first_value(row, ("Tags", "List_Tags", "List Tags"))
             if tags_value is not None:
                 movie_list.tags = parse_tags(tags_value)
-        seen_list_ids.add(movie_list.id)
+        seen[movie_list.id] = movie_list
         return movie_list
 
-    for row in frame_records(getattr(analyzer_profile, "list_metadata", pd.DataFrame())):
-        name = clean_text(first_value(row, ("Title", "Name", "List_Name", "List Name")), max_length=200)
-        if not name:
-            continue
-        get_list(name, clean_text(first_value(row, ("URL", "List_URL", "List URL"))), row)
+    for name, url, row in metadata:
+        get_list(name, url, row)
 
     item_count = 0
-    for list_frame in getattr(analyzer_profile, "lists", []) or []:
-        if list_frame is None:
-            continue
-        frame_rows = list(frame_records(list_frame))
-        fallback_name = clean_text(list_frame.attrs.get("list_name"), max_length=200)
-        if fallback_name is None and not list_frame.empty:
-            fallback_name = clean_text(list_frame.iloc[0].get("list_name"), max_length=200)
-        first_row = frame_rows[0] if frame_rows else {}
-        name = clean_text(first_value(first_row, ("List_Name", "List Name", "list_name")), max_length=200) or fallback_name
-        if not name:
-            continue
-        list_url = clean_text(first_value(first_row, ("List_URL", "List URL")))
+    for name, list_url, first_row, list_frame in members:
         movie_list = get_list(name, list_url)
+        if movie_list.id in member_list_ids:
+            raise ValueError("Duplicate list membership snapshots; include a unique list URL")
+        member_list_ids.add(movie_list.id)
+        empty_list_ids.discard(movie_list.id)
         # Official list member CSVs may repeat explicit list metadata. Only
         # consume unambiguous list-prefixed fields here: a generic Description
         # belongs to the individual list item, not to the list itself.
         ranked_value = first_value(first_row, ("List_Ranked", "List Ranked"))
         if ranked_value is not None:
             movie_list.is_ranked = parse_boolean(ranked_value)
-        private_value = first_value(first_row, ("List_Private", "List Private"))
-        public_value = first_value(first_row, ("List_Public", "List Public"))
-        if private_value is not None:
-            movie_list.is_public = not parse_boolean(private_value)
-        elif public_value is not None:
-            movie_list.is_public = parse_boolean(public_value, default=True)
-        elif sync.source_kind == "letterboxd_export":
-            # Account exports can include private lists, but their member CSVs
-            # do not consistently expose visibility. Keep them out of public
-            # product surfaces until visibility is explicit.
-            movie_list.is_public = False
         published_value = first_value(first_row, ("List_Published_Date", "List Published Date"))
         if published_value is not None:
             movie_list.published_date = parse_date(published_value)
@@ -1337,12 +1434,14 @@ def _upsert_lists(
         }
         now = _utcnow()
         for item in current_items.values():
-            item.removed_at = now
+            if item.removed_at is None:
+                item.removed_at = now
         db.flush()
 
         seen_movies = set()
         used_positions = set()
-        for source_position, row in enumerate(frame_rows, start=1):
+        for source_position, row in enumerate(frame_records(list_frame), start=1):
+            observe_visibility(movie_list, row, member=True)
             identity = movie_identity_from_row(row)
             if identity is None:
                 continue
@@ -1371,13 +1470,33 @@ def _upsert_lists(
             item_count += 1
         movie_list.movie_count = len(seen_movies)
 
-    if metadata_authoritative:
+    # The flat scraper CSV has no group for an empty list. Require both
+    # explicit zero metadata and the membership file before retiring rows.
+    if empty_list_ids:
+        db.query(MovieListItem).filter(
+            MovieListItem.movie_list_id.in_(empty_list_ids),
+            MovieListItem.removed_at.is_(None),
+        ).update({MovieListItem.removed_at: _utcnow()}, synchronize_session="fetch")
+    for list_id, movie_list in seen.items():
+        # A metadata-only visibility change cannot attest that yesterday's
+        # private members and notes are part of today's public list.
+        observed = list_id in member_list_ids or list_id in empty_list_ids
+        if list_id in visibility:
+            movie_list.is_public = visibility[list_id] and (observed or movie_list.is_public is True)
+        elif sync.source_kind == "letterboxd_export" and observed:
+            movie_list.is_public = False
+    # A single official v7 file describes only that list. An index is needed
+    # to conclude that a different, previously saved list has disappeared.
+    if metadata_authoritative and _source_present(analyzer_profile, "lists.csv"):
         now = _utcnow()
         for movie_list in existing_lists:
-            if movie_list.id not in seen_list_ids and movie_list.removed_at is None:
+            # A public-only source cannot establish deletion of a private list.
+            if not movie_list.is_public and sync.source_kind != "letterboxd_export":
+                continue
+            if movie_list.id not in seen and movie_list.removed_at is None:
                 movie_list.removed_at = now
     db.flush()
-    return len(seen_list_ids), item_count
+    return len(seen), item_count
 
 
 def _reconcile_favorites(
@@ -1386,7 +1505,7 @@ def _reconcile_favorites(
     profile_id: int,
     sync: ProfileSync,
     resolver: MovieResolver,
-    identity_lookup: Mapping[Tuple[str, Optional[int]], MovieIdentity],
+    identity_lookup: _IdentityLookup,
     authoritative: bool,
     db: Session,
 ) -> int:
@@ -1660,6 +1779,13 @@ def _dataset_file_names(analyzer_profile, dataset_name: str) -> List[str]:
     return [name for name in mapping.get(dataset_name, []) if name in source_files]
 
 
+def _source_row_count(analyzer_profile, dataset_name: str, filenames: Sequence[str]) -> int:
+    if dataset_name == "lists" and "lists.csv" not in filenames:
+        # Each official export file encodes one list and zero or more items.
+        return len(filenames)
+    return sum(int(analyzer_profile.source_files[name].get("row_count") or 0) for name in filenames)
+
+
 def _upsert_sync_datasets(
     *,
     analyzer_profile,
@@ -1707,7 +1833,7 @@ def _upsert_sync_datasets(
             db.add(dataset)
         dataset.source_filename = filenames[0] if len(filenames) == 1 else (f"{len(filenames)} files" if filenames else None)
         dataset.source_sha256 = combined_hash
-        dataset.source_row_count = sum(int(info.get("row_count") or 0) for info in infos)
+        dataset.source_row_count = _source_row_count(analyzer_profile, dataset_name, filenames)
         dataset.imported_row_count = max(int(imported_counts.get(dataset_name, 0)), 0)
         dataset.is_authoritative = bool(authoritative.get(dataset_name, False))
         dataset.metadata_payload = {
@@ -1726,7 +1852,6 @@ def _build_coverage(
     skipped_diary_rows: int,
     now: datetime,
 ) -> Dict[str, Any]:
-    source_files = getattr(analyzer_profile, "source_files", {}) or {}
     manifest = getattr(analyzer_profile, "manifest", {}) or {}
     unavailable = manifest.get("unavailable_datasets", {}) if isinstance(manifest, dict) else {}
     unavailable = unavailable if isinstance(unavailable, dict) else {}
@@ -1735,7 +1860,7 @@ def _build_coverage(
         filenames = _dataset_file_names(analyzer_profile, dataset_name)
         datasets[dataset_name] = {
             "source_present": bool(filenames),
-            "source_rows": sum(int(source_files[name].get("row_count") or 0) for name in filenames),
+            "source_rows": _source_row_count(analyzer_profile, dataset_name, filenames),
             "imported_rows": max(int(imported_counts.get(dataset_name, 0)), 0),
             "is_authoritative": bool(authoritative.get(dataset_name, False)),
             "unavailable_reason": unavailable.get(dataset_name),
@@ -1798,6 +1923,8 @@ def _build_coverage(
     )
     complete_surfaces = bool(
         history_available
+        and not skipped_diary_rows
+        and not unavailable
         and authoritative.get("diary")
         and authoritative.get("watchlist")
         and authoritative.get("lists")
@@ -1825,7 +1952,9 @@ def _build_coverage(
     }
 
 
-def _record_failed_sync(analyzer_profile, profile_id: int, error: Exception, db: Session) -> None:
+def _record_failed_sync(
+    analyzer_profile, profile_id: int, error: Exception, db: Session, *, started_at: datetime
+) -> None:
     try:
         source_kind = clean_text(getattr(analyzer_profile, "source_kind", None), max_length=50) or "uploaded_csv_bundle"
         source_fingerprint = clean_text(getattr(analyzer_profile, "source_fingerprint", None), max_length=200) or _stable_digest(
@@ -1855,8 +1984,15 @@ def _record_failed_sync(analyzer_profile, profile_id: int, error: Exception, db:
             )
             db.add(sync)
         sync.status = "failed"
+        # The rollback also unwinds a retry's updated start time. Preserve
+        # it here so the freshness report sees the actual latest attempt.
+        sync.started_at = started_at
         sync.completed_at = _utcnow()
-        sync.error_message = str(error)[:4000]
+        # SQL exceptions may contain bound private comments and review text.
+        sync.error_message = (
+            "Database operation failed during import"
+            if isinstance(error, SQLAlchemyError) else str(error)[:4000]
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -1870,13 +2006,16 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
     source-confirmed removals are reconciled, and normalized watch events retain
     supersession history. Replaying the same source bundle is idempotent.
     """
+    started_at = _utcnow()
     try:
         validate_import_bundle(analyzer_profile)
         lock_profile_ingestion(db, profile_id)
         profile = (db.query(Profile).filter(Profile.id == profile_id)
                    .populate_existing().with_for_update().one())
         validate_profile_identity_binding(analyzer_profile, profile, db)
-        sync, was_completed = _get_or_create_sync(analyzer_profile, profile_id, db)
+        sync, was_completed = _get_or_create_sync(
+            analyzer_profile, profile_id, db, started_at=started_at
+        )
         if was_completed:
             stats = sync.stats if isinstance(sync.stats, dict) else {}
             return int(stats.get("films") or stats.get("profile_films") or 0)
@@ -1884,11 +2023,20 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         has_change_baseline = profile.last_profile_sync_id is not None
         before_state = capture_profile_state(db, profile_id)
         resolver = MovieResolver(db, sync.id)
-        now = _utcnow()
 
         all_films = getattr(analyzer_profile, "all_films", pd.DataFrame())
         identity_lookup = _identity_lookup(all_films)
-        legacy_movies = _build_legacy_movies(analyzer_profile, profile_id, identity_lookup)
+        # Resolve once, before applying the legacy table's narrower key.
+        # Translated titles and alternate slugs can resolve to the same ID.
+        legacy_movies: Dict[int, Dict[str, Any]] = {}
+        payloads = _build_legacy_movies(analyzer_profile, profile_id, identity_lookup)
+        resolver.preload(payload["identity"] for payload in payloads.values())
+        for payload in payloads.values():
+            movie = resolver.resolve(payload["identity"])
+            if movie.id in legacy_movies:
+                _merge_legacy_payload(legacy_movies[movie.id], payload)
+            else:
+                legacy_movies[movie.id] = payload
 
         diary_authoritative = _source_present(analyzer_profile, "diary.csv")
         films_authoritative = _source_present(
@@ -1902,10 +2050,7 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         diary_frame = getattr(analyzer_profile, "diary", pd.DataFrame())
         likes_frame = getattr(analyzer_profile, "likes", pd.DataFrame())
         watched_frame = getattr(analyzer_profile, "watched", pd.DataFrame())
-        rating_authoritative = bool(
-            _source_present(analyzer_profile, "ratings.csv")
-            or _frame_has_any_column(all_films, ("Rating", "Stars"))
-        )
+        rating_authoritative = _has_current_ratings(analyzer_profile)
         likes_authoritative = bool(
             _source_present(analyzer_profile, "likes.csv", "likes/films.csv")
             or _frame_has_any_column(
@@ -1976,13 +2121,18 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
             resolver=resolver,
             identity_lookup=identity_lookup,
         )
+        if skipped_diary_rows and diary_authoritative:
+            # An incomplete replacement would silently retire valid history
+            # and clear any outstanding RSS reconciliation request.
+            raise ValueError(
+                f"Cannot reconcile diary.csv: {skipped_diary_rows} row(s) lack a movie or watch date"
+            )
         profile_films, profile_film_count = _upsert_profile_films(
             profile_id=profile_id,
             sync=sync,
             legacy_movies=legacy_movies,
             ratings_by_movie_id=ratings_by_movie_id,
             prepared_events=prepared_events,
-            resolver=resolver,
             all_films_authoritative=films_authoritative,
             diary_authoritative=diary_authoritative,
             rating_authoritative=rating_authoritative,
@@ -2148,7 +2298,7 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         imported_counts = {
             "profile": int(authoritative["profile"]),
             "films": len(legacy_movies),
-            "ratings": sum(1 for rating in ratings_by_movie_id.values() if rating.rating is not None),
+            "ratings": sum(1 for film in profile_films.values() if film.rating is not None),
             "watched": len(getattr(analyzer_profile, "watched", pd.DataFrame())),
             "diary": event_count,
             "reviews": review_count,
@@ -2166,6 +2316,7 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
             "profile_films": profile_film_count,
             "source_activities": source_activity_count,
         }
+        now = _utcnow()
         coverage = _build_coverage(
             analyzer_profile=analyzer_profile,
             imported_counts=imported_counts,
@@ -2259,5 +2410,5 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         return len(legacy_movies)
     except Exception as exc:
         db.rollback()
-        _record_failed_sync(analyzer_profile, profile_id, exc, db)
+        _record_failed_sync(analyzer_profile, profile_id, exc, db, started_at=started_at)
         raise

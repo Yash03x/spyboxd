@@ -2,7 +2,8 @@ import math
 from collections import defaultdict
 from itertools import combinations
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, case, desc, extract, false, func, or_
+from sqlalchemy import and_, case, desc, extract, false, func, or_, select
+from .film_state import STAR_VALUES, active_films, review_visible_through, unmapped_ratings
 from .models import (
     AppUser,
     Movie,
@@ -39,9 +40,7 @@ def _format_month_bucket(year: int, month: int) -> str:
 # because any two points lie on a line.
 CORRELATION_PRIOR_FILMS = 8
 
-RATING_MIN = 0.0
-RATING_MAX = 5.0
-DASHBOARD_SNAPSHOT_FORMAT_VERSION = 5
+DASHBOARD_SNAPSHOT_FORMAT_VERSION = 6
 DASHBOARD_ACTIVITY_MONTHS = 12
 
 
@@ -59,10 +58,15 @@ def _coerce_utc_now(value: Optional[datetime] = None) -> datetime:
     return timestamp.astimezone(timezone.utc)
 
 
-def _dashboard_snapshot_meta(as_of: date) -> Dict[str, Any]:
+def _dashboard_snapshot_meta(
+    as_of: date, group_limit: int, top_movies_limit: int, sync_total: int,
+) -> Dict[str, Any]:
     current_month_start = as_of.replace(day=1)
     return {
         "format_version": DASHBOARD_SNAPSHOT_FORMAT_VERSION,
+        "group_limit": group_limit,
+        "top_movies_limit": top_movies_limit,
+        "profile_sync_total": sync_total,
         "activity_window_start": _shift_month_start(
             current_month_start,
             -(DASHBOARD_ACTIVITY_MONTHS - 1),
@@ -218,6 +222,8 @@ def _timing_movie_key(entry: Dict[str, Any]) -> str:
     movie_id = entry.get("movie_id")
     if movie_id is not None:
         return f"movie:{movie_id}"
+    if entry.get("film_key"):
+        return entry["film_key"]
     letterboxd_id = entry.get("letterboxd_id")
     if letterboxd_id:
         return f"id:{letterboxd_id}"
@@ -834,8 +840,9 @@ class RatingRepository:
         self.db = db
     
     def get_ratings_by_profile(self, profile_id: int, limit: int = None) -> List[Rating]:
-        query = self.db.query(Rating).filter(Rating.profile_id == profile_id)
-        query = query.order_by(Rating.watched_date.desc())
+        query = self.db.query(Rating).filter(
+            Rating.profile_id == profile_id, Rating.removed_at.is_(None),
+        ).order_by(Rating.watched_date.desc().nullslast(), Rating.id.desc())
         if limit:
             query = query.limit(limit)
         return query.all()
@@ -862,18 +869,7 @@ class RatingRepository:
         return count
     
     def get_rating_distribution(self, profile_id: int) -> Dict[str, int]:
-        """Get rating distribution for a profile"""
-        results = self.db.query(
-            Rating.rating,
-            func.count(Rating.id).label('count')
-        ).filter(
-            Rating.profile_id == profile_id,
-            Rating.rating.isnot(None),
-            Rating.rating >= RATING_MIN,
-            Rating.rating <= RATING_MAX,
-        ).group_by(Rating.rating).all()
-        
-        return {str(rating): count for rating, count in results}
+        return self.get_global_rating_distribution(profile_ids=[profile_id])
     
     def _get_monthly_watch_activity(
         self,
@@ -891,16 +887,7 @@ class RatingRepository:
         window_start = _shift_month_start(current_month_start, -(months - 1))
         year_bucket = extract("year", WatchEvent.watched_date)
         month_bucket = extract("month", WatchEvent.watched_date)
-        valid_rating = case(
-            (
-                and_(
-                    WatchEvent.rating >= 0.5,
-                    WatchEvent.rating <= RATING_MAX,
-                ),
-                WatchEvent.rating,
-            ),
-            else_=None,
-        )
+        valid_rating = case((WatchEvent.rating.in_(STAR_VALUES), WatchEvent.rating))
 
         query = self.db.query(
             year_bucket.label("year"),
@@ -974,13 +961,14 @@ class RatingRepository:
         profile_ids: Optional[List[int]] = None,
     ) -> Dict[str, int]:
         """Get rating distribution across all or an explicit profile scope."""
+        if profile_ids == []:
+            return {}
         query = self.db.query(
             Rating.rating,
             func.count(Rating.id).label('count')
         ).filter(
-            Rating.rating.isnot(None),
-            Rating.rating >= RATING_MIN,
-            Rating.rating <= RATING_MAX,
+            Rating.removed_at.is_(None),
+            Rating.rating.in_(STAR_VALUES),
         )
         if profile_ids is not None:
             query = query.filter(
@@ -1008,9 +996,18 @@ class ReviewRepository:
     def __init__(self, db: Session):
         self.db = db
     
-    def get_reviews_by_profile(self, profile_id: int, limit: int = None) -> List[Review]:
-        query = self.db.query(Review).filter(Review.profile_id == profile_id)
-        query = query.order_by(Review.published_date.desc())
+    def get_reviews_by_profile(
+        self, profile_id: int, limit: int = None, *, as_of: Optional[date] = None,
+    ) -> List[Review]:
+        query = self.db.query(Review).filter(
+            Review.profile_id == profile_id, Review.removed_at.is_(None),
+        ).order_by(
+            func.coalesce(Review.published_date, func.date(Review.published_at)).desc().nullslast(),
+            Review.published_at.desc().nullslast(),
+            Review.id.desc(),
+        )
+        if as_of is not None:
+            query = query.filter(review_visible_through(as_of))
         if limit:
             query = query.limit(limit)
         return query.all()
@@ -1036,61 +1033,56 @@ class ReviewRepository:
         self.db.commit()
         return count
 
+def _last_watch_through(films, day: date):
+    """Keep an earlier recorded watch when the latest date is in the future.
+
+    The correlated lookup only runs for future dates. Missing dates stay
+    unknown, and superseded diary rows cannot revive a past overlap.
+    """
+    previous = select(func.max(WatchEvent.watched_date)).where(
+        WatchEvent.profile_id == films.profile_id,
+        WatchEvent.movie_id == films.movie_id,
+        WatchEvent.superseded_at.is_(None),
+        WatchEvent.watched_date <= day,
+    ).scalar_subquery()
+    return case((films.watched_date > day, previous), else_=films.watched_date).label("watched_date")
+
+
 class AnalyticsRepository:
     def __init__(self, db: Session):
         self.db = db
     
-    def _profile_ids_for_usernames(
-        self,
-        usernames: Optional[List[str]],
-    ) -> Optional[List[int]]:
-        if usernames is None:
-            return None
-        canonical_usernames = {username for username in usernames if username.strip()}
-        if not canonical_usernames:
-            return []
-        return [
-            profile_id
-            for (profile_id,) in (
-                self.db.query(Profile.id)
-                .filter(
-                    Profile.username.in_(canonical_usernames),
-                    Profile.is_active.is_(True),
-                    Profile.scraping_status == "completed",
-                )
-                .all()
-            )
-        ]
+    def _profile_ids_for_usernames(self, usernames: Optional[List[str]]) -> List[int]:
+        """Resolve the permitted, completed subset once. Only None requests all."""
+        query = self.db.query(Profile.id).filter(
+            Profile.is_active.is_(True),
+            Profile.scraping_status == "completed",
+        )
+        if usernames is not None:
+            names = {username.strip() for username in usernames if username and username.strip()}
+            if not names:
+                return []
+            query = query.filter(Profile.username.in_(names))
+        return [profile_id for (profile_id,) in query.order_by(Profile.id)]
 
-    def _library_summary(self, profile_ids: Optional[List[int]]) -> Optional[Dict[str, Any]]:
-        """Count active film IDs without dropping pre-migration ratings.
+    def _has_complete_library(self, profile_ids: List[int]) -> bool:
+        """Do not drop older records that have no corresponding film state."""
+        if not profile_ids:
+            return False
+        return unmapped_ratings(self.db, profile_ids).first() is None
 
-        The original title/year counts stay in the response for comparison
-        and for installations that have not yet imported canonical film IDs.
-        """
+    def _library_summary(
+        self, profile_ids: List[int], include_legacy: bool, *, as_of: date,
+    ) -> Optional[Dict[str, Any]]:
         if not profile_ids:
             return None
-        # Separate lookups let PostgreSQL use both unique keys instead of
-        # comparing each rating with every film in the same profile.
-        by_rating = self.db.query(ProfileFilm.id).filter(
-            ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.legacy_rating_id == Rating.id,
-        ).exists()
-        by_movie = self.db.query(ProfileFilm.id).filter(
-            ProfileFilm.profile_id == Rating.profile_id, ProfileFilm.movie_id == Rating.movie_id,
-        ).exists()
-        if self.db.query(Rating.id).filter(
-            Rating.profile_id.in_(profile_ids), Rating.removed_at.is_(None), ~by_rating, ~by_movie,
-        ).first():
-            return None
-
-        scope = self.db.query(ProfileFilm).filter(
-            ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None),
-        )
-        films = scope.with_entities(func.count(ProfileFilm.movie_id.distinct())).scalar()
+        film = active_films(self.db, profile_ids, include_legacy=include_legacy, as_of=as_of).c
+        identity = film.film_key if include_legacy else film.movie_id
+        films = self.db.query(func.count(identity.distinct())).scalar()
         rows = (
-            scope.with_entities(ProfileFilm.rating, func.count(ProfileFilm.id))
-            .filter(ProfileFilm.rating.between(0.5, 5.0))
-            .group_by(ProfileFilm.rating)
+            self.db.query(film.rating, func.count(film.id))
+            .filter(film.rating.in_(STAR_VALUES))
+            .group_by(film.rating)
             .all()
         )
         rated = sum(n for _, n in rows)
@@ -1104,96 +1096,103 @@ class AnalyticsRepository:
         self,
         usernames: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Get overall statistics across all or an explicit profile scope."""
         profile_ids = self._profile_ids_for_usernames(usernames)
-        if profile_ids is None:
-            total_profiles = self.db.query(func.count(Profile.id)).scalar()
-            rating_scope = self.db.query(Rating)
-            review_scope = self.db.query(Review)
-        else:
-            total_profiles = len(profile_ids)
-            rating_scope = self.db.query(Rating).filter(
-                Rating.profile_id.in_(profile_ids) if profile_ids else false()
-            )
-            review_scope = self.db.query(Review).filter(
-                Review.profile_id.in_(profile_ids) if profile_ids else false()
-            )
+        distribution = RatingRepository(self.db).get_global_rating_distribution(profile_ids)
+        return self._system_stats(profile_ids, distribution)
 
-        total_unique_movies = rating_scope.with_entities(
-            Rating.movie_title,
-            Rating.movie_year,
-        ).distinct().count()
-        total_reviews = review_scope.with_entities(func.count(Review.id)).scalar()
-        
-        # Global average rating across all ratings
-        rating_average_scope = rating_scope.with_entities(func.avg(Rating.rating))
-        global_avg_rating = rating_average_scope.filter(
-            Rating.rating.isnot(None),
-            Rating.rating >= RATING_MIN,
-            Rating.rating <= RATING_MAX,
-        ).scalar() or 0.0
-        
+    def _system_stats(
+        self, profile_ids: List[int], distribution: Dict[str, int], *, as_of: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        day = as_of or datetime.now(timezone.utc).date()
+        # The title/year figures are retained for comparison with older imports.
+        # Compute their average from the same counts we send to the chart.
+        total_unique_movies = self.db.query(Rating.movie_title, Rating.movie_year).filter(
+            Rating.profile_id.in_(profile_ids), Rating.removed_at.is_(None),
+        ).distinct().count() if profile_ids else 0
+        total_reviews = self.db.query(func.count(Review.id)).filter(
+            Review.profile_id.in_(profile_ids), Review.removed_at.is_(None), review_visible_through(day),
+        ).scalar() if profile_ids else 0
+        rated = sum(distribution.values())
+        total_stars = sum(float(stars) * n for stars, n in distribution.items())
+        include_legacy = not self._has_complete_library(profile_ids)
+        library = self._library_summary(profile_ids, include_legacy, as_of=day)
         return {
-            "total_profiles": total_profiles,
+            "total_profiles": len(profile_ids),
             "total_movies_tracked": total_unique_movies,
-            "library": self._library_summary(profile_ids),
+            # Keep the library field reserved for a complete set of film IDs.
+            # Older clients still receive their original title/year comparison.
+            "library": None if include_legacy else library,
+            "mixed_library": library if include_legacy else None,
             "total_reviews": total_reviews,
-            "global_avg_rating": _safe_round(global_avg_rating, 2) or 0.0,
-            "last_updated": datetime.now(timezone.utc).isoformat()
+            "global_avg_rating": _safe_round(total_stars / rated, 2) if rated else 0.0,
+            "last_updated": datetime.now(timezone.utc).isoformat(),
         }
+
+    def _dashboard_profile_status(self) -> Tuple[Optional[datetime], Dict[str, Any], int]:
+        """One consistent read for both cache validation and public coverage.
+
+        An edit to a now-inactive profile can invalidate a cached aggregate,
+        so the last update deliberately includes every profile. PostgreSQL's
+        now() dates the start of a transaction: a refresh can commit after
+        the snapshot with an older updated_at. Include the sum of the active
+        profiles' advancing sync IDs to detect those imports in the same read.
+        """
+        active = Profile.is_active.is_(True)
+        completed = and_(active, Profile.scraping_status == "completed")
+        latest_update, active_count, ready_count, latest_sync, sync_total = self.db.query(
+            func.max(Profile.updated_at),
+            func.count(Profile.id).filter(active),
+            func.count(Profile.id).filter(completed),
+            func.max(Profile.last_scraped_at).filter(completed),
+            func.sum(Profile.last_profile_sync_id).filter(completed),
+        ).one()
+        return _naive_utc(latest_update), {
+            "active_profiles": active_count,
+            "completed_profiles": ready_count,
+            "last_synced_at": latest_sync.isoformat() if latest_sync else None,
+        }, int(sync_total or 0)
 
     def get_public_profile_health(self) -> Dict[str, Any]:
-        """Return aggregate sync health without exposing profile records."""
+        return self._dashboard_profile_status()[1]
 
-        active_profiles = self.db.query(Profile).filter(Profile.is_active.is_(True))
-        completed_profiles = active_profiles.filter(
-            Profile.scraping_status == "completed"
-        ).count()
-        latest_sync = active_profiles.filter(
-            Profile.scraping_status == "completed"
-        ).with_entities(func.max(Profile.last_scraped_at)).scalar()
-        return {
-            "active_profiles": active_profiles.count(),
-            "completed_profiles": completed_profiles,
-            "last_synced_at": latest_sync.isoformat() if latest_sync else None,
-        }
-    
     def get_top_rated_movies(
         self,
         limit: int = 50,
         usernames: Optional[List[str]] = None,
     ) -> List[Dict]:
-        """Get top-rated movies across all or an explicit profile scope."""
         profile_ids = self._profile_ids_for_usernames(usernames)
-        query = self.db.query(
-            Rating.movie_title,
-            Rating.movie_year,
-            func.avg(Rating.rating).label('avg_rating'),
-            func.count(Rating.id).label('rating_count')
-        ).filter(
-            Rating.rating.isnot(None),
-            Rating.rating >= RATING_MIN,
-            Rating.rating <= RATING_MAX,
-        )
-        if profile_ids is not None:
-            query = query.filter(
-                Rating.profile_id.in_(profile_ids) if profile_ids else false()
+        return self._top_rated_movies(profile_ids, self._has_complete_library(profile_ids), limit)
+
+    def _top_rated_movies(
+        self, profile_ids: List[int], use_library: bool, limit: int, *, as_of: Optional[date] = None,
+    ) -> List[Dict]:
+        if len(profile_ids) < 3:
+            return []
+        film = active_films(self.db, profile_ids, include_legacy=not use_library, as_of=as_of).c
+        identity = film.movie_id if use_library else film.film_key
+        # Each branch produces at most one vote per person and film.
+        count = func.count(film.profile_id)
+        results = (
+            self.db.query(
+                func.min(film.movie_id), func.min(film.movie_title), func.min(film.movie_year),
+                func.avg(film.rating).label("avg_rating"), count,
             )
-        results = query.group_by(
-            Rating.movie_title, Rating.movie_year
-        ).having(
-            func.count(Rating.id) >= 3  # At least 3 ratings
-        ).order_by(
-            desc('avg_rating')
-        ).limit(limit).all()
-        
+            .filter(film.rating.in_(STAR_VALUES))
+            .group_by(identity)
+            .having(count >= 3)
+            .order_by(desc("avg_rating"), count.desc(), identity)
+            .limit(limit)
+            .all()
+        )
+
         movies: List[Dict[str, Any]] = []
-        for title, year, avg_rating, count in results:
+        for movie_id, title, year, avg_rating, count in results:
             safe_avg = _safe_round(avg_rating, 2)
             if safe_avg is None:
                 continue
             movies.append(
                 {
+                    "movie_id": movie_id,
                     "title": title,
                     "year": year,
                     "average_rating": safe_avg,
@@ -1211,38 +1210,23 @@ class AnalyticsRepository:
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         generated_at = _coerce_utc_now(now)
-        if usernames is None:
-            usernames = [
-                username
-                for (username,) in (
-                    self.db.query(Profile.username)
-                    .filter(
-                        Profile.is_active.is_(True),
-                        Profile.scraping_status == "completed",
-                    )
-                    .order_by(Profile.id.asc())
-                    .all()
-                )
-            ]
         rating_repo = RatingRepository(self.db)
         profile_ids = self._profile_ids_for_usernames(usernames)
-
+        distribution = rating_repo.get_global_rating_distribution(profile_ids)
+        stats = self._system_stats(profile_ids, distribution, as_of=generated_at.date())
+        use_library = stats["library"] is not None
         return {
-            "system_stats": self.get_system_stats(usernames=usernames),
-            "top_rated_movies": self.get_top_rated_movies(
-                limit=top_movies_limit,
-                usernames=usernames,
+            "system_stats": stats,
+            "top_rated_movies": self._top_rated_movies(
+                profile_ids, use_library, top_movies_limit, as_of=generated_at.date(),
             ),
-            "rating_distribution": rating_repo.get_global_rating_distribution(
-                profile_ids=profile_ids,
-            ),
+            "rating_distribution": distribution,
             "activity_data": rating_repo.get_global_monthly_activity(
                 profile_ids=profile_ids,
                 as_of=generated_at.date(),
             ),
-            "group_signals": self.get_group_correlation_metrics(
-                usernames=usernames,
-                limit=group_limit,
+            "group_signals": self._rating_group_signals(
+                profile_ids, use_library, group_limit, as_of=generated_at.date(),
             ),
             "timestamp": generated_at.isoformat(),
         }
@@ -1254,21 +1238,6 @@ class AnalyticsRepository:
             .first()
         )
 
-    def _get_latest_profile_update(self) -> Optional[datetime]:
-        latest_profile_update = self.db.query(func.max(Profile.updated_at)).scalar()
-        return _naive_utc(latest_profile_update)
-
-    def _get_profile_count(self) -> int:
-        return (
-            self.db.query(func.count(Profile.id))
-            .filter(
-                Profile.is_active.is_(True),
-                Profile.scraping_status == "completed",
-            )
-            .scalar()
-            or 0
-        )
-
     def get_dashboard_analytics_snapshot(
         self,
         group_limit: int = 6,
@@ -1276,23 +1245,32 @@ class AnalyticsRepository:
         *,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
+        snapshot, _ = self.get_dashboard_snapshot_with_health(
+            group_limit=group_limit, top_movies_limit=top_movies_limit, now=now,
+        )
+        return snapshot
+
+    def get_dashboard_snapshot_with_health(
+        self,
+        group_limit: int = 6,
+        top_movies_limit: int = 10,
+        *,
+        now: Optional[datetime] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         requested_at = _coerce_utc_now(now)
-        expected_meta = _dashboard_snapshot_meta(requested_at.date())
         latest_metrics = self._get_latest_metrics_record()
-        latest_profile_update = self._get_latest_profile_update()
-        current_profile_count = self._get_profile_count()
+        latest_profile_update, health, sync_total = self._dashboard_profile_status()
+        expected_meta = _dashboard_snapshot_meta(
+            requested_at.date(), group_limit, top_movies_limit, sync_total,
+        )
+        current_profile_count = health["completed_profiles"]
 
         if latest_metrics and isinstance(latest_metrics.metrics, dict):
             dashboard_snapshot = latest_metrics.metrics.get("dashboard_snapshot")
             snapshot_meta = latest_metrics.metrics.get("dashboard_snapshot_meta")
             snapshot_timestamp = _naive_utc(latest_metrics.timestamp)
-            cached_profile_count = None
-            if isinstance(dashboard_snapshot, dict):
-                cached_profile_count = (
-                    dashboard_snapshot
-                    .get("system_stats", {})
-                    .get("total_profiles")
-                )
+            stats = dashboard_snapshot.get("system_stats") if isinstance(dashboard_snapshot, dict) else None
+            cached_profile_count = stats.get("total_profiles") if isinstance(stats, dict) else None
             if dashboard_snapshot and snapshot_meta == expected_meta and (
                 cached_profile_count == current_profile_count
                 and snapshot_timestamp is not None
@@ -1301,13 +1279,14 @@ class AnalyticsRepository:
                     or latest_profile_update <= snapshot_timestamp
                 )
             ):
-                return dashboard_snapshot
+                return dashboard_snapshot, health
 
-        return self.refresh_dashboard_analytics_snapshot(
+        snapshot = self.refresh_dashboard_analytics_snapshot(
             group_limit=group_limit,
             top_movies_limit=top_movies_limit,
             now=requested_at,
         )
+        return snapshot, health
 
     def refresh_dashboard_analytics_snapshot(
         self,
@@ -1317,6 +1296,7 @@ class AnalyticsRepository:
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         refreshed_at = _coerce_utc_now(now)
+        _, _, sync_total = self._dashboard_profile_status()
         snapshot = self.build_dashboard_analytics_snapshot(
             group_limit=group_limit,
             top_movies_limit=top_movies_limit,
@@ -1325,7 +1305,9 @@ class AnalyticsRepository:
         system_stats = snapshot["system_stats"]
         metrics_payload = {
             "dashboard_snapshot": snapshot,
-            "dashboard_snapshot_meta": _dashboard_snapshot_meta(refreshed_at.date()),
+            "dashboard_snapshot_meta": _dashboard_snapshot_meta(
+                refreshed_at.date(), group_limit, top_movies_limit, sync_total,
+            ),
         }
 
         latest_metrics = self._get_latest_metrics_record()
@@ -1352,12 +1334,9 @@ class AnalyticsRepository:
             self.db.add(latest_metrics)
 
         self.db.commit()
-        self.db.refresh(latest_metrics)
-
-        stored_snapshot = None
-        if isinstance(latest_metrics.metrics, dict):
-            stored_snapshot = latest_metrics.metrics.get("dashboard_snapshot")
-        return stored_snapshot or snapshot
+        # A concurrent refresh may already have overwritten the shared row
+        # with different limits. Return the result of this request.
+        return snapshot
 
     def _get_event_source_timing_entries(
         self,
@@ -1397,6 +1376,7 @@ class AnalyticsRepository:
                 .all()
             )
         }
+        today = datetime.now(timezone.utc).date()
         fallback_profile_ids = set(profile_ids) - authoritative_profile_ids
         entries: List[Dict[str, Any]] = []
 
@@ -1419,6 +1399,7 @@ class AnalyticsRepository:
                 .join(Movie, Movie.id == WatchEvent.movie_id)
                 .filter(
                     WatchEvent.profile_id.in_(authoritative_profile_ids),
+                    WatchEvent.watched_date <= today,
                     WatchEvent.superseded_at.is_(None),
                 )
                 .all()
@@ -1436,11 +1417,6 @@ class AnalyticsRepository:
                 is_rewatch,
                 is_liked,
             ) in event_rows:
-                normalized_rating = _coerce_finite_float(rating)
-                if normalized_rating is not None and not (
-                    RATING_MIN <= normalized_rating <= RATING_MAX
-                ):
-                    normalized_rating = None
                 entries.append(
                     {
                         "profile_id": profile_id,
@@ -1450,7 +1426,7 @@ class AnalyticsRepository:
                         "movie_year": movie_year,
                         "film_slug": film_slug,
                         "letterboxd_id": letterboxd_id,
-                        "rating": normalized_rating,
+                        "rating": rating if rating in STAR_VALUES else None,
                         "watched_date": watched_date,
                         "is_rewatch": bool(is_rewatch),
                         "is_liked": bool(is_liked),
@@ -1458,60 +1434,32 @@ class AnalyticsRepository:
                 )
 
         if fallback_profile_ids:
-            fallback_rows = (
-                self.db.query(
-                    Rating.profile_id,
-                    Rating.movie_id,
-                    Profile.username,
-                    Rating.movie_title,
-                    Rating.movie_year,
-                    Rating.film_slug,
-                    Rating.letterboxd_id,
-                    Rating.rating,
-                    Rating.watched_date,
-                    Rating.is_rewatch,
-                    Rating.is_liked,
-                )
-                .join(Profile, Profile.id == Rating.profile_id)
-                .filter(
-                    Rating.profile_id.in_(fallback_profile_ids),
-                    Rating.watched_date.isnot(None),
-                )
-                .all()
-            )
-            for (
-                profile_id,
-                movie_id,
-                username,
-                movie_title,
-                movie_year,
-                film_slug,
-                letterboxd_id,
-                rating,
-                watched_date,
-                is_rewatch,
-                is_liked,
-            ) in fallback_rows:
-                normalized_rating = _coerce_finite_float(rating)
-                if normalized_rating is not None and not (
-                    RATING_MIN <= normalized_rating <= RATING_MAX
-                ):
-                    normalized_rating = None
-                entries.append(
-                    {
-                        "profile_id": profile_id,
-                        "movie_id": movie_id,
-                        "username": username,
-                        "movie_title": movie_title,
-                        "movie_year": movie_year,
-                        "film_slug": film_slug,
-                        "letterboxd_id": letterboxd_id,
-                        "rating": normalized_rating,
-                        "watched_date": watched_date,
-                        "is_rewatch": bool(is_rewatch),
-                        "is_liked": bool(is_liked),
-                    }
-                )
+            # Profiles without an authoritative diary still get at most one
+            # date per film. Use the dashboard's resolved identities, including
+            # tombstones and title/year fallback. Resolve across the same
+            # selection before filtering out authoritative diary members.
+            films = active_films(
+                self.db, profile_ids, include_legacy=True, as_of=today,
+            ).c
+            fallback_rows = self.db.query(
+                films.profile_id, films.movie_id, films.film_key, films.movie_title,
+                films.movie_year, films.rating, _last_watch_through(films, today), films.is_rewatch, films.is_liked,
+            ).filter(films.profile_id.in_(fallback_profile_ids), films.watched_date.isnot(None))
+            for row in fallback_rows:
+                if row.watched_date is None:
+                    continue
+                entries.append({
+                    "profile_id": row.profile_id,
+                    "movie_id": row.movie_id,
+                    "film_key": row.film_key,
+                    "username": selected_profiles[row.profile_id],
+                    "movie_title": row.movie_title,
+                    "movie_year": row.movie_year,
+                    "rating": row.rating if row.rating in STAR_VALUES else None,
+                    "watched_date": row.watched_date,
+                    "is_rewatch": bool(row.is_rewatch),
+                    "is_liked": bool(row.is_liked),
+                })
         return entries
 
     def get_group_correlation_metrics(
@@ -1570,45 +1518,36 @@ class AnalyticsRepository:
                 gap_days=gap_days,
             )
 
-        query = (
-            self.db.query(
-                Profile.username,
-                Rating.movie_title,
-                Rating.movie_year,
-                Rating.film_slug,
-                Rating.letterboxd_id,
-                Rating.rating,
-                Rating.watched_date,
-                Rating.is_rewatch,
-                Rating.is_liked,
-            )
-            .join(Profile, Profile.id == Rating.profile_id)
-            .filter(
-                Profile.is_active.is_(True),
-                Profile.scraping_status == "completed",
-            )
+        profile_ids = self._profile_ids_for_usernames(usernames)
+        return self._rating_group_signals(
+            profile_ids, self._has_complete_library(profile_ids), limit, gap_days, pair_limit,
         )
 
-        normalized_usernames: Optional[List[str]] = None
-        if usernames is not None:
-            normalized_usernames = list(
-                dict.fromkeys(
-                    username.strip()
-                    for username in usernames
-                    if username and username.strip()
-                )
+    def _rating_group_signals(
+        self,
+        profile_ids: List[int],
+        use_library: bool,
+        limit: int,
+        gap_days: Optional[int] = None,
+        pair_limit: Optional[int] = None,
+        *,
+        as_of: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        today = as_of or datetime.now(timezone.utc).date()
+        film = active_films(self.db, profile_ids, include_legacy=not use_library, as_of=today).c
+        rows = (
+            self.db.query(
+                Profile.username, film.film_key, film.movie_title, film.movie_year,
+                film.rating, _last_watch_through(film, today), film.is_rewatch, film.is_liked,
             )
-            query = query.filter(
-                Profile.username.in_(normalized_usernames)
-                if normalized_usernames
-                else false()
-            )
-
-        rows = query.all()
+            .join(Profile, Profile.id == film.profile_id)
+            .order_by(film.profile_id, film.id)
+            .all()
+        ) if profile_ids else []
         if not rows:
             empty_signals = {
                 "summary": {
-                    "profiles_analyzed": len(normalized_usernames or []),
+                    "profiles_analyzed": len(profile_ids),
                     "profiles_with_diary_dates": 0,
                     "shared_titles": 0,
                     "same_day_events": 0,
@@ -1655,27 +1594,15 @@ class AnalyticsRepository:
         follow_paths: Dict[Tuple[str, str], Dict[str, Any]] = defaultdict(
             lambda: {"count": 0, "sample_titles": []}
         )
-        analyzed_profiles = set()
         profiles_with_diary_dates = set()
 
         for (
-            username,
-            movie_title,
-            movie_year,
-            film_slug,
-            letterboxd_id,
-            rating,
-            watched_date,
-            is_rewatch,
-            is_liked,
+            username, movie_key, movie_title, movie_year,
+            rating, watched_date, is_rewatch, is_liked,
         ) in rows:
-            analyzed_profiles.add(username)
             if watched_date:
                 profiles_with_diary_dates.add(username)
-
-            normalized_rating = _coerce_finite_float(rating)
-            if normalized_rating is not None and not (RATING_MIN <= normalized_rating <= RATING_MAX):
-                normalized_rating = None
+            normalized_rating = rating if rating in STAR_VALUES else None
 
             entry = {
                 "username": username,
@@ -1686,14 +1613,7 @@ class AnalyticsRepository:
                 "is_rewatch": bool(is_rewatch),
                 "is_liked": bool(is_liked),
             }
-            movies_by_key[
-                _movie_identity_key(
-                    movie_title=movie_title,
-                    movie_year=movie_year,
-                    film_slug=film_slug,
-                    letterboxd_id=letterboxd_id,
-                )
-            ].append(entry)
+            movies_by_key[movie_key].append(entry)
 
         same_day_events: List[Dict[str, Any]] = []
         one_day_gap_events: List[Dict[str, Any]] = []
@@ -1956,7 +1876,7 @@ class AnalyticsRepository:
 
         result = {
             "summary": {
-                "profiles_analyzed": len(analyzed_profiles),
+                "profiles_analyzed": len(profile_ids),
                 "profiles_with_diary_dates": len(profiles_with_diary_dates),
                 "shared_titles": len(shared_titles),
                 "same_day_events": len(same_day_events),

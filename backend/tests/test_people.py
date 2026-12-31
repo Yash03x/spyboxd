@@ -26,6 +26,7 @@ from database.models import (
     ProfileFavoriteMovie,
     ProfileFilm,
     ProfileSync,
+    Rating,
     Review,
     WatchEvent,
 )
@@ -56,6 +57,7 @@ TABLES = (
     Movie.__table__,
     MovieEnrichment.__table__,
     ProfileFilm.__table__,
+    Rating.__table__,
     ProfileFavoriteMovie.__table__,
     ProfileDataChange.__table__,
     WatchEvent.__table__,
@@ -197,7 +199,15 @@ def test_unrated_counts_the_hole_against_the_library(database: Session) -> None:
     assert result["unrated"] == 1
     assert result["library"] == 2
     assert result["share"] == 0.5
-    assert "skips these rather than treating an absent rating as a low one" in result["caveat"]
+    assert "2 films, including 1 without a rating" in result["caveat"]
+    assert "Star comparisons skip unrated films" in result["caveat"]
+
+
+def test_unrated_caveat_for_a_one_film_library(database: Session) -> None:
+    viewer = _profile(database, "solo")
+    _film(database, viewer, _movie(database, "Only title"))
+
+    assert "1 film, including 1 without a rating" in build_unrated(database, viewer)["caveat"]
 
 
 def test_a_soft_removed_film_is_not_part_of_the_library(database: Session) -> None:
@@ -396,6 +406,36 @@ def test_pair_blind_spots_exclude_anything_either_of_them_logged(database: Sessi
     assert [film["title"] for film in result["films"]] == ["Unseen"]
 
 
+def test_pair_blind_spots_use_diaries_and_rank_before_limiting(database: Session) -> None:
+    left, right, third, fourth, fifth = [
+        _profile(database, name) for name in ("left", "right", "third", "fourth", "fifth")
+    ]
+    circle = [left, right, third, fourth, fifth]
+    pair = [left, right]
+    logged, corrected, tie = [_movie(database, name) for name in ("Logged", "Corrected", "Tie")]
+    for voter in [third, fourth]:
+        _film(database, voter, logged, rating=5.0)
+        _film(database, voter, corrected, rating=4.5)
+        _film(database, voter, tie, rating=4.5)
+    _film(database, fifth, corrected, rating=4.5)
+    _film(database, fifth, tie, rating=1.0, removed=True)
+    _watch(database, right, logged, date(2025, 1, 2))
+    _watch(database, left, corrected, date(2025, 1, 3))
+    database.query(WatchEvent).filter_by(movie_id=corrected.id).one().superseded_at = datetime.now(timezone.utc)
+    database.flush()
+
+    result = build_pair_blind_spots(database, pair, circle, limit=1)
+    assert result["count"] == 2
+    film, = result["films"]
+    assert film["title"] == "Corrected"
+    assert film["rater_count"] == 3
+    assert film["raters"] == ["fifth", "fourth", "third"]
+    assert film["average_rating"] == 4.5
+    assert [item["title"] for item in build_pair_blind_spots(database, pair, circle)["films"]] == [
+        "Corrected", "Tie",
+    ]
+
+
 def test_reviews_per_watch_is_null_for_an_empty_library(database: Session) -> None:
     empty = _profile(database, "empty")
 
@@ -414,7 +454,8 @@ def test_reach_keeps_an_unread_header_as_null(database: Session) -> None:
 
     assert entries["read"]["followers"] == 741
     assert entries["unread"]["followers"] is None
-    assert "which is not the same as zero" in build_reach(database, [read, unread])["caveat"]
+    assert "A missing count means the total is unknown" in build_reach(database, [read, unread])["caveat"]
+    assert "0 of 1 selected profile." in build_reach(database, [unread])["caveat"]
 
 
 def test_rename_resilience_separates_survivable_from_fragile(database: Session) -> None:

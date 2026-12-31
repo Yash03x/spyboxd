@@ -1,194 +1,99 @@
 'use client';
 
 import Link from 'next/link';
-import React from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 
-export type EdgeKind = 'mutual' | 'follows' | 'followedBy' | 'untracked';
+import type { Connection } from '../../../lib/followConnections';
 
-export interface EgoLeaf {
-  username: string;
-  kind: EdgeKind;
-  /** False for accounts the group orbits that we hold no data for. */
-  tracked: boolean;
-}
-
-export interface EgoGraphProps {
+interface EgoGraphProps {
   centre: string;
-  leaves: EgoLeaf[];
-  /**
-   * Where re-centring on a leaf goes. A link rather than a click handler: the
-   * subject lives in the URL, so the node that changes it should be navigable
-   * the way any other link is.
-   */
-  hrefFor?: (username: string) => string;
+  leaves: Connection[];
+  hrefFor: (username: string) => string;
 }
 
-const BOX_WIDTH = 620;
-const BOX_HEIGHT = 470;
-const CENTRE_X = 310;
-const CENTRE_Y = 218;
-const RING = 168;
+const PAGE_SIZE = 8;
+const labels = { mutual: 'Mutual', following: 'Following', follower: 'Follower' };
+const arrows = { mutual: '↔', following: '→', follower: '←' };
 
-function initials(username: string): string {
-  return username.slice(0, 2).toUpperCase();
+function position(index: number, count: number) {
+  const angle = Math.PI * (2 * index / count - 0.5);
+  return { x: 300 + 190 * Math.cos(angle), y: 226 + 190 * Math.sin(angle) };
 }
 
-/**
- * The ego follow graph: one centred node, the rest on a ring. Solid green is
- * mutual, solid orange is one-way, dashed grey is somebody the group orbits
- * that we have never synced.
- *
- * Node rings carry a 4px panel-coloured halo so edges appear to terminate at
- * the circle rather than run underneath it.
- */
+/** The same keyboard-navigable list forms a ring when there's room for it.
+ * Decorative SVG edges leave all the links available to screen readers. */
 export default function EgoGraph({ centre, leaves, hrefFor }: EgoGraphProps) {
+  const id = useId();
+  const [page, setPage] = useState(0);
+  const [compact, setCompact] = useState(false);
+  const lastPage = Math.max(0, Math.ceil(leaves.length / PAGE_SIZE) - 1);
+  const current = Math.min(page, lastPage);
+  const start = current * PAGE_SIZE;
+  const visible = leaves.slice(start, start + PAGE_SIZE);
+  const nodes = visible.map((leaf, index) => ({ ...leaf, ...position(index, visible.length) }));
+
   return (
-    <>
-      <div className="flex flex-wrap gap-x-[14px] gap-y-1 border-b border-term-rule2 px-[10px] py-[6px] text-t95 text-term-muted">
-        <span className="inline-flex items-center gap-[5px]">
-          <span className="h-[2px] w-4 bg-term-ok" />
-          MUTUAL
-        </span>
-        <span className="inline-flex items-center gap-[5px]">
-          <span className="h-[2px] w-4 bg-term-accent" />
-          ONE WAY
-        </span>
-        <span className="inline-flex items-center gap-[5px]">
-          <span
-            className="h-[2px] w-4"
-            style={{
-              background:
-                'repeating-linear-gradient(90deg, var(--muted2) 0 3px, transparent 3px 6px)',
-            }}
-          />
-          NOT TRACKED
-        </span>
+    <div className="spy-ego" data-list={compact}>
+      <div className="spy-ego-key">
+        <span data-kind="mutual">MUTUAL</span>
+        <span>ONE WAY</span>
+        <span data-untracked>NOT TRACKED</span>
+        <button type="button" className="spy-choice" aria-pressed={compact} onClick={() => setCompact(!compact)}>
+          List view
+        </button>
       </div>
-
-      <div className="flex justify-center overflow-x-auto p-[14px]">
-        <div
-          className="relative shrink-0"
-          style={{ width: BOX_WIDTH, height: BOX_HEIGHT }}
-          role="img"
-          aria-label={`Follow graph centred on ${centre}, ${leaves.length} connections`}
-        >
-          {leaves.map((leaf, index) => {
-            const angle = -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(leaves.length, 1);
-            const radius = leaf.tracked ? 25 : 21;
-            const startRadius = 37;
-            const endRadius = RING - radius - 6;
-            const stroke =
-              leaf.kind === 'mutual'
-                ? 'var(--ok)'
-                : leaf.tracked
-                  ? 'var(--accent)'
-                  : 'var(--dim)';
-
-            return (
-              <span
-                key={`edge-${leaf.username}`}
-                className="absolute h-0 origin-[0_0]"
-                style={{
-                  left: `${CENTRE_X + startRadius * Math.cos(angle)}px`,
-                  top: `${CENTRE_Y + startRadius * Math.sin(angle)}px`,
-                  width: `${endRadius - startRadius}px`,
-                  transform: `rotate(${(angle * 180) / Math.PI}deg)`,
-                  borderTop: leaf.tracked
-                    ? `${leaf.kind === 'mutual' ? 2 : 1.6}px solid ${stroke}`
-                    : '1.5px dashed var(--dim)',
-                  opacity: leaf.tracked ? 0.9 : 0.55,
-                }}
-              />
-            );
-          })}
-
-          <span
-            className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2"
-            style={{ left: `${CENTRE_X}px`, top: `${CENTRE_Y}px` }}
-          >
-            <span
-              className="grid h-[66px] w-[66px] place-items-center rounded-full text-[17px] font-bold"
-              style={{
-                background: 'color-mix(in srgb, var(--accent) 18%, transparent)',
-                border: '2px solid var(--ink)',
-                color: 'var(--accent2)',
-                boxShadow: '0 0 0 4px var(--panel)',
-              }}
-            >
-              {initials(centre)}
-            </span>
-            <span className="whitespace-nowrap text-t11 font-semibold text-term-ink">
-              @{centre}
-            </span>
-          </span>
-
-          {leaves.map((leaf, index) => {
-            const angle = -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(leaves.length, 1);
-            const radius = leaf.tracked ? 25 : 21;
-            const x = CENTRE_X + RING * Math.cos(angle);
-            const y = CENTRE_Y + RING * Math.sin(angle);
-
-            const node = (
+      <div className="spy-ego-map" role="group" aria-label={`Follow graph centred on @${centre}`}>
+        <svg viewBox="0 0 600 486" aria-hidden focusable="false">
+          {nodes.map(node => (
+            <line key={node.username} x1="300" y1="226" x2={node.x} y2={node.y}
+              data-kind={node.kind} data-untracked={!node.tracked || undefined} />
+          ))}
+        </svg>
+        <div className="spy-ego-centre" title={`@${centre}`}>
+          <span className="spy-ego-avatar" aria-hidden>{centre.slice(0, 2).toUpperCase()}</span>
+          <strong>@{centre}</strong>
+        </div>
+        <ul aria-label={`Connections for @${centre}`}>
+          {nodes.map(({ username, tracked, kind, x, y }, index) => {
+            const descriptionId = `${id}-relationship-${index}`;
+            const name = (
               <>
-                <span
-                  className="grid place-items-center rounded-full font-bold"
-                  style={{
-                    width: radius * 2,
-                    height: radius * 2,
-                    fontSize: leaf.tracked ? '12px' : '11px',
-                    color: leaf.tracked ? 'var(--accent2)' : 'var(--muted)',
-                    background: leaf.tracked
-                      ? 'color-mix(in srgb, var(--accent) 10%, transparent)'
-                      : 'var(--track)',
-                    border: leaf.tracked
-                      ? `1.5px solid ${
-                          leaf.kind === 'mutual'
-                            ? 'var(--ok)'
-                            : 'color-mix(in srgb, var(--accent) 55%, transparent)'
-                        }`
-                      : '1.25px dashed var(--dim2)',
-                    boxShadow: '0 0 0 4px var(--panel)',
-                  }}
-                >
-                  {initials(leaf.username)}
-                </span>
-                <span
-                  className="whitespace-nowrap text-t11 font-semibold"
-                  style={{ color: leaf.tracked ? 'var(--ink3)' : 'var(--dim)' }}
-                >
-                  @{leaf.username}
-                </span>
+                <span className="spy-ego-avatar" aria-hidden>{username.slice(0, 2).toUpperCase()}</span>
+                <span className="spy-ego-name" title={`@${username}`}>@{username}</span>
               </>
             );
-
-            const style: React.CSSProperties = { left: `${x}px`, top: `${y}px` };
-            const className =
-              'absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2';
-
-            // Only tracked counterparts can be re-centred -- there is nothing
-            // to show for an account we hold no data for.
-            return leaf.tracked && hrefFor ? (
-              <Link
-                key={`node-${leaf.username}`}
-                href={hrefFor(leaf.username)}
-                scroll={false}
-                // Named explicitly: the visible label is initials plus handle,
-                // which makes the computed name "BR @bravo" and unreachable by
-                // the handle alone.
-                aria-label={`@${leaf.username}`}
-                className={`${className} no-underline hover:no-underline`}
-                style={style}
-              >
-                {node}
-              </Link>
-            ) : (
-              <span key={`node-${leaf.username}`} className={className} style={style}>
-                {node}
-              </span>
+            return (
+              <li key={username} data-kind={kind} data-untracked={!tracked || undefined}
+                style={{ '--x': `${x / 6}%`, '--y': `${100 * y / 486}%` } as CSSProperties}>
+                {tracked ? (
+                  <Link href={hrefFor(username)} aria-label={`@${username}`} scroll={false}
+                    className="spy-ego-person" aria-describedby={descriptionId}>
+                    {name}
+                  </Link>
+                ) : <span className="spy-ego-person">{name}</span>}
+                <span id={descriptionId} className="spy-ego-relation">
+                  <span aria-hidden>{arrows[kind]} </span>{labels[kind]}
+                  {!tracked && <span className="sr-only">, not tracked</span>}
+                </span>
+              </li>
             );
           })}
-        </div>
+        </ul>
       </div>
-    </>
+      <div className="spy-ego-pages">
+        {lastPage > 0 && (
+          <button type="button" className="spy-choice" disabled={!current}
+            onClick={() => setPage(current - 1)}>Previous</button>
+        )}
+        <span role="status">
+          {lastPage > 0 ? `${start + 1}–${start + visible.length} of ` : ''}
+          {leaves.length.toLocaleString()} {leaves.length === 1 ? 'connection' : 'connections'}
+        </span>
+        {lastPage > 0 && (
+          <button type="button" className="spy-choice" disabled={current === lastPage}
+            onClick={() => setPage(current + 1)}>Next</button>
+        )}
+      </div>
+    </div>
   );
 }

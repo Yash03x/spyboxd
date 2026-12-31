@@ -5,6 +5,29 @@ import json
 from backend.main import PublicDashboardResponse, _public_dashboard_payload
 
 
+def test_legacy_month_with_watches_does_not_report_zero_distinct_films():
+    points = [
+        {"month": "2026-01", "movies_watched": 0},
+        {"month": "2026-02", "movies_watched": 8},
+        {"month": "2026-03", "movies_watched": 4, "unique_movies": 5},
+        {"month": "2026-04", "movies_watched": 2, "unique_movies": 1},
+    ]
+    data = _public_dashboard_payload({"activity_data": points}, {})
+    checked = PublicDashboardResponse.model_validate(data)
+    assert [point.unique_movies for point in checked.activity_data] == [0, None, None, 1]
+
+
+def test_invalid_health_timestamps_cannot_look_like_a_recent_refresh():
+    data = _public_dashboard_payload(
+        {},
+        {"last_synced_at": "missing"},
+        {"checked_at": "unavailable", "profiles": {"fresh": 3, "active": 3}},
+    )
+    checked = PublicDashboardResponse.model_validate(data)
+    assert checked.data_health.last_synced_at is None
+    assert checked.data_health.feeds is None
+
+
 def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
     sentinel = "private-user-sentinel"
     snapshot = {
@@ -13,6 +36,10 @@ def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
                 "films": 4001, "average_rating": 3.74, "username": sentinel,
                 "rating_distribution": {"4.0": 251, "0": 5, "1.25": 8, sentinel: 1},
                 "title": "Private Film Sentinel",
+            },
+            "mixed_library": {
+                "films": 4002, "average_rating": 3.72, "profile_id": 9, "title": sentinel,
+                "rating_distribution": {"3.0": 270, "5.5": 3, sentinel: 1},
             },
             "total_profiles": 13,
             "total_movies_tracked": 4000,
@@ -84,6 +111,9 @@ def test_public_dashboard_payload_strictly_removes_identity_and_title_fields():
     }
     assert validated["system_stats"]["library"] == {
         "films": 4001, "average_rating": 3.74, "rating_distribution": {"4.0": 251},
+    }
+    assert validated["system_stats"]["mixed_library"] == {
+        "films": 4002, "average_rating": 3.72, "rating_distribution": {"3.0": 270},
     }
     assert validated["data_health"]["feeds"] == {
         "checked_at": "2026-07-30T09:56:00Z", "window_seconds": 2400, "fresh": 12, "active": 14,

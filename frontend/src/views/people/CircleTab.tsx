@@ -1,36 +1,19 @@
 'use client';
 
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
+import { useAdminScope } from '../../hooks/useAdminScope';
 import Panel from '../../components/terminal/Panel';
 import { formatDay } from '../../components/terminal/dates';
 import Bars from '../../components/terminal/bodies/Bars';
-import EgoGraph, { type EgoLeaf } from '../../components/terminal/bodies/EgoGraph';
+import EgoGraph from '../../components/terminal/bodies/EgoGraph';
 import Notes from '../../components/terminal/bodies/Notes';
 import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { BarsSkeleton, panelState } from '../../components/terminal/states';
 import { sectionHref } from '../../components/terminal/sections';
 import { followGraphApi, memberArchiveApi } from '../../services/api';
-
-/**
- * Who a comment was aimed at, where the URL says so.
- *
- * An export carries a `boxd.it` short link for most comments, which resolves
- * only by following it — something production cannot do. A full
- * `letterboxd.com/<user>/...` URL names the counterpart directly. Anything
- * else stays unresolved rather than being guessed at.
- */
-function counterpartFrom(url: string): string | null {
-  const match = /letterboxd\.com\/([^/?#]+)\//.exec(url);
-  if (!match) return null;
-  const candidate = match[1].toLowerCase();
-  // Not member pages: these path segments are site sections, not usernames.
-  if (['film', 'films', 'list', 'lists', 'journal', 'tag', 'search'].includes(candidate)) {
-    return null;
-  }
-  return candidate;
-}
+import { commentCounterpart, followConnections } from '../../lib/followConnections';
 
 export default function CircleTab({
   subject,
@@ -41,9 +24,19 @@ export default function CircleTab({
   profiles: string[];
   subjectHref: (username: string) => string;
 }) {
-  const graphQuery = useQuery({
-    queryKey: ['follow-graph', subject],
-    queryFn: () => followGraphApi.getFollowGraph(subject, { direction: 'both', limit: 200 }),
+  const { effectiveScope, userReady } = useAdminScope();
+  const [draft, setDraft] = React.useState('');
+  const [search, setSearch] = React.useState('');
+  const graphQuery = useInfiniteQuery({
+    queryKey: ['follow-graph', subject, search],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => followGraphApi.getFollowGraph(subject, {
+      counterpart: search, limit: 200, offset: pageParam, signal,
+    }),
+    getNextPageParam: (last, _, offset) => {
+      const next = offset + last.edges.length;
+      return last.edges.length && next < last.total ? next : undefined;
+    },
     enabled: Boolean(subject),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -59,7 +52,7 @@ export default function CircleTab({
       followGraphApi.getFollowGraph(subject, {
         direction: 'both',
         onlyRemoved: true,
-        limit: 200,
+        limit: 10,
       }),
     enabled: Boolean(subject),
     staleTime: 5 * 60 * 1000,
@@ -75,8 +68,9 @@ export default function CircleTab({
   });
 
   const suggestionsQuery = useQuery({
-    queryKey: ['follow-suggestions'],
-    queryFn: () => followGraphApi.getSuggestions({ limit: 10, minOverlap: 2 }),
+    queryKey: ['follow-suggestions', 'circle', effectiveScope],
+    enabled: userReady,
+    queryFn: () => followGraphApi.getSuggestions({ scope: effectiveScope, limit: 10, minOverlap: 2 }),
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -89,54 +83,12 @@ export default function CircleTab({
     refetchOnWindowFocus: false,
   });
 
-  // The ring around one person: mutual first, then one-way, then the accounts
-  // the group orbits that we hold no data for.
-  const leaves: EgoLeaf[] = React.useMemo(() => {
-    const edges = graphQuery.data?.edges ?? [];
-    const byCounterpart = new Map<string, { following: boolean; follower: boolean; tracked: boolean }>();
-    edges
-      .filter((edge) => edge.removed_at === null)
-      .forEach((edge) => {
-        const key = edge.counterpart_username.toLowerCase();
-        const entry = byCounterpart.get(key) ?? {
-          following: false,
-          follower: false,
-          tracked: edge.is_imported_profile,
-        };
-        if (edge.direction === 'following') entry.following = true;
-        else entry.follower = true;
-        entry.tracked = entry.tracked || edge.is_imported_profile;
-        byCounterpart.set(key, entry);
-      });
-
-    const all: EgoLeaf[] = Array.from(byCounterpart.entries()).map(([username, entry]) => ({
-      username,
-      kind: entry.following && entry.follower
-        ? 'mutual'
-        : entry.tracked
-          ? entry.following
-            ? 'follows'
-            : 'followedBy'
-          : 'untracked',
-      tracked: entry.tracked,
-    }));
-
-    const rank = (leaf: EgoLeaf) => (leaf.kind === 'mutual' ? 0 : leaf.tracked ? 1 : 2);
-    // The ring holds about a dozen before the labels collide; the rest are
-    // named in the caveat rather than drawn on top of each other.
-    return all.sort((a, b) => rank(a) - rank(b) || a.username.localeCompare(b.username)).slice(0, 10);
-  }, [graphQuery.data]);
-
-  // The endpoint's own total, not the length of the 200-edge page — the title
-  // was counting the page and silently understating any graph larger than it.
-  const totalEdges = graphQuery.data?.total ?? 0;
-  const pageTruncated = (graphQuery.data?.edges.length ?? 0) < totalEdges;
-  const undrawn = Math.max(0, new Set(
-    (graphQuery.data?.edges ?? [])
-      .filter((edge) => edge.removed_at === null)
-      .map((edge) => edge.counterpart_username.toLowerCase()),
-  ).size - leaves.length);
-
+  const edges = React.useMemo(
+    () => graphQuery.data?.pages.flatMap(page => page.edges) ?? [],
+    [graphQuery.data],
+  );
+  const leaves = React.useMemo(() => followConnections(edges, profiles), [edges, profiles]);
+  const totalEdges = graphQuery.data?.pages.at(-1)?.total;
   const rollups = mutualsQuery.data?.rollups ?? {};
   const dropped = (removedQuery.data?.edges ?? []).filter((edge) => edge.removed_at !== null);
 
@@ -149,7 +101,7 @@ export default function CircleTab({
   const conversations = React.useMemo(() => {
     const counts = new Map<string, { count: number; last: string | null }>();
     comments.forEach((comment) => {
-      const target = counterpartFrom(comment.target_url);
+      const target = commentCounterpart(comment.target_url);
       if (!target) return;
       const entry = counts.get(target) ?? { count: 0, last: null };
       entry.count += 1;
@@ -163,31 +115,58 @@ export default function CircleTab({
       .sort((a, b) => b.count - a.count);
   }, [comments, trackedLower]);
 
-  const resolvedComments = comments.filter((comment) => counterpartFrom(comment.target_url)).length;
+  const resolvedComments = comments.filter((comment) => commentCounterpart(comment.target_url)).length;
 
   return (
     <>
       <Panel
-        title={`FOLLOW GRAPH · @${subject.toUpperCase()} CENTRED · ${totalEdges} EDGES`}
+        title={`FOLLOW GRAPH · @${subject.toUpperCase()} CENTRED${totalEdges == null ? '' : ` · ${totalEdges}${search ? ' MATCHING' : ''} ${totalEdges === 1 ? 'EDGE' : 'EDGES'}`}`}
         src="profile_follow_edges"
         wide
-        blurb="The circle around one person. Solid green is mutual, solid orange is one-way, dashed is somebody the group orbits that we have never synced."
-        caveat={`Click a tracked node to re-centre. ${undrawn ? `${undrawn} further counterpart${undrawn === 1 ? ' is' : 's are'} not drawn — the ring holds about ten before the labels collide.` : 'Every counterpart is drawn.'}${pageTruncated ? ' Only the first 200 edges were read, so the undrawn count is a floor.' : ''} Letterboxd's follow lists carry no timestamps at all, so the order is recency and nothing more.`}
+        blurb={`Following means @${subject} follows the account. A mutual connection counts as two edges. Choose a tracked account to centre the graph on it.`}
+        caveat="Dashed circles mark accounts outside your current profile scope. Follow lists are snapshots and carry no follow dates."
       >
+        <form role="search" aria-label="Follow graph" className="spy-ego-search" onSubmit={event => {
+          event.preventDefault();
+          setSearch(draft.trim().replace(/^@/, '').toLowerCase());
+        }}>
+          <input type="search" maxLength={51} value={draft} aria-label="Find a connection"
+            onChange={event => setDraft(event.target.value)} placeholder="Username" />
+          <button type="submit" className="spy-choice">Search</button>
+          {search && (
+            <button type="button" className="spy-choice" onClick={() => {
+              setDraft('');
+              setSearch('');
+            }}>Clear search</button>
+          )}
+        </form>
         {panelState({
           isLoading: graphQuery.isLoading,
-          error: graphQuery.error,
+          error: graphQuery.isFetchNextPageError ? null : graphQuery.error,
           isEmpty: leaves.length === 0,
           severity: 'degraded',
           errorTitle: 'The follow network could not be loaded',
           errorBody: 'The graph endpoint is unavailable. Every other surface is unaffected.',
           onRetry: () => graphQuery.refetch(),
-          empty: {
-            title: 'No follow data synced yet',
-            body: 'Following and followers come from a surface that is read on its own schedule. Until it runs, this profile has no circle we can draw.',
+          empty: search ? {
+            title: 'No connections match this search',
+            body: 'Try part of the username or clear the search to see the full circle.',
+          } : {
+            title: 'No active connections to show',
+            body: 'The latest import has no active followers or follows for this profile. Check which lists have been refreshed.',
             cta: { label: 'SEE THE REFRESH LEDGER', href: sectionHref('data', 'refreshes') },
           },
-        }) ?? <EgoGraph centre={subject} leaves={leaves} hrefFor={subjectHref} />}
+        }) ?? <EgoGraph key={search} centre={subject} leaves={leaves} hrefFor={subjectHref} />}
+        {graphQuery.hasNextPage && (
+          <div className="spy-ego-pages">
+            <span role="status">{edges.length} of {totalEdges} edges loaded</span>
+            {graphQuery.isFetchNextPageError && <span role="alert">Could not load more connections.</span>}
+            <button type="button" className="spy-choice" disabled={graphQuery.isFetching}
+              onClick={() => graphQuery.fetchNextPage()}>
+              {graphQuery.isFetchingNextPage ? 'Loading…' : graphQuery.isFetchNextPageError ? 'Try again' : 'Load more connections'}
+            </button>
+          </div>
+        )}
       </Panel>
 
       <Panel
@@ -265,7 +244,7 @@ export default function CircleTab({
         title="FOLLOWED AND UNFOLLOWED"
         src="profile_follow_edges.removed_at"
         blurb="An unfollow is never announced, so this is inferred from an edge disappearing between two authoritative reads."
-        caveat="Two reads minimum, or nothing is shown. A first import is a baseline and records no disappearance at all."
+        caveat="Up to ten recent changes, newest first. Dates show when the change was detected. Two complete reads are needed to infer a disappearance."
       >
         {panelState({
           isLoading: removedQuery.isLoading,
@@ -309,9 +288,9 @@ export default function CircleTab({
       </Panel>
 
       <Panel
-        title="ORBITED BUT NEVER SYNCED"
-        src="profile_follow_edges × profiles absence"
-        blurb="Accounts several of the group follow that we hold no data for. The best possible answer to “who should I track next”, and it costs nothing to compute."
+        title="FOLLOWED OUTSIDE YOUR GROUP"
+        src="profile_follow_edges · active follows"
+        blurb="Accounts outside your current group followed by at least two monitored profiles."
       >
         {panelState({
           isLoading: suggestionsQuery.isLoading,
@@ -321,7 +300,7 @@ export default function CircleTab({
           errorTitle: 'Suggestions could not be loaded',
           errorBody: 'Every other panel on this tab is unaffected.',
           empty: {
-            title: 'Nothing orbited that we have not synced',
+            title: 'No shared follows outside the group',
             body: 'Suggestions appear once follow lists are imported and at least two profiles share a counterpart.',
           },
         }) ?? (
@@ -355,9 +334,9 @@ export default function CircleTab({
       <Panel
         title="CONVERSATIONS"
         isNew
-        src="member_comments.target_username"
-        blurb="Comments whose target belongs to another member. Actual back-and-forth rather than a follow edge — the only two-way signal in the schema."
-        caveat={`Export-only: comments live in the official data export and cannot be scraped. ${comments.length.toLocaleString()} comments held for @${subject}; ${resolvedComments.toLocaleString()} carry a URL that names the counterpart, and the rest are boxd.it short links this deployment cannot follow.`}
+        src="member_comments.target_url"
+        blurb="Accounts named in the links on this profile’s exported comments. The export does not show who replied."
+        caveat={`Export-only: comments live in the official data export and cannot be scraped. ${comments.length.toLocaleString()} comments held for @${subject}; ${resolvedComments.toLocaleString()} carry a URL that names the counterpart, and the remaining targets could not be identified.`}
       >
         {panelState({
           isLoading: archiveQuery.isLoading,
@@ -377,11 +356,11 @@ export default function CircleTab({
             head={['COUNTERPART', ['N', 'right'], ['LAST', 'right'], 'IN THE GROUP']}
             rows={conversations.slice(0, 8).map((entry) => ({
               cells: [
-                cell(`@${subject} ↔ @${entry.username}`, { size: '10.5px' }),
+                cell(`@${subject} → @${entry.username}`, { size: '10.5px' }),
                 cell(String(entry.count), { align: 'right', tone: 'var(--accent)' }),
                 cell(
                   entry.last
-                    ? new Date(entry.last).toLocaleDateString('en-GB', {
+                    ? formatDay(entry.last, {
                         month: 'short',
                         year: 'numeric',
                       })
@@ -419,9 +398,9 @@ export default function CircleTab({
           <Notes
             items={comments.slice(0, 4).map((comment) => ({
               label: `${
-                counterpartFrom(comment.target_url)
-                  ? `@${subject} → @${counterpartFrom(comment.target_url)}`
-                  : 'Counterpart not resolvable from a boxd.it link'
+                commentCounterpart(comment.target_url)
+                  ? `@${subject} → @${commentCounterpart(comment.target_url)}`
+                  : 'No identifiable account in this link'
               }${
                 comment.commented_date
                   ? ` · ${formatDay(comment.commented_date)}`

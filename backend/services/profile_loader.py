@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, TextIO, Tuple
 
 import pandas as pd
 
@@ -15,7 +15,6 @@ from services.import_contracts import (
     bundle_fingerprint,
     clean_text,
     file_sha256,
-    first_value,
     frame_records,
     movie_identity_from_row,
     parse_boolean,
@@ -75,19 +74,98 @@ class LoadedProfileData:
     like_resolutions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
-def _safe_read_csv(path: str, label: str, *, strict: bool = False) -> pd.DataFrame:
+# A blank in a numeric identifier column otherwise turns the whole column
+# into floats. This can round large viewing IDs and changes "42" to "42.0",
+# breaking both full-load reconciliation and subsequent RSS matching.
+_MOVIE_TITLES = ("Name", "Title", "Film", "Movie")
+_LITERAL_CONVERTERS = dict.fromkeys((
+    *_MOVIE_TITLES,
+    "List_Name", "List Name", "list_name",
+    "Person_ID", "Person ID", "Username", "User Name", "Handle",
+    "Film_ID", "Letterboxd_ID", "Letterboxd ID", "Movie_ID",
+    "Diary_Entry_ID", "Diary Entry ID", "Entry_ID", "Entry ID", "Viewing_ID", "Viewing ID",
+    "Slug", "Film_Slug", "Letterboxd Slug",
+), str)
+
+
+_MOVIE_FILES = {
+    "films.csv", "all_films.csv", "films_comprehensive.csv", "ratings.csv",
+    "watched.csv", "diary.csv", "reviews.csv", "watchlist.csv", "likes.csv",
+    "likes/films.csv", "favorites.csv", "list_items.csv",
+}
+
+
+def _validate_movie_rows(frame: pd.DataFrame, label: str) -> None:
+    columns = [title for title in _MOVIE_TITLES if title in frame]
+    if not columns:
+        raise ValueError(f"Missing movie title column in {label}")
+    # A damaged row must not silently retire the corresponding saved film.
+    for row_number, titles in enumerate(frame[columns].itertuples(index=False, name=None), start=2):
+        if not any(clean_text(title) for title in titles):
+            raise ValueError(f"Missing movie title in {label} at row {row_number}")
+
+
+def _csv_header(header: List[str], label: str) -> List[str]:
+    names = [cell.strip() for cell in header]
+    if not names or any(not name or "\x00" in name for name in names):
+        raise ValueError(f"Missing or invalid header in {label}")
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError(f"Duplicate column in {label}")
+    return names
+
+
+def _read_csv_frame(stream: TextIO, label: str) -> pd.DataFrame:
+    # Pandas can infer an index from an extra first cell, pad short rows,
+    # and rename duplicate columns. Check the original CSV records first so
+    # a damaged file cannot silently become an authoritative replacement.
+    reader = csv.reader(stream, strict=True)
+    header = _csv_header(next((row for row in reader if row), []), label)
+    row_count = 0
+    for row in reader:
+        if not row:  # Physical blank line, not an empty or incomplete record.
+            continue
+        if len(row) != len(header) or any("\x00" in cell for cell in row):
+            raise ValueError(f"Invalid CSV record in {label} at line {reader.line_num}")
+        if len(header) > 1 and row == header:
+            raise ValueError(f"Repeated header in {label} at line {reader.line_num}")
+        row_count += 1
+    stream.seek(0)
+    frame = pd.read_csv(stream, names=header, header=0, converters=_LITERAL_CONVERTERS)
+    if len(frame) != row_count:
+        raise ValueError(f"Inconsistent row count in {label}")
+    return frame
+
+
+def _safe_read_csv(path: str, label: str) -> pd.DataFrame:
     try:
-        # A member ID is an identifier, not a measured quantity. Keep its
-        # original digits so inference cannot round or expand a value.
-        converters = {"Person_ID": str, "Person ID": str} if label == "profile.csv" else None
-        frame = pd.read_csv(path, converters=converters)
-        print(f"Loaded {label}: {len(frame)} entries")
-        return frame
-    except Exception as exc:
-        if strict:
-            raise ValueError(f"Failed to read required {label}: {exc}") from exc
-        print(f"Failed to load {label}: {exc}")
-        return pd.DataFrame()
+        with open(path, encoding="utf-8-sig", newline="") as stream:
+            frame = _read_csv_frame(stream, label)
+    except (OSError, UnicodeError, csv.Error, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        # File presence is an authoritative snapshot even for an official
+        # export. Treating an unreadable CSV as an empty frame would delete
+        # the last good copy. A valid header-only CSV still means empty.
+        raise ValueError(f"Failed to read {label}") from exc
+    if label in _MOVIE_FILES or label.startswith("lists/"):
+        _validate_movie_rows(frame, label)
+    if label == "diary.csv" and not {"Watched Date", "Date"}.intersection(frame.columns):
+        raise ValueError("Missing watch date column in diary.csv")
+    if label == "lists.csv":
+        names = [key for key in ("Name", "Title", "List_Name", "List Name", "list_name") if key in frame]
+        if not names or any(
+            not any(clean_text(value) for value in row)
+            for row in frame[names].itertuples(index=False, name=None)
+        ):
+            raise ValueError("Missing list name in lists.csv")
+    return frame
+
+
+def _profile_csv_username(profile_info: Dict) -> Optional[str]:
+    # Usernames such as "0007" and "none" are literal account identifiers.
+    for key in ("Username", "User Name", "Handle"):
+        value = profile_info.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def _parse_join_date(profile_info: Dict) -> Optional[date]:
@@ -123,35 +201,33 @@ def _read_official_list_export(path: Path) -> Optional[Tuple[Dict[str, Any], pd.
             first_line = handle.readline()
             if not first_line.casefold().startswith("letterboxd list export"):
                 return None
-            reader = csv.reader(handle)
-            metadata_rows: List[List[str]] = []
-            for row in reader:
-                if not any(cell.strip() for cell in row):
-                    break
-                metadata_rows.append(row)
-            remainder = handle.read()
-    except OSError as exc:
-        raise ValueError(f"Failed to read official list file {path.name}: {exc}") from exc
-
-    metadata: Dict[str, Any] = {}
-    if len(metadata_rows) >= 2:
-        header, values = metadata_rows[0], metadata_rows[1]
-        raw = {
-            header[index].strip(): values[index] if index < len(values) else ""
-            for index in range(len(header))
-        }
-        metadata = {
-            "Title": raw.get("Name", ""),
-            "Description": raw.get("Description", ""),
-            "URL": raw.get("URL", ""),
-            "Published Date": raw.get("Date", ""),
-            "Tags": raw.get("Tags", ""),
-        }
-    items = (
-        pd.read_csv(io.StringIO(remainder))
-        if remainder.strip()
-        else pd.DataFrame(columns=["Position", "Name", "Year", "URL", "Description"])
-    )
+            if "," in first_line or "\x00" in first_line:
+                raise ValueError(f"Invalid list export marker in {path.name}")
+            reader = csv.reader(handle, strict=True)
+            header = _csv_header(next(reader, []), path.name)
+            values = next(reader, [])
+            separator = next(reader, None)
+            if (len(values) != len(header) or any("\x00" in value for value in values)
+                    or separator is None or any(value.strip() for value in separator)):
+                raise ValueError(f"Incomplete list metadata in {path.name}")
+            raw = dict(zip(header, values))
+            if not clean_text(raw.get("Name")):
+                raise ValueError(f"Missing list name in {path.name}")
+            # A real empty list still has its member header. EOF after the
+            # metadata block is an interrupted export, not a list deletion.
+            items = _read_csv_frame(io.StringIO(handle.read(), newline=""), path.name)
+    except (OSError, UnicodeError, csv.Error, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise ValueError(f"Failed to read official list file {path.name}") from exc
+    if not {"Position", "Name"}.issubset(items.columns):
+        raise ValueError(f"Missing list item header in {path.name}")
+    _validate_movie_rows(items, path.name)
+    metadata = {
+        "Title": raw["Name"],
+        "Description": raw.get("Description", ""),
+        "URL": raw.get("URL", ""),
+        "Published Date": raw.get("Date", ""),
+        "Tags": raw.get("Tags", ""),
+    }
     return metadata, items
 
 
@@ -203,7 +279,7 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
     strict_sources = False
 
     def read_source(path: Path, label: str, *, source_name: Optional[str] = None) -> pd.DataFrame:
-        frame = _safe_read_csv(str(path), label, strict=strict_sources)
+        frame = _safe_read_csv(str(path), label)
         relative_name = source_name or str(path.relative_to(resolved_profile_path))
         info = _file_info(path, len(frame))
         info["name"] = relative_name
@@ -220,6 +296,8 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
             if isinstance(decoded_manifest, dict):
                 scrape_manifest = decoded_manifest
                 manifest_schema_version = parse_manifest_integer(scrape_manifest.get("schema_version"))
+                if "schema_version" in scrape_manifest and manifest_schema_version is None:
+                    raise ValueError("Manifest schema_version must be a nonnegative integer")
                 strict_sources = manifest_schema_version is not None and manifest_schema_version >= 2
             source_files["manifest.json"] = _file_info(manifest_path, 0)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -255,9 +333,8 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
     ]
     # Social CSVs are part of the contract from schema v3. A v2 bundle that
     # happens to contain one (stray or corrupt) is read the way the deployed
-    # v2 loader behaved: not at all. Manifest-less bundles (official exports
-    # ship top-level following.csv/followers.csv) load leniently like every
-    # other surface in that mode.
+    # v2 loader behaved: not at all. Official exports may include either or
+    # both of the top-level following.csv and followers.csv files.
     skip_social = manifest_schema_version is not None and manifest_schema_version < 3
     loaded: Dict[str, pd.DataFrame] = {}
     for name in files_to_load:
@@ -379,6 +456,7 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
                 info["relative_path"] = relative_name
                 source_files[relative_name] = info
                 list_name = metadata_row.get("Title") or entry_path.stem
+                list_df.attrs["list_url"] = metadata_row.get("URL")
                 metadata_frame = pd.DataFrame([metadata_row])
                 list_metadata = (
                     pd.concat([list_metadata, metadata_frame], ignore_index=True)
@@ -405,8 +483,21 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
             ),
             None,
         )
+        if not group_column and not flat_items.empty:
+            raise ValueError("Missing list name or URL in list_items.csv")
         if group_column:
-            for group_name, group in flat_items.groupby(group_column, dropna=False, sort=False):
+            groups = flat_items[group_column]
+            if group_column in ("List_URL", "List URL"):
+                # Missing URLs do not make differently named lists one list.
+                name_column = next(
+                    (key for key in ("List_Name", "List Name", "list_name") if key in flat_items),
+                    None,
+                )
+                if name_column:
+                    groups = groups.fillna(flat_items[name_column])
+            if groups.isna().any():
+                raise ValueError("Missing list name or URL in list_items.csv")
+            for group_name, group in flat_items.groupby(groups, sort=False):
                 grouped = group.copy()
                 grouped["list_name"] = str(group_name)
                 grouped["source_filename"] = "list_items.csv"
@@ -434,10 +525,7 @@ def load_profile_data(profile_path: str, username: str) -> LoadedProfileData:
 
     effective_username = username
     if not strict_sources:
-        profile_username = clean_text(
-            first_value(profile_info, ("Username", "User Name", "Handle")),
-            max_length=50,
-        )
+        profile_username = _profile_csv_username(profile_info)
         if profile_username:
             effective_username = profile_username
 
@@ -534,17 +622,24 @@ def validate_import_bundle(
         raise ValueError(
             f"Manifest username {manifest_username!r} does not match {loaded.username!r}"
         )
+    profile_username = _profile_csv_username(loaded.profile_info)
+    if profile_username and profile_username.casefold() != loaded.username.casefold():
+        raise ValueError("Username in profile.csv does not match the import target")
 
-    completed = {
-        str(value)
-        for value in loaded.manifest.get("completed_datasets", [])
-        if str(value).strip()
-    }
-    raw_unavailable = loaded.manifest.get("unavailable_datasets", {}) or {}
+    def dataset_names(key: str, default: set[str]) -> set[str]:
+        values = loaded.manifest.get(key, list(default))
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise ValueError(f"Manifest {key} must be an array of dataset names")
+        return set(values)
+
+    completed = dataset_names("completed_datasets", set())
+    raw_unavailable = loaded.manifest.get("unavailable_datasets", {})
     if not isinstance(raw_unavailable, dict):
         raise ValueError("Manifest unavailable_datasets must be an object of dataset reasons")
     unavailable = {
-        str(dataset): str(reason).strip()
+        str(dataset): reason.strip() if isinstance(reason, str) else ""
         for dataset, reason in raw_unavailable.items()
         if str(dataset).strip()
     }
@@ -560,12 +655,7 @@ def validate_import_bundle(
             + ", ".join(sorted(overlap))
         )
 
-    requested_values = loaded.manifest.get("requested_datasets")
-    requested = (
-        {str(value) for value in requested_values if str(value).strip()}
-        if isinstance(requested_values, list)
-        else set(required_datasets)
-    )
+    requested = dataset_names("requested_datasets", required_datasets)
     missing_requests = required_datasets - requested
     if missing_requests:
         raise ValueError(
@@ -573,7 +663,10 @@ def validate_import_bundle(
             + ", ".join(sorted(missing_requests))
         )
 
-    missing = required_datasets - completed - set(unavailable)
+    # Older scrapers did not collect likes on reviews and lists. A new
+    # scraper must account for them when it requests those pages.
+    expected_datasets = required_datasets | (requested & {"liked_reviews", "liked_lists"})
+    missing = expected_datasets - completed - set(unavailable)
     if missing:
         raise ValueError(
             "Full scrape manifest has unaccounted datasets: "
@@ -600,6 +693,8 @@ def validate_import_bundle(
         "favorites": "favorites.csv",
         "following": "following.csv",
         "followers": "followers.csv",
+        "liked_reviews": "likes/reviews.csv",
+        "liked_lists": "likes/lists.csv",
     }
     required_files = {dataset_files[name] for name in completed if name in dataset_files}
     missing_files = required_files - set(loaded.source_files)
@@ -607,6 +702,8 @@ def validate_import_bundle(
         raise ValueError(
             f"Full scrape artifact is missing files: {', '.join(sorted(missing_files))}"
         )
+    if loaded.source_files["profile.csv"]["row_count"] != 1:
+        raise ValueError("Full scrape requires exactly one profile.csv row")
     contradictory_files = {
         dataset_files[name]
         for name in unavailable
@@ -618,6 +715,11 @@ def validate_import_bundle(
             for source_name in loaded.source_files
             if source_name.startswith("lists/") and source_name.casefold().endswith(".csv")
         )
+    if "tags" in unavailable and any(
+        {"Tags", "Tag", "List_Tags", "List Tags"}.intersection(frame.columns)
+        for frame in (loaded.all_films, loaded.diary, loaded.reviews, loaded.list_metadata)
+    ):
+        raise ValueError("Unavailable tags must omit tag columns")
     if contradictory_files:
         raise ValueError(
             "Unavailable datasets must omit their data files: "
@@ -636,6 +738,8 @@ def validate_import_bundle(
         "favorites": len(loaded.favorites),
         "following": len(loaded.following),
         "followers": len(loaded.followers),
+        "liked_reviews": len(loaded.liked_reviews),
+        "liked_lists": len(loaded.liked_lists),
     }
     mismatches = []
     for dataset_name, observed in observed_counts.items():
@@ -673,6 +777,8 @@ def validate_import_bundle(
 
 
 def parse_manifest_integer(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
     try:
         parsed = int(value)
     except (TypeError, ValueError):

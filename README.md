@@ -25,6 +25,8 @@ New accounts use their exact Letterboxd username as their Spyboxd handle and pri
 The signed-in workspace has labelled **Overview, Overlaps, People, Tonight, Films, Data, and Anime** navigation. The searchable insight guide carries the selected group between sections, and the long individual and pair pages have a searchable panel index. Profile selection also supports username search for larger libraries.
 
 - **Films → Group Trends** compares yearly watch activity, each member's contribution, and up to 50 taste traits ordered by viewing volume or alignment, with watched and rated sample sizes. Undated history, year-to-date periods, pooled ratings, and trait limits are stated alongside the results.
+- **People → Circle** shows who follows whom. Search by username across all imported connections, move between accounts with the arrow keys or use the list on a narrow screen. Select another monitored profile to centre the view on that person. Mutuals count both directions even across pages.
+- **Tonight → Lists** pages through every public list in the selected group. Choose a list to rank its films with the current group and filters. Totals include matching lists on later pages.
 - **Tonight → Picks** combines runtime, genre, country, offer type, and rewatch preferences in shareable URLs. The default watchlist-based ranking gives every selected person equal influence and shows its score breakdown; unknown ratings are neutral, not positive evidence. It is a ranking heuristic, not a prediction of everyone's taste.
 - **Tonight → Where to Watch** reads cached country offers, including Worldwide, and separates missing or stale provider checks from a confirmed lack of offers. Movie-detail refresh timestamps never stand in for provider refresh timestamps.
 
@@ -59,11 +61,11 @@ flowchart LR
 
 ## Privacy and access
 
-- Overview and the public homepage show active film IDs and one current rating per profile and film. Rewatches count again only in the diary. Open **How films and ratings are counted** to compare with the original title/year records. If a scope includes unmapped older ratings, the dashboard falls back to those original figures and labels them.
+- Overview and the public homepage show active film IDs and one current rating per profile and film. Rewatches count again only in the diary. Open **How films and ratings are counted** to compare with the original title/year records. For partially migrated profiles, totals combine the current library with unmatched older records. Unique film links and IDs take precedence, including for removed films. Title and year provide a last resort. The dashboard labels the resulting estimate and keeps the original totals available to older clients.
 - The homepage distinguishes the latest profile import from the number of recent successful RSS checks. The feed window is a health measure, not a claim about full history or watchlists.
 - `/` and the public dashboard API expose a strict aggregate allowlist. They do not return usernames, profile pairs, film titles, watch dates, or profile-level activity.
 - Profile snapshots, lists, activity, analytics, requests, and management tools require a Clerk-authenticated session.
-- Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account.
+- Ordinary accounts can access only profiles they monitor. Their monitoring choices and profile requests are private to that account. For admins, **Monitored** also narrows the ratings used for comparisons and discovery, availability country counts and follow suggestions.
 - Administrative mutations require a trusted boolean admin claim or a server-side Clerk user-ID allowlist; ingestion uses a separate upload token.
 - An official Letterboxd export may contain private activity. Publishing one to the shared workspace requires a signed-in administrator’s explicit consent for that upload. The residential token cannot grant consent. A manifest cannot grant it either. Use the residential path only for public HTML snapshots.
 - Clerk's stable user ID remains the authorization key. The signed Letterboxd username claim supplies the account's display handle and primary-profile link.
@@ -74,7 +76,8 @@ Spyboxd is deliberately explicit about what its sources can and cannot establish
 
 - Full residential snapshots are the reconciliation source for public profile state. RSS is an additions-only freshness layer and cannot prove deletions or complete watch, list, favorite, or watchlist history.
 - Letterboxd ZIP limits apply to **one upload request**, not to each file separately. Defaults are 20 archives, 100 MiB compressed, 1,000 entries, 512 MiB expanded and 100 MiB per entry. If the combined request is too large, send smaller batches. The residential runner already sends one profile at a time. The server checks the entire batch against these limits before importing any profile.
-- Repeat diary entries are stored as individual watch events instead of being collapsed into one film-level date.
+- Each diary entry is a watch event. Rewatches appear in activity and each film contributes at most one current vote per person. Future dates cannot create recent activity or a shared watch.
+- Source coverage uses the last completed, authoritative read of each dataset. A skipped watchlist keeps its previous date. A list's last edit comes from the source. Missing source dates stay unknown.
 - Missing or private Letterboxd fields are reported through coverage metadata rather than inferred.
 - Timing views describe temporal association and follow patterns, not influence or causality.
 - Availability country means the country where streaming, rental, or purchase offers are checked; `Worldwide` means any supported country, not a film's origin or language.
@@ -109,6 +112,12 @@ Start the frontend from `frontend/`, using Node.js 24:
 ```sh
 npm run dev -- --hostname localhost --port 3000
 ```
+
+For **local development without Clerk**, leave `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
+unset or empty. The development server shows the anonymous homepage and explains
+how to enable sign-in on private routes. The API still requires authentication
+for every private request. Production requires real Clerk configuration.
+The frontend serves its fonts from locally installed packages.
 
 Open [http://localhost:3000](http://localhost:3000). The API readiness endpoint at [http://localhost:8000/ready](http://localhost:8000/ready) must report `ready`, with database `ok` and schema `current`. If migrations are required, back up an existing database before running `PYTHONPATH=backend .venv/bin/python -m alembic upgrade head` from the repository root. Do not create or replace an existing database as a troubleshooting shortcut.
 
@@ -252,7 +261,10 @@ filters. Member-normalised rates distinguish group size from recorded activity;
 individual contributions, trait samples and exact watch-event rows remain visible.
 Title/profile search, trait filters and sorting apply to the summaries and CSV
 export together. Exports include every matching row, not only the visible page,
-and neutralise spreadsheet-formula prefixes in imported text.
+and neutralise spreadsheet-formula prefixes in imported text. Each export
+records the chosen date basis and which rows used the watch date for a missing
+log date. If the underlying results change between pages, refresh and export
+again. Partial months use the actual number of selected days.
 
 Undated watches are excluded from period statistics and counted as coverage gaps.
 Unknown ratings are not zero, overlapping groups are not independent samples, and
@@ -541,9 +553,10 @@ For release checks, run backend tests against a **separate disposable database**
 using `SPYBOXD_TEST_DATABASE_URL`; never point that variable at the live database.
 `SPYBOXD_PREVIOUS_APP_REVISION` accepts a verified full ancestor commit for schema
 compatibility checks. In `frontend/`, run `npm run test:unit`, `npm run lint`,
-`npm run typecheck`, and `CI=1 npm run test:e2e`. Direct CI-style test runs use an
-isolated `.next-e2e` build on port 3100, so fixture authentication cannot overwrite
-the `.next` build serving localhost:3000. To reuse that local fixture build, pass
+`npm run typecheck`, and `npm run test:e2e`. Local Playwright runs build an
+isolated `.next-e2e` application on `http://localhost:3100`, with synthetic
+accounts and mocked API responses. They leave the `.next` build serving
+localhost:3000 alone. To reuse that local fixture build, pass
 both `PLAYWRIGHT_REUSE_BUILD=1` and `SPYBOXD_E2E_BUILD=1`.
 
 ## Private MyAnimeList workspace
@@ -553,7 +566,8 @@ an official MAL anime `.xml` or `.xml.gz` export using **Import MAL export**.
 It provides list/status totals, 1–10 rating distributions, format comparisons,
 top-rated completions, the unfinished queue, recorded timelines, and a searchable,
 sortable, paginated library with all-matches CSV export. Filters, tabs and saved
-snapshot views are URL-backed; Anime panels can be pinned in Your workspace.
+snapshot views are URL-backed. Open a title by MAL ID to distinguish namesakes.
+Pin a snapshot or comparison in **Your workspace** to return to the same imports.
 
 Exports are stored in `personal_anime_imports`, scoped to the authenticated
 `app_users` owner. There is **no global-admin read override**, no automatic
@@ -572,15 +586,18 @@ are bounded acknowledgements; the client reloads the private workspace separatel
 The importer bounds compressed uploads to 4 MiB, decompressed XML to 12 MiB and
 20,000 entries. It rejects DTD/entities, malformed or duplicate IDs, unsupported
 statuses, invalid numeric values and mismatched header counts before writing.
-Zero scores are unscored; zero episode totals are unknown. Partial/invalid dates
+Zero scores are unscored and zero episode totals are unknown. Omitted XML
+priority, watch counts and rewatch status remain unknown. Previously imported
+snapshots retain the values recorded at import time. Partial/invalid dates
 remain inspectable but never become guessed dates. Progress inconsistencies are
 flagged without clamping source values. Future-date checks use the browser's IANA
 time zone (UTC for API callers that omit it).
 
 This is immutable snapshot analysis with optional **read-only MAL sync**. Import time is not the
 export generation time. One row is a MAL title, not a franchise or episode event.
-Timelines exclude missing finish dates; elapsed start-to-finish days are not
-viewing hours or binge speed. The XML has no genres, studios, runtimes or community
+Timelines count completed titles with valid finish dates through today.
+Links to undated entries and future finishes explain the difference from the
+full completion count. Elapsed calendar days measure time between two dates. The XML has no genres, studios, runtimes or community
 ratings. Comments/tags/private notes are not imported. Tests use synthetic exports,
 never a committed personal dataset.
 
@@ -657,7 +674,8 @@ every six hours while the Mac is awake and online. Manual checks have a ten-minu
 cooldown. After changing the environment, restart the API and anime worker.
 `.venv/bin/python scripts/local_services.py install --only anime` installs the worker;
 `status --only anime` checks it. A private/missing list, invalid page, duplicate ID,
-interrupted pagination, or provider error preserves the last good snapshot.
+missing rewatch flag, interrupted pagination, empty continuation page or provider
+error preserves the last good snapshot.
 Concurrent imports win over an in-flight sync; pausing revokes that sync's lease.
 No-change checks advance last-success time without creating duplicate snapshots.
 MAL list sync does not update Letterboxd sources. XML-only priority and raw

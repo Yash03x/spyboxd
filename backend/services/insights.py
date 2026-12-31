@@ -8,12 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import combinations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from sqlalchemy import false, func
+from sqlalchemy import Float, and_, cast, func, select, union
 from sqlalchemy.orm import Session, load_only
 
 from services.content_traits import film_themes, microgenres, review_for_movie
 from services.film_artwork import backdrop_url, film_poster_url
 
+from database.film_state import STAR_VALUES, active_diary_event, active_film_state, watched_pairs
+from database.list_state import public_list_memberships
 from database.models import (
     Movie,
     MovieEnrichment,
@@ -21,7 +23,6 @@ from database.models import (
     MovieListItem,
     MovieWatchProvider,
     Profile,
-    ProfileFilm,
     ProfileFollowEdge,
     ProfileSync,
     Review,
@@ -137,6 +138,32 @@ class StateRow:
 
 
 @dataclass(frozen=True)
+class FilmTraits:
+    """Catalogue fields are also available to a diary film with no current rating row."""
+    movie: Movie
+    enrichment: Optional[MovieEnrichment]
+
+
+@dataclass(frozen=True)
+class ActivityRow:
+    profile_id: int
+    movie_id: int
+    rewatch: bool
+    source_kind: str
+
+
+def _research_enrichment(dimension: str):
+    columns = {
+        "director": [MovieEnrichment.credits],
+        "genre": [MovieEnrichment.genres],
+        "country": [MovieEnrichment.production_countries],
+        "language": [MovieEnrichment.original_language],
+        "decade": [],
+    }
+    return load_only(MovieEnrichment.movie_id, *columns[dimension], raiseload=True)
+
+
+@dataclass(frozen=True)
 class EventRow:
     id: int
     profile_id: int
@@ -175,6 +202,13 @@ class ProviderAvailability:
     logo_path: Optional[str]
     display_priority: Optional[int]
     regions: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _PickOffers:
+    providers: List[ProviderAvailability]
+    health: Dict[str, Any]
+    certification: Optional[str]
 
 
 def _and_unknown(left: Optional[bool], right: Optional[bool]) -> Optional[bool]:
@@ -385,10 +419,9 @@ def _provider_matches_availability(
 ) -> bool:
     wanted = availability.strip().casefold()
     wanted_type = AVAILABILITY_TYPE_ALIASES.get(wanted, wanted)
-    return (
-        provider.provider_type.casefold() == wanted_type
-        or provider.provider_name.casefold() == wanted
-    )
+    if wanted_type in SUPPORTED_PROVIDER_TYPES:
+        return provider.provider_type.casefold() == wanted_type
+    return provider.provider_name.casefold() == wanted
 
 
 def _normalize_availability_filter(value: Optional[str]) -> Optional[str]:
@@ -398,6 +431,7 @@ def _normalize_availability_filter(value: Optional[str]) -> Optional[str]:
 
 def _group_pick_score(
     selected_ids: set[int], watchlist_ids: set[int], watched_rows: Sequence[StateRow],
+    *, seen_ids: Optional[set[int]] = None,
 ) -> Dict[str, Any]:
     """Equal influence per member, not per watch; unknown opinions stay neutral.
 
@@ -405,12 +439,14 @@ def _group_pick_score(
     This is an explicit compromise heuristic, not a prediction of unrated tastes.
     """
     ratings = {row.profile_id: row.rating for row in watched_rows if row.rating is not None}
+    if seen_ids is None:
+        seen_ids = {row.profile_id for row in watched_rows}
     member_ratings = [ratings.get(profile_id, 2.5) for profile_id in selected_ids]
     group_size = max(len(selected_ids), 1)
     balanced_rating = ((sum(member_ratings) / group_size) + min(member_ratings, default=2.5)) / 2
     return {
         "watchlist": round(40 * len(watchlist_ids & selected_ids) / group_size, 2),
-        "unseen": round(25 * len(selected_ids - {row.profile_id for row in watched_rows}) / group_size, 2),
+        "unseen": round(25 * len(selected_ids - seen_ids) / group_size, 2),
         "ratings": round(25 * balanced_rating / 5, 2),
         "evidence": round(10 * len(ratings.keys() & selected_ids) / group_size, 2),
         "rated_members": len(ratings.keys() & selected_ids),
@@ -419,7 +455,7 @@ def _group_pick_score(
 
 
 def _availability_health(
-    enrichment: Optional[MovieEnrichment],
+    enrichment: Optional[MovieEnrichment | Mapping[str, Any]],
     stored: Sequence[MovieWatchProvider],
     region: str,
     *,
@@ -427,8 +463,9 @@ def _availability_health(
 ) -> Dict[str, Any]:
     """A TMDB match alone does not prove that a country's offers were read."""
     now = now or datetime.now(timezone.utc)
-    results = _raw_watch_provider_results(enrichment.raw_payload if enrichment else None)
-    raw = enrichment.raw_payload if enrichment is not None and isinstance(enrichment.raw_payload, Mapping) else {}
+    payload = getattr(enrichment, "raw_payload", enrichment)
+    raw = payload if isinstance(payload, Mapping) else {}
+    results = _raw_watch_provider_results(raw)
     metadata = raw.get('_spyboxd') if isinstance(raw.get('_spyboxd'), Mapping) else {}
     def timestamp(value: Any) -> Optional[datetime]:
         try:
@@ -457,9 +494,16 @@ def _availability_health(
     dates = [value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value for value in dates]
     checked = min(dates) if dates else None
     region_expiries = metadata.get('provider_region_expires_at')
-    expires = timestamp(metadata.get('provider_payload_expires_at')) if read_cached else None
-    if expires is None and isinstance(region_expiries, Mapping):
-        expires = timestamp(region_expiries.get(region))
+    payload_expiry = timestamp(metadata.get('provider_payload_expires_at')) if read_cached else None
+    expiries = [payload_expiry]
+    if isinstance(region_expiries, Mapping):
+        # The payload and each materialised country can be refreshed on
+        # separate runs. Worldwide must honour every contributing expiry.
+        codes = {str(row.region).upper() for row in stored}
+        if read_cached and not payload_expiry:
+            codes.update(results if region == WORLDWIDE_REGION else [region])
+        expiries.extend(timestamp(region_expiries.get(code)) for code in codes)
+    expires = min((value for value in expiries if value is not None), default=None)
     # The details timestamp is deliberately not a provider timestamp: those
     # endpoints can refresh independently. Legacy raw-only offers stay undated.
     # Same fourteen-day ceiling used by Tonight's availability view. The oldest
@@ -524,21 +568,59 @@ def _raw_watch_provider_results(raw_payload: Any) -> Mapping[str, Any]:
     if not isinstance(watch_providers, Mapping):
         return {}
     results = watch_providers.get("results")
-    return results if isinstance(results, Mapping) else {}
+    if not isinstance(results, Mapping):
+        return {}
+    return {
+        code.upper(): country for code, country in results.items()
+        if isinstance(code, str) and len(code) == 2 and code.isascii() and code.isalpha()
+        and isinstance(country, Mapping)
+    }
+
+
+def _provider_payloads(db: Session, movie_ids):
+    """Stream only the provider sections. Details and credits can dwarf the offers."""
+    if not movie_ids:
+        return
+    for key, offers, metadata, certification in (
+        db.query(
+            MovieEnrichment.movie_id,
+            MovieEnrichment.raw_payload["watch_providers"],
+            MovieEnrichment.raw_payload["_spyboxd"],
+            MovieEnrichment.raw_payload["certification"],
+        )
+        .filter(MovieEnrichment.movie_id.in_(movie_ids))
+        .yield_per(128)
+    ):
+        yield key, {"watch_providers": offers, "_spyboxd": metadata, "certification": certification}
+
+
+def _provider_identity(provider: Any) -> Optional[Tuple[int, str]]:
+    if not isinstance(provider, Mapping):
+        return None
+    raw_id = provider.get("provider_id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+        return None
+    try:
+        provider_id = int(raw_id)
+    except ValueError:
+        return None
+    name = provider.get("provider_name")
+    if provider_id <= 0 or not isinstance(name, str) or not name.strip():
+        return None
+    return provider_id, name.strip()
 
 
 def _cached_provider_region_codes(raw_payload: Any) -> List[str]:
-    """Return cached countries that contain at least one supported offer type."""
-
-    regions: List[str] = []
-    for raw_code, country_payload in _raw_watch_provider_results(raw_payload).items():
-        code = str(raw_code or "").upper()
-        if len(code) != 2 or not code.isalpha() or not isinstance(country_payload, Mapping):
-            continue
-        if any(isinstance(country_payload.get(kind), list) and country_payload[kind]
-               for kind in PROVIDER_TYPE_ORDER):
+    """Offer the same countries in the picker as in the film details."""
+    regions = []
+    for code, country in _raw_watch_provider_results(raw_payload).items():
+        if any(
+            _provider_identity(row)
+            for kind in PROVIDER_TYPE_ORDER if isinstance(country.get(kind), list)
+            for row in country[kind]
+        ):
             regions.append(code)
-    return sorted(set(regions))
+    return sorted(regions)
 
 
 def _providers_from_cached_tmdb(
@@ -551,15 +633,7 @@ def _providers_from_cached_tmdb(
 
     results = _raw_watch_provider_results(raw_payload)
     requested_region = region.upper()
-    region_codes = (
-        sorted(
-            code.upper()
-            for code in results
-            if isinstance(code, str) and len(code) == 2 and code.isalpha()
-        )
-        if requested_region == WORLDWIDE_REGION
-        else [requested_region]
-    )
+    region_codes = sorted(results) if requested_region == WORLDWIDE_REGION else [requested_region]
     providers: List[ProviderAvailability] = []
     for region_code in region_codes:
         country_payload = results.get(region_code)
@@ -570,15 +644,10 @@ def _providers_from_cached_tmdb(
             if not isinstance(provider_rows, list):
                 continue
             for provider in provider_rows:
-                if not isinstance(provider, Mapping):
+                identity = _provider_identity(provider)
+                if identity is None:
                     continue
-                try:
-                    provider_id = int(provider.get("provider_id"))
-                except (TypeError, ValueError):
-                    continue
-                provider_name = str(provider.get("provider_name") or "").strip()
-                if provider_id < 0 or not provider_name:
-                    continue
+                provider_id, provider_name = identity
                 providers.append(
                     ProviderAvailability(
                         movie_id=movie_id,
@@ -839,34 +908,31 @@ class InsightsService:
         analytical_enrichment: bool = False,
         content_only: bool = False,
         research_dimension: Optional[str] = None,
+        include_legacy: bool = False,
     ) -> List[StateRow]:
         profile_ids = [profile.id for profile in profiles]
         if not profile_ids:
             return []
+        # Project one vote per film. An unresolved old title cannot be tied
+        # to a particular catalogue entry or used to exclude a recommendation.
+        state = active_film_state(self.db, profile_ids, include_legacy=include_legacy)
+        film = state.c
         query = (
-            self.db.query(ProfileFilm, Profile, Movie, MovieEnrichment)
-            .join(Profile, Profile.id == ProfileFilm.profile_id)
-            .join(Movie, Movie.id == ProfileFilm.movie_id)
-            .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
-            .filter(
-                ProfileFilm.profile_id.in_(profile_ids),
-                ProfileFilm.removed_at.is_(None),
+            select(
+                film.profile_id, Profile.username, Movie, MovieEnrichment,
+                film.rating, film.is_liked, film.tags, film.first_watched_date,
+                film.watched_date, film.watch_count, film.rewatch_count,
             )
+            .select_from(state)
+            .join(Profile, Profile.id == film.profile_id)
+            .join(Movie, Movie.id == film.movie_id)
+            .outerjoin(MovieEnrichment, MovieEnrichment.movie_id == Movie.id)
         )
         if research_dimension is not None:
             # Research still needs the entire selection for date coverage and
             # facets, but a genre drill-down should never decode every film's
             # cast, crew and raw provider payload to show one diary entry.
-            columns = {
-                "director": [MovieEnrichment.credits],
-                "genre": [MovieEnrichment.genres],
-                "country": [MovieEnrichment.production_countries],
-                "language": [MovieEnrichment.original_language],
-                "decade": [],
-            }
-            query = query.options(load_only(
-                MovieEnrichment.movie_id, *columns[research_dimension], raiseload=True,
-            ))
+            query = query.options(_research_enrichment(research_dimension))
         elif content_only:
             query = query.options(load_only(
                 MovieEnrichment.movie_id, MovieEnrichment.poster_path,
@@ -894,36 +960,46 @@ class InsightsService:
                     MovieEnrichment.production_countries,
                 )
             )
-        rows = query.all()
         return [
             StateRow(
-                profile_id=profile.id,
-                username=profile.username,
-                movie_id=movie.id,
-                rating=_safe_float(profile_film.rating),
-                liked=bool(profile_film.is_liked),
-                tags=_as_string_list(profile_film.tags),
-                first_watched_date=profile_film.first_watched_date,
-                latest_watched_date=profile_film.latest_watched_date,
-                watch_count=int(profile_film.watch_count or 0),
-                rewatch_count=int(profile_film.rewatch_count or 0),
-                movie=movie,
-                enrichment=enrichment,
+                profile_id=row.profile_id,
+                username=row.username,
+                movie_id=row.Movie.id,
+                rating=row.rating if row.rating in STAR_VALUES else None,
+                liked=bool(row.is_liked),
+                tags=_as_string_list(row.tags),
+                first_watched_date=row.first_watched_date,
+                latest_watched_date=row.watched_date,
+                watch_count=int(row.watch_count or 0),
+                rewatch_count=int(row.rewatch_count or 0),
+                movie=row.Movie,
+                enrichment=row.MovieEnrichment,
             )
-            for profile_film, profile, movie, enrichment in rows
+            for row in self.db.execute(query)
         ]
 
-    def _event_rows(self, profiles: Sequence[Profile]) -> List[EventRow]:
+    def _event_rows(
+        self, profiles: Sequence[Profile], *, coverage_only: bool = False,
+    ) -> List[EventRow] | List[ActivityRow]:
         profile_ids = [profile.id for profile in profiles]
         if not profile_ids:
             return []
+        if coverage_only:
+            return [
+                ActivityRow(*row) for row in (
+                    self.db.query(WatchEvent.profile_id, WatchEvent.movie_id,
+                                  WatchEvent.is_rewatch, WatchEvent.source_kind)
+                    .filter(WatchEvent.profile_id.in_(profile_ids), active_diary_event())
+                    .yield_per(1000)
+                )
+            ]
         rows = (
             self.db.query(WatchEvent, Profile, Movie)
             .join(Profile, Profile.id == WatchEvent.profile_id)
             .join(Movie, Movie.id == WatchEvent.movie_id)
             .filter(
                 WatchEvent.profile_id.in_(profile_ids),
-                WatchEvent.superseded_at.is_(None),
+                active_diary_event(),
             )
             .all()
         )
@@ -935,7 +1011,7 @@ class InsightsService:
                 movie_id=movie.id,
                 watched_date=event.watched_date,
                 logged_date=event.logged_date,
-                rating=_safe_float(event.rating),
+                rating=event.rating if event.rating in STAR_VALUES else None,
                 liked=bool(event.is_liked),
                 rewatch=bool(event.is_rewatch),
                 tags=_as_string_list(event.tags),
@@ -1271,14 +1347,60 @@ class InsightsService:
             return 0.4
         return 0.0
 
+    @staticmethod
+    def _coverage_date(surfaces: Sequence[Dict[str, Any]]) -> Optional[str]:
+        # A newer import for one member cannot refresh the whole group's
+        # evidence. The oldest required read bounds the common baseline.
+        dates = [row.get("last_updated") for row in surfaces]
+        return min(dates, key=datetime.fromisoformat) if dates and all(dates) else None
+
+    def _authoritative_reads(
+        self, profiles: Sequence[Profile]
+    ) -> Dict[int, Dict[str, Optional[str]]]:
+        """Last completed full read per person and source, including retained history."""
+        reads: Dict[int, Dict[str, Optional[str]]] = {profile.id: {} for profile in profiles}
+        if not reads:
+            return reads
+        # A full import can skip any one surface and leave its rows intact.
+        # Preserve current unavailability in _latest_sync_context, but date
+        # the evidence from the last successful read of that exact dataset.
+        name = func.lower(SyncDataset.dataset_name)
+        rows = (
+            self.db.query(
+                ProfileSync.profile_id, name,
+                func.max(ProfileSync.completed_at),
+                func.max(ProfileSync.completed_at).filter(ProfileSync.source_kind != "full_html_upload"),
+            )
+            .select_from(ProfileSync)
+            .join(SyncDataset, SyncDataset.profile_sync_id == ProfileSync.id)
+            .filter(
+                ProfileSync.profile_id.in_(list(reads)),
+                ProfileSync.status == "completed",
+                ProfileSync.completed_at.is_not(None),
+                ProfileSync.source_kind != "rss_incremental",
+                SyncDataset.is_authoritative.is_(True),
+                SyncDataset.metadata_payload["source_present"].as_boolean().is_not(False),
+                func.coalesce(SyncDataset.metadata_payload["unavailable_reason"].as_string(), "") == "",
+            )
+            .group_by(ProfileSync.profile_id, name)
+            .all()
+        )
+        for profile_id, dataset, completed, tagged in rows:
+            reads[profile_id][dataset] = _iso_datetime(completed)
+            # HTML diary reads do not expose diary tags.
+            if dataset in {"diary", "watch_events"} and tagged is not None:
+                reads[profile_id]["tags"] = _iso_datetime(tagged)
+        return reads
+
     def _coverage_payload(
         self,
         profiles: Sequence[Profile],
         *,
         states: Optional[Sequence[StateRow]] = None,
-        events: Optional[Sequence[EventRow]] = None,
+        events: Optional[Sequence[EventRow | ActivityRow]] = None,
     ) -> Dict[str, Any]:
         sync_context = self._latest_sync_context(profiles)
+        reads = self._authoritative_reads(profiles)
         state_rows = (
             list(states)
             if states is not None
@@ -1303,7 +1425,7 @@ class InsightsService:
                 )
                 .filter(
                     WatchEvent.profile_id.in_([profile.id for profile in profiles]),
-                    WatchEvent.superseded_at.is_(None),
+                    active_diary_event(),
                 )
                 .group_by(WatchEvent.profile_id)
                 .all()
@@ -1343,16 +1465,25 @@ class InsightsService:
         for profile in profiles:
             state_rows = rows_by_profile[profile.id]
             sync, datasets = sync_context[profile.id]
-            last_updated = _iso_datetime(
-                (sync.completed_at if sync else None) or profile.last_scraped_at
-            )
-            ratings_dataset = self._dataset(datasets, "ratings", "films", "watched")
-            diary_dataset = self._dataset(datasets, "diary", "watch_events")
-            reviews_dataset = self._dataset(datasets, "reviews")
-            likes_dataset = self._dataset(datasets, "likes")
-            watchlist_dataset = self._dataset(datasets, "watchlist")
-            lists_dataset = self._dataset(datasets, "lists")
-            metadata_dataset = self._dataset(datasets, "profile", "metadata")
+            dates = reads[profile.id]
+            # Exact names prevent a liked_lists or liked_reviews import from
+            # masquerading as the owner's own lists or reviews.
+            ratings_dataset = datasets.get("ratings") or datasets.get("films")
+            diary_dataset = datasets.get("diary") or datasets.get("watch_events")
+            reviews_dataset = datasets.get("reviews")
+            likes_dataset = datasets.get("likes")
+            watchlist_dataset = datasets.get("watchlist")
+            lists_dataset = datasets.get("lists")
+            list_items = datasets.get("list_items")
+            has_lists = bool(list_counts.get(profile.id))
+            membership_read = list_items is not None and list_items.is_authoritative
+            lists_date = dates.get("lists")
+            if has_lists and dates.get("list_items"):
+                # A refreshed list index supplies titles and counts only.
+                # A selected list can have an even older item import below.
+                lists_date = dates["list_items"]
+            metadata_dataset = datasets.get("profile") or datasets.get("metadata")
+            diary_read = dates.get("diary") or dates.get("watch_events")
 
             rated_count = sum(row.rating is not None for row in state_rows)
             liked_count = sum(row.liked for row in state_rows)
@@ -1385,49 +1516,49 @@ class InsightsService:
                     # Bio/location/website/join date are optional on Letterboxd;
                     # an authoritative profile page can therefore be complete with blanks.
                     expected=None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("profile") or dates.get("metadata"),
                     authoritative=metadata_dataset.is_authoritative if metadata_dataset else False,
                 ),
                 self._surface(
                     "ratings",
                     captured=rated_count,
                     expected=ratings_dataset.source_row_count if ratings_dataset else None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("ratings") or (dates.get("films") if "ratings" not in datasets else None),
                     authoritative=ratings_dataset.is_authoritative if ratings_dataset else False,
                 ),
                 self._surface(
                     "watch_events",
                     captured=int(event_counts.get(profile.id, 0)),
                     expected=expected_watch_events,
-                    last_updated=last_updated,
+                    last_updated=diary_read,
                     authoritative=diary_dataset.is_authoritative if diary_dataset else False,
                 ),
                 self._surface(
                     "rewatches",
                     captured=int(rewatch_counts.get(profile.id, 0)),
                     expected=total_rewatch_count,
-                    last_updated=last_updated,
+                    last_updated=diary_read,
                     authoritative=diary_dataset.is_authoritative if diary_dataset else False,
                 ),
                 self._surface(
                     "likes",
                     captured=liked_count,
                     expected=None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("likes"),
                     authoritative=likes_dataset.is_authoritative if likes_dataset else False,
                 ),
                 self._surface(
                     "reviews",
                     captured=int(review_counts.get(profile.id, 0)),
                     expected=reviews_dataset.source_row_count if reviews_dataset else None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("reviews"),
                     authoritative=reviews_dataset.is_authoritative if reviews_dataset else False,
                 ),
                 self._surface(
                     "tags",
                     captured=tag_count,
                     expected=None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("tags"),
                     authoritative=bool(
                         diary_dataset
                         and diary_dataset.is_authoritative
@@ -1444,7 +1575,7 @@ class InsightsService:
                     "watchlist",
                     captured=int(watchlist_counts.get(profile.id, 0)),
                     expected=watchlist_dataset.source_row_count if watchlist_dataset else None,
-                    last_updated=last_updated,
+                    last_updated=dates.get("watchlist"),
                     authoritative=watchlist_dataset.is_authoritative if watchlist_dataset else False,
                     unavailable_reason=self._dataset_unavailable_reason(
                         sync,
@@ -1456,8 +1587,11 @@ class InsightsService:
                     "lists",
                     captured=int(list_counts.get(profile.id, 0)),
                     expected=lists_dataset.source_row_count if lists_dataset else None,
-                    last_updated=last_updated,
-                    authoritative=lists_dataset.is_authoritative if lists_dataset else False,
+                    last_updated=lists_date,
+                    authoritative=bool(lists_dataset and lists_dataset.is_authoritative
+                                       and (membership_read or not has_lists)),
+                    warnings=["List contents were not included in the last import."]
+                    if has_lists and not membership_read else [],
                     unavailable_reason=self._dataset_unavailable_reason(
                         sync,
                         lists_dataset,
@@ -1469,7 +1603,8 @@ class InsightsService:
                     "tmdb",
                     captured=enriched_count,
                     expected=len(state_rows),
-                    last_updated=last_updated,
+                    # TMDB enrichment runs per film, independently of profile imports.
+                    last_updated=None,
                     authoritative=enriched_count == len(state_rows) and bool(state_rows),
                 ),
             ]
@@ -1533,6 +1668,7 @@ class InsightsService:
             )
             return {
                 "feature": feature,
+                "last_updated": self._coverage_date(required),
                 "status": status,
                 "score": score,
                 "blockers": blockers,
@@ -1540,6 +1676,7 @@ class InsightsService:
             }
 
         watch_together_readiness = readiness("watch_together", ratings_surfaces)
+        watch_together_readiness["last_updated"] = self._coverage_date([*ratings_surfaces, *watchlist_surfaces])
         incomplete_watchlists = [
             surface for surface in watchlist_surfaces if surface["status"] != "complete"
         ]
@@ -1613,7 +1750,7 @@ class InsightsService:
         self,
         profiles: Sequence[Profile],
         feature: str,
-        events: Optional[Sequence[EventRow]] = None,
+        events: Optional[Sequence[EventRow | ActivityRow]] = None,
         states: Optional[Sequence[StateRow]] = None,
         payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -1648,9 +1785,6 @@ class InsightsService:
             if surface["surface"] == "watch_events"
         )
         total_watch_events = max(expected_event_total, len(event_rows))
-        last_updates = [
-            profile.last_scraped_at for profile in profiles if profile.last_scraped_at is not None
-        ]
         return {
             "status": readiness["status"],
             "score": readiness["score"],
@@ -1658,7 +1792,7 @@ class InsightsService:
             "total_watch_events": total_watch_events,
             "blockers": list(dict.fromkeys(readiness["blockers"])),
             "warnings": list(dict.fromkeys(warnings)),
-            "last_updated": _iso_datetime(max(last_updates)) if last_updates else None,
+            "last_updated": readiness.get("last_updated"),
         }
 
     @staticmethod
@@ -2464,7 +2598,7 @@ class InsightsService:
         }
 
     @staticmethod
-    def _trait_values(row: StateRow, dimension: str) -> List[str]:
+    def _trait_values(row: StateRow | FilmTraits, dimension: str) -> List[str]:
         enrichment = row.enrichment
         if dimension == "decade":
             return [f"{(row.movie.release_year // 10) * 10}s"] if row.movie.release_year else []
@@ -2508,7 +2642,9 @@ class InsightsService:
         if dimension in {"director", "actor"} and enrichment and isinstance(enrichment.credits, dict):
             if dimension == "actor":
                 return _as_string_list(enrichment.credits.get("cast", []))[:8]
-            crew = enrichment.credits.get("crew", [])
+            crew = enrichment.credits.get("crew")
+            if not isinstance(crew, list):
+                return []
             return _as_string_list(
                 [member for member in crew if isinstance(member, dict) and member.get("job") == "Director"]
             )
@@ -3195,24 +3331,49 @@ class InsightsService:
         }
 
     def watch_provider_regions(self) -> Dict[str, Any]:
-        """Describe every country represented in the cached TMDB provider data."""
-
+        """Count unique films in each country within the caller's catalogue."""
         movies_by_region: Dict[str, set[int]] = defaultdict(set)
-        for movie_id, raw_payload in self.db.query(
+        cached = self.db.query(
             MovieEnrichment.movie_id,
-            MovieEnrichment.raw_payload,
-        ).all():
-            for region_code in _cached_provider_region_codes(raw_payload):
-                movies_by_region[region_code].add(int(movie_id))
-
-        for movie_id, region in (
+            MovieEnrichment.raw_payload["watch_providers"],
+        )
+        stored = (
             self.db.query(MovieWatchProvider.movie_id, MovieWatchProvider.region)
             .filter(MovieWatchProvider.provider_type.in_(SUPPORTED_PROVIDER_TYPES))
             .distinct()
-            .all()
-        ):
+        )
+        if self.allowed_profile_ids is not None or self.allowed_usernames is not None:
+            # Filtering the picker is just as important as filtering the
+            # shortlist. Even a country count can describe someone else's
+            # import. Keep the same scope for raw and materialised offers.
+            allowed = (
+                Profile.id.in_(self.allowed_profile_ids) if self.allowed_profile_ids is not None
+                else func.lower(Profile.username).in_(self.allowed_usernames)
+            )
+            people = select(Profile.id).where(
+                allowed, Profile.is_active.is_(True), Profile.scraping_status == "completed",
+            ).cte("visible_people")
+            ids = select(people.c.id)
+            seen = watched_pairs(ids)
+            movies = union(
+                select(seen.c.movie_id),
+                select(WatchlistItem.movie_id).where(
+                    WatchlistItem.profile_id.in_(ids), WatchlistItem.removed_at.is_(None),
+                ),
+                select(MovieListItem.movie_id).join(MovieList).where(
+                    MovieList.profile_id.in_(ids), MovieList.is_public.is_(True),
+                    MovieList.removed_at.is_(None), MovieListItem.removed_at.is_(None),
+                ),
+            )
+            cached = cached.filter(MovieEnrichment.movie_id.in_(movies))
+            stored = stored.filter(MovieWatchProvider.movie_id.in_(movies))
+
+        for movie_id, offers in cached.yield_per(128):
+            for region_code in _cached_provider_region_codes({"watch_providers": offers}):
+                movies_by_region[region_code].add(int(movie_id))
+        for movie_id, region in stored.yield_per(1000):
             region_code = str(region or "").upper()
-            if len(region_code) == 2 and region_code.isalpha():
+            if len(region_code) == 2 and region_code.isascii() and region_code.isalpha():
                 movies_by_region[region_code].add(int(movie_id))
 
         return {
@@ -3244,15 +3405,10 @@ class InsightsService:
             "is_ranked": bool(is_ranked),
         }
 
-    def _available_public_lists(
-        self,
-        profiles: Sequence[Profile],
-        *,
-        limit: int = 100,
-    ) -> List[Dict[str, Any]]:
-        if not profiles:
-            return []
-        rows = (
+    def _public_list_query(self, profiles: Sequence[Profile]):
+        # Apply one stable order before the page boundary. Sorting a limited
+        # page again in Python gave a different order around case-only ties.
+        return (
             self.db.query(
                 MovieList.id,
                 Profile.username,
@@ -3267,48 +3423,103 @@ class InsightsService:
                 MovieList.removed_at.is_(None),
             )
             .order_by(
-                Profile.username.asc(),
-                MovieList.name.asc(),
-                MovieList.id.asc(),
+                func.lower(Profile.username),
+                func.lower(MovieList.name),
+                MovieList.id,
             )
-            .limit(limit)
-            .all()
         )
-        payload = [
+
+    def _public_list_payload(self, rows) -> List[Dict[str, Any]]:
+        return [
             self._public_list_summary(
-                list_id=list_id,
-                owner=owner,
-                name=name,
-                movie_count=movie_count,
-                is_ranked=is_ranked,
+                list_id=row.id, owner=row.username, name=row.name,
+                movie_count=row.movie_count, is_ranked=row.is_ranked,
             )
-            for list_id, owner, name, movie_count, is_ranked in rows
+            for row in rows
         ]
-        return sorted(
-            payload,
-            key=lambda item: (
-                item["owner"].casefold(),
-                item["name"].casefold(),
-                item["id"],
-            ),
-        )
+
+    def _available_public_lists(
+        self, profiles: Sequence[Profile], *, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        # Watch Together embeds a compact preview and needs no full totals.
+        return self._public_list_payload(self._public_list_query(profiles).limit(limit)) if profiles else []
 
     def public_lists(
         self,
         requested: Sequence[str],
         *,
         limit: int,
+        offset: int = 0,
     ) -> Dict[str, Any]:
+        if not 1 <= limit <= 100 or not 0 <= offset <= 2_147_483_647:
+            raise InsightRequestError("Invalid public list page.")
+        if any(not name.strip() for name in requested):
+            raise InsightRequestError("Choose an available profile.")
         profiles = self._resolve_profiles(requested, minimum=1)
-        lists = self._available_public_lists(profiles, limit=limit)
+        query = self._public_list_query(profiles)
+        # Window totals share the page's snapshot without fetching the
+        # remaining rows or counting one list multiple times via its items.
+        count, items = func.count(MovieList.id), func.sum(MovieList.movie_count)
+        rows = query.add_columns(count.over(), items.over()).offset(offset).limit(limit).all()
+        if rows:
+            available, total_items = rows[0][-2:]
+        elif offset:
+            # An old bookmark can outlive its page. Keep the real totals so
+            # the client can return to the last page deterministically.
+            available, total_items = query.order_by(None).with_entities(count, items).one()
+        else:
+            available, total_items = 0, 0
         return {
             "selected_profiles": [profile.username for profile in profiles],
+            "offset": offset,
+            "limit": limit,
             "summary": {
-                "available_lists": len(lists),
-                "total_movie_items": sum(item["movie_count"] for item in lists),
+                "available_lists": available,
+                "total_movie_items": total_items or 0,
             },
-            "lists": lists,
+            "lists": self._public_list_payload(rows),
         }
+
+    def _pick_metadata(self, movie_ids: set[int]) -> Dict[int, MovieEnrichment]:
+        if not movie_ids:
+            return {}
+        return {
+            row.movie_id: row for row in (
+                self.db.query(MovieEnrichment)
+                .options(load_only(
+                    MovieEnrichment.movie_id, MovieEnrichment.genres, MovieEnrichment.runtime_minutes,
+                    MovieEnrichment.poster_path, MovieEnrichment.backdrop_path, raiseload=True,
+                ))
+                .filter(MovieEnrichment.movie_id.in_(movie_ids))
+            )
+        }
+
+    def _pick_offers(self, movie_ids: set[int], region: str) -> Dict[int, _PickOffers]:
+        if not movie_ids:
+            return {}
+        stored: Dict[int, List[MovieWatchProvider]] = defaultdict(list)
+        query = self.db.query(MovieWatchProvider).filter(
+            MovieWatchProvider.movie_id.in_(movie_ids),
+            MovieWatchProvider.provider_type.in_(SUPPORTED_PROVIDER_TYPES),
+        )
+        if region != WORLDWIDE_REGION:
+            query = query.filter(func.upper(MovieWatchProvider.region) == region)
+        for provider in query.order_by(MovieWatchProvider.display_priority, MovieWatchProvider.id):
+            stored[provider.movie_id].append(provider)
+
+        def offers(key, payload):
+            sources = stored.get(key, [])
+            cached = _providers_from_cached_tmdb(key, payload, region=region)
+            return _PickOffers(
+                providers=_merge_provider_availability(key, sources, cached),
+                health=_availability_health(payload, sources, region),
+                certification=payload.get("certification"),
+            )
+
+        results = {key: offers(key, payload) for key, payload in _provider_payloads(self.db, movie_ids)}
+        for key in movie_ids - results.keys():
+            results[key] = offers(key, {})
+        return results
 
     def watch_together(
         self,
@@ -3334,10 +3545,13 @@ class InsightsService:
                 }
             )
         region = str(region or "").strip().upper()
-        if region != WORLDWIDE_REGION and (len(region) != 2 or not region.isalpha()):
+        if region != WORLDWIDE_REGION and (len(region) != 2 or not region.isascii() or not region.isalpha()):
             raise InsightRequestError(
                 {"message": "Region must be ALL or a two-letter country code"}
             )
+        if not requested or any(not name.strip() for name in requested):
+            raise InsightRequestError({"message": "Choose at least two profiles."})
+        genre = (genre or "").strip()
         availability = _normalize_availability_filter(availability)
         profiles = self._resolve_profiles(requested, minimum=2)
         selected_ids = {profile.id for profile in profiles}
@@ -3351,25 +3565,25 @@ class InsightsService:
                 }
             )
 
-        selected_list_record: Optional[Dict[str, Any]] = None
         selected_list = None
+        selected_list_row = None
+        list_conflict = None
+        retained_membership = False
         if mode == "list_mission":
+            membership = public_list_memberships(selected_ids, list_id=list_id)
             selected_list_row = (
                 self.db.query(
-                    MovieList.id,
-                    MovieList.profile_id,
-                    Profile.username,
-                    MovieList.name,
-                    MovieList.movie_count,
-                    MovieList.is_ranked,
+                    membership, Profile.username, MovieList.name, MovieList.movie_count, MovieList.is_ranked,
+                    ProfileSync.completed_at.label("items_read"),
                 )
-                .join(Profile, Profile.id == MovieList.profile_id)
-                .filter(
-                    MovieList.id == list_id,
-                    MovieList.profile_id.in_(selected_ids),
-                    MovieList.is_public.is_(True),
-                    MovieList.removed_at.is_(None),
-                )
+                .select_from(membership)
+                .join(MovieList, MovieList.id == membership.c.id)
+                .join(Profile, Profile.id == membership.c.profile_id)
+                .outerjoin(ProfileSync, and_(
+                    ProfileSync.id == membership.c.items_sync_id,
+                    ProfileSync.profile_id == membership.c.profile_id,
+                    ProfileSync.status == "completed",
+                ))
                 .one_or_none()
             )
             if selected_list_row is None:
@@ -3381,36 +3595,38 @@ class InsightsService:
                     },
                     status_code=404,
                 )
-            (
-                selected_list_id,
-                selected_list_profile_id,
-                selected_list_owner,
-                selected_list_name,
-                selected_list_movie_count,
-                selected_list_is_ranked,
-            ) = selected_list_row
             selected_list = self._public_list_summary(
-                list_id=selected_list_id,
-                owner=selected_list_owner,
-                name=selected_list_name,
-                movie_count=selected_list_movie_count,
-                is_ranked=selected_list_is_ranked,
+                list_id=selected_list_row.id,
+                owner=selected_list_row.username,
+                name=selected_list_row.name,
+                movie_count=selected_list_row.movie_count,
+                is_ranked=selected_list_row.is_ranked,
             )
-            selected_list_record = {
-                **selected_list,
-                "profile_id": int(selected_list_profile_id),
-            }
-        # Candidate selection only needs to know whether enrichment exists.
-        # Load the larger TMDB payload exactly once per distinct candidate
-        # after the candidate set is known, not once per profile-film row.
-        states = self._state_rows(profiles, lightweight_enrichment=True)
+            if selected_list_row.conflict:
+                list_conflict = (
+                    f"The selected list reports {selected_list_row.movie_count} entries, "
+                    f"but the saved copy has {selected_list_row.captured}. "
+                    "Refresh the list contents before choosing a film from it."
+                )
+            retained_membership = (
+                selected_list_row.captured > 0
+                and selected_list_row.items_sync_id != selected_list_row.header_sync_id
+            )
+        # A profile can have an active diary entry before a full film-state
+        # import. Either establishes that they saw it. Only the current film
+        # state supplies their rating or like, never a vote per diary entry.
+        states = self._state_rows(profiles, lightweight_enrichment=True, include_legacy=True)
+        event_rows = self._event_rows(profiles, coverage_only=True)
         watched_by_movie: Dict[int, List[StateRow]] = defaultdict(list)
+        seen_by_movie: Dict[int, set[int]] = defaultdict(set)
         for row in states:
             watched_by_movie[row.movie_id].append(row)
+            seen_by_movie[row.movie_id].add(row.profile_id)
+        for event in event_rows:
+            seen_by_movie[event.movie_id].add(event.profile_id)
 
         watchlist_rows = (
-            self.db.query(WatchlistItem, Profile, Movie)
-            .join(Profile, Profile.id == WatchlistItem.profile_id)
+            self.db.query(WatchlistItem.profile_id, Movie)
             .join(Movie, Movie.id == WatchlistItem.movie_id)
             .filter(
                 WatchlistItem.profile_id.in_(selected_ids),
@@ -3419,84 +3635,67 @@ class InsightsService:
             .all()
         )
         watchlist_by_movie: Dict[int, Dict[str, Any]] = {}
-        for item, profile, movie in watchlist_rows:
+        for profile_id, movie in watchlist_rows:
             candidate = watchlist_by_movie.setdefault(
                 movie.id,
                 {
                     "movie": movie,
-                    "enrichment": None,
                     "profile_ids": set(),
                     "list_item": None,
                     "blind_spot_source": None,
                 },
             )
-            candidate["profile_ids"].add(profile.id)
+            candidate["profile_ids"].add(profile_id)
 
         candidate_ids = (
             set(watchlist_by_movie)
             if mode in {"watchlist_overlap", "unseen_pick"}
             else set()
         )
-        outsider_rows: Dict[int, List[StateRow]] = defaultdict(list)
+        outside_evidence: Dict[int, Tuple[Optional[float], int]] = {}
         if mode == "unseen_pick":
-            all_rows_query = (
-                self.db.query(ProfileFilm, Profile, Movie)
-                .join(Profile, Profile.id == ProfileFilm.profile_id)
-                .join(Movie, Movie.id == ProfileFilm.movie_id)
-                .filter(ProfileFilm.removed_at.is_(None), Profile.is_active.is_(True))
+            # A film is unseen by the selected group, so only completed,
+            # permitted peers can supply its average. Aggregate before fetching
+            # movie details and never load an outsider's profile or film tags.
+            permitted = select(Profile.id).where(
+                Profile.is_active.is_(True), Profile.scraping_status == "completed",
+                ~Profile.id.in_(selected_ids),
             )
             if self.allowed_profile_ids is not None:
-                all_rows_query = all_rows_query.filter(
-                    Profile.id.in_(self.allowed_profile_ids)
-                    if self.allowed_profile_ids
-                    else false()
-                )
+                permitted = permitted.where(Profile.id.in_(self.allowed_profile_ids))
             elif self.allowed_usernames is not None:
-                all_rows_query = all_rows_query.filter(
-                    func.lower(Profile.username).in_(self.allowed_usernames)
-                    if self.allowed_usernames
-                    else false()
-                )
-            all_rows = all_rows_query.all()
-            movie_details: Dict[int, Movie] = {}
-            for profile_film, profile, movie in all_rows:
-                movie_details[movie.id] = movie
-                if profile.id not in selected_ids:
-                    outsider_rows[movie.id].append(
-                        StateRow(
-                            profile_id=profile.id,
-                            username=profile.username,
-                            movie_id=movie.id,
-                            rating=_safe_float(profile_film.rating),
-                            liked=bool(profile_film.is_liked),
-                            tags=_as_string_list(profile_film.tags),
-                            first_watched_date=profile_film.first_watched_date,
-                            latest_watched_date=profile_film.latest_watched_date,
-                            watch_count=int(profile_film.watch_count or 0),
-                            rewatch_count=int(profile_film.rewatch_count or 0),
-                            movie=movie,
-                            enrichment=None,
-                        )
-                    )
-            for movie_id, rows in outsider_rows.items():
-                if movie_id not in watched_by_movie and rows:
-                    candidate_ids.add(movie_id)
-                    if movie_id not in watchlist_by_movie:
-                        movie = movie_details[movie_id]
-                        watchlist_by_movie[movie_id] = {
-                            "movie": movie,
-                            "enrichment": None,
-                            "profile_ids": set(),
-                            "list_item": None,
-                            "blind_spot_source": None,
-                        }
+                permitted = permitted.where(func.lower(Profile.username).in_(self.allowed_usernames))
+            peer_ids = select(permitted.cte().c.id)
+            films = active_film_state(self.db, peer_ids, include_legacy=True).c
+            # A diary-only watch adds a possible discovery but no rating.
+            # An unrated rewatch never adds a second vote to the aggregate.
+            evidence = select(films.movie_id, films.rating).union_all(
+                select(WatchEvent.movie_id, cast(None, Float)).where(
+                    WatchEvent.profile_id.in_(peer_ids), active_diary_event(),
+                ).distinct()
+            ).subquery()
+            valid = evidence.c.rating.in_(STAR_VALUES)
+            peers = (
+                self.db.query(Movie, func.avg(evidence.c.rating).filter(valid), func.count().filter(valid))
+                .select_from(evidence)
+                .join(Movie, Movie.id == evidence.c.movie_id)
+                .group_by(Movie.id)
+            )
+            for movie, average, count in peers:
+                if movie.id in seen_by_movie:
+                    continue
+                outside_evidence[movie.id] = (_safe_float(average), count)
+                candidate_ids.add(movie.id)
+                watchlist_by_movie.setdefault(movie.id, {
+                    "movie": movie, "profile_ids": set(), "list_item": None, "blind_spot_source": None,
+                })
 
         if mode == "collective_blind_spots":
             for movie_id, watched_rows in watched_by_movie.items():
                 distinct_rows = {
                     row.profile_id: row for row in watched_rows
                 }
-                if len(distinct_rows) != 1:
+                if len(seen_by_movie[movie_id]) != 1:
                     continue
                 source = next(iter(distinct_rows.values()))
                 if not source.liked and (source.rating is None or source.rating < 4.0):
@@ -3505,23 +3704,20 @@ class InsightsService:
                     movie_id,
                     {
                         "movie": source.movie,
-                        "enrichment": source.enrichment,
                         "profile_ids": set(),
                         "list_item": None,
                         "blind_spot_source": None,
                     },
                 )
                 candidate["blind_spot_source"] = source
-                if candidate.get("enrichment") is None:
-                    candidate["enrichment"] = source.enrichment
                 candidate_ids.add(movie_id)
 
-        if mode == "list_mission" and selected_list_record is not None:
+        if selected_list is not None and not list_conflict:
             list_rows = (
                 self.db.query(MovieListItem, Movie)
                 .join(Movie, Movie.id == MovieListItem.movie_id)
                 .filter(
-                    MovieListItem.movie_list_id == selected_list_record["id"],
+                    MovieListItem.movie_list_id == selected_list["id"],
                     MovieListItem.removed_at.is_(None),
                 )
                 .order_by(MovieListItem.position.asc(), MovieListItem.id.asc())
@@ -3532,129 +3728,80 @@ class InsightsService:
                     movie.id,
                     {
                         "movie": movie,
-                        "enrichment": None,
                         "profile_ids": set(),
                         "list_item": None,
                         "blind_spot_source": None,
                     },
                 )
                 candidate["list_item"] = {
-                    "list_id": selected_list_record["id"],
-                    "owner": selected_list_record["owner"],
-                    "name": selected_list_record["name"],
+                    "list_id": selected_list["id"],
+                    "owner": selected_list["owner"],
+                    "name": selected_list["name"],
                     "position": int(list_item.position),
                     "notes": list_item.notes,
                 }
                 candidate_ids.add(movie.id)
 
-        # Runtime/genre/provider filters must inspect every candidate. With the
-        # default unfiltered view, rank first and hydrate only the returned
-        # movies so thousands of large TMDB provider payloads are not decoded.
-        eager_metadata = bool(max_runtime is not None or genre or availability)
-        enrichments_by_movie: Dict[int, MovieEnrichment] = {}
-        if candidate_ids and eager_metadata:
-            enrichments_by_movie = {
-                enrichment.movie_id: enrichment
-                for enrichment in (
-                    self.db.query(MovieEnrichment)
-                    .filter(MovieEnrichment.movie_id.in_(candidate_ids))
-                    .populate_existing()
-                    .all()
-                )
+        # Drop completed missions and known rewatches before touching the
+        # catalogue. Filters apply before the cut. Expensive offer checks
+        # without a provider filter are deferred to the returned films.
+        if mode == "unseen_pick" or rewatch == "unseen":
+            candidate_ids.difference_update(seen_by_movie)
+        elif mode == "list_mission":
+            candidate_ids = {
+                key for key in candidate_ids if seen_by_movie.get(key) != selected_ids
             }
-            for movie_id in candidate_ids:
-                watchlist_by_movie[movie_id]["enrichment"] = enrichments_by_movie.get(movie_id)
-        elif not eager_metadata:
-            for movie_id in candidate_ids:
-                watchlist_by_movie[movie_id]["enrichment"] = None
 
-        stored_providers_by_movie: Dict[int, List[MovieWatchProvider]] = defaultdict(list)
-        if candidate_ids and availability:
-            provider_query = self.db.query(MovieWatchProvider).filter(
-                MovieWatchProvider.movie_id.in_(candidate_ids),
-                MovieWatchProvider.provider_type.in_(SUPPORTED_PROVIDER_TYPES),
-            )
-            if region != WORLDWIDE_REGION:
-                provider_query = provider_query.filter(
-                    func.upper(MovieWatchProvider.region) == region
-                )
-            for provider in provider_query.order_by(
-                MovieWatchProvider.display_priority.asc()
-            ).all():
-                stored_providers_by_movie[provider.movie_id].append(provider)
-
-        providers_by_movie: Dict[int, List[ProviderAvailability]] = defaultdict(list)
-        for movie_id in candidate_ids if availability else ():
-            enrichment = watchlist_by_movie[movie_id]["enrichment"]
-            cached_providers = _providers_from_cached_tmdb(
-                movie_id,
-                enrichment.raw_payload if enrichment else None,
-                region=region,
-            )
-            providers_by_movie[movie_id] = _merge_provider_availability(
-                movie_id,
-                stored_providers_by_movie.get(movie_id, []),
-                cached_providers,
-            )
-
-        recommendations: List[Dict[str, Any]] = []
-        # Candidates dropped only because TMDB has never described them.
         unenriched_skipped = 0
+        filter_metadata = bool(max_runtime is not None or genre)
+        enrichments_by_movie = self._pick_metadata(candidate_ids) if filter_metadata else {}
+        if filter_metadata:
+            matches = set()
+            for movie_id in candidate_ids:
+                enrichment = enrichments_by_movie.get(movie_id)
+                review = review_for_movie(watchlist_by_movie[movie_id]["movie"])
+                runtime, _ = review.runtime_for(enrichment.runtime_minutes if enrichment else None)
+                genres = review.genres_for(enrichment.genres if enrichment else None)
+                if max_runtime is not None and runtime is not None and runtime > max_runtime:
+                    continue
+                if genre and genres and genre.casefold() not in {value.casefold() for value in genres}:
+                    continue
+                if (max_runtime is not None and runtime is None) or (genre and not genres):
+                    unenriched_skipped += 1
+                    continue
+                matches.add(movie_id)
+            candidate_ids = matches
+
+        offers = self._pick_offers(candidate_ids, region) if availability else {}
+        recommendations: List[Dict[str, Any]] = []
         unknown_availability_skipped = 0
+        stale_availability_skipped = 0
         for movie_id in candidate_ids:
             candidate = watchlist_by_movie[movie_id]
             movie: Movie = candidate["movie"]
-            enrichment: Optional[MovieEnrichment] = candidate["enrichment"]
-            # Use the same reviewed fallbacks for filtering and display. Zero
-            # is an unfilled runtime, not a match for the shortest band.
-            review = review_for_movie(movie)
-            runtime, _ = review.runtime_for(enrichment.runtime_minutes if enrichment else None)
-            genres = review.genres_for(enrichment.genres if enrichment else None)
-            providers = providers_by_movie.get(movie_id, [])
-            watched_rows = watched_by_movie.get(movie_id, [])
-            watched_ids = {row.profile_id for row in watched_rows}
-            if (mode == "unseen_pick" or rewatch == "unseen") and watched_ids:
-                continue
-            # A film TMDB never enriched has no runtime and no genres, so both
-            # filters drop it. That is the right call -- we cannot claim it is
-            # under 90 minutes -- but silently, it reads as "no such film in
-            # your watchlists" when the truth is "we do not know". Counted here
-            # and reported in coverage below.
-            if max_runtime is not None and runtime is None:
-                unenriched_skipped += 1
-                continue
-            if max_runtime is not None and runtime > max_runtime:
-                continue
-            if genre and not genres:
-                unenriched_skipped += 1
-                continue
-            if genre and genre.casefold() not in {value.casefold() for value in genres}:
-                continue
             if availability:
-                if _availability_health(enrichment, stored_providers_by_movie.get(movie_id, []), region)["status"] == "unknown":
-                    unknown_availability_skipped += 1
-                if not any(
-                    _provider_matches_availability(provider, availability)
-                    for provider in providers
-                ):
+                source = offers[movie_id]
+                if not any(_provider_matches_availability(provider, availability) for provider in source.providers):
+                    unknown_availability_skipped += int(source.health["status"] == "unknown")
+                    stale_availability_skipped += int(source.health["status"] == "stale")
                     continue
-
+            watched_rows = watched_by_movie.get(movie_id, [])
+            watched_ids = seen_by_movie.get(movie_id, set())
             unseen_ids = selected_ids - watched_ids
-            if mode == "list_mission" and not unseen_ids:
-                # A completed list item is not a remaining group mission.
-                continue
             watchlist_ids = set(candidate["profile_ids"])
-            outside = outsider_rows.get(movie_id, [])
-            evidence_rows = [*watched_rows, *outside]
-            evidence_ratings = [row.rating for row in evidence_rows if row.rating is not None]
+            if movie_id in outside_evidence:
+                average_rating, rating_count = outside_evidence[movie_id]
+            else:
+                evidence_ratings = [row.rating for row in watched_rows if row.rating is not None]
+                average_rating, rating_count = _average(evidence_ratings), len(evidence_ratings)
             liked_ids = {row.profile_id for row in watched_rows if row.liked}
             blind_spot_source: Optional[StateRow] = candidate.get("blind_spot_source")
             list_context: Optional[Dict[str, Any]] = candidate.get("list_item")
 
             watchlist_component = len(watchlist_ids) / len(selected_ids)
             unseen_component = len(unseen_ids) / len(selected_ids)
-            rating_component = (_average(evidence_ratings) or 2.5) / 5
-            evidence_component = min(len(evidence_ratings) / 5, 1.0)
+            rating_component = (average_rating if average_rating is not None else 2.5) / 5
+            evidence_component = min(rating_count / 5, 1.0)
             score_breakdown = None
             if mode == "collective_blind_spots" and blind_spot_source is not None:
                 source_rating_component = (
@@ -3694,7 +3841,7 @@ class InsightsService:
                         + 0.23 * rating_component
                     )
             elif mode == "watchlist_overlap":
-                score_breakdown = _group_pick_score(selected_ids, watchlist_ids, watched_rows)
+                score_breakdown = _group_pick_score(selected_ids, watchlist_ids, watched_rows, seen_ids=watched_ids)
                 score = sum(score_breakdown[key] for key in ("watchlist", "unseen", "ratings", "evidence"))
             else:
                 # Preserve the established scoring contract for the original
@@ -3744,40 +3891,15 @@ class InsightsService:
                 reasons.append("Unseen by everyone selected")
             elif unseen_ids:
                 reasons.append(f"Still unseen by {len(unseen_ids)} selected profile(s)")
-            average_rating = _average(evidence_ratings)
             if average_rating is not None:
-                if outside and watched_rows:
-                    rating_source = "selected and tracked-community evidence"
-                elif outside:
-                    rating_source = "tracked-community evidence"
-                else:
-                    rating_source = "selected-group evidence"
+                rating_source = (
+                    "tracked-community evidence" if movie_id in outside_evidence else "selected-group evidence"
+                )
                 reasons.append(f"Rated {average_rating:.1f} from {rating_source}")
-            reason_provider = _provider_for_availability_reason(providers, availability)
-            if reason_provider:
-                reasons.append(_provider_availability_reason(reason_provider, region))
 
-            certification = None
-            if enrichment and isinstance(enrichment.raw_payload, dict):
-                certification = enrichment.raw_payload.get("certification")
             recommendations.append(
                 {
-                    "movie": {
-                        **self._movie_summary(movie, enrichment),
-                        "runtime_minutes": runtime,
-                        "genres": genres,
-                        "certification": certification,
-                        "providers": [
-                            {
-                                "id": provider.provider_id,
-                                "name": provider.provider_name,
-                                "logo_url": provider.logo_path,
-                                "type": provider.provider_type,
-                                "regions": list(provider.regions),
-                            }
-                            for provider in providers
-                        ],
-                    },
+                    "movie": {"movie_id": movie_id, "title": movie.title},
                     "on_watchlist_by": sorted(selected_usernames[value] for value in watchlist_ids),
                     "watched_by": sorted(selected_usernames[value] for value in watched_ids),
                     "unseen_by": sorted(selected_usernames[value] for value in unseen_ids),
@@ -3811,70 +3933,26 @@ class InsightsService:
         ranked_total = len(recommendations)
         recommendations = recommendations[:limit]
 
-        returned_movie_ids = {
-            int(item["movie"]["movie_id"])
-            for item in recommendations
-            if item["movie"].get("movie_id") is not None
-        }
-        missing_enrichment_ids = returned_movie_ids - set(enrichments_by_movie)
-        if missing_enrichment_ids:
-            enrichments_by_movie.update(
-                {
-                    enrichment.movie_id: enrichment
-                    for enrichment in (
-                        self.db.query(MovieEnrichment)
-                        .filter(MovieEnrichment.movie_id.in_(missing_enrichment_ids))
-                        .populate_existing()
-                        .all()
-                    )
-                }
-            )
-
-        returned_stored_providers: Dict[int, List[MovieWatchProvider]] = defaultdict(list)
-        if returned_movie_ids:
-            returned_provider_query = self.db.query(MovieWatchProvider).filter(
-                MovieWatchProvider.movie_id.in_(returned_movie_ids),
-                MovieWatchProvider.provider_type.in_(SUPPORTED_PROVIDER_TYPES),
-            )
-            if region != WORLDWIDE_REGION:
-                returned_provider_query = returned_provider_query.filter(
-                    func.upper(MovieWatchProvider.region) == region
-                )
-            for provider in returned_provider_query.order_by(
-                MovieWatchProvider.display_priority.asc()
-            ).all():
-                returned_stored_providers[provider.movie_id].append(provider)
+        returned_movie_ids = {item["movie"]["movie_id"] for item in recommendations}
+        if not filter_metadata:
+            enrichments_by_movie = self._pick_metadata(returned_movie_ids)
+        if not availability:
+            offers = self._pick_offers(returned_movie_ids, region)
 
         for item in recommendations:
-            movie_id = item["movie"].get("movie_id")
-            if movie_id is None:
-                continue
-            movie_id = int(movie_id)
+            movie_id = item["movie"]["movie_id"]
             movie = watchlist_by_movie[movie_id]["movie"]
             enrichment = enrichments_by_movie.get(movie_id)
-            providers = _merge_provider_availability(
-                movie_id,
-                returned_stored_providers.get(movie_id, []),
-                _providers_from_cached_tmdb(
-                    movie_id,
-                    enrichment.raw_payload if enrichment else None,
-                    region=region,
-                ),
-            )
-            providers_by_movie[movie_id] = providers
-            certification = None
-            if enrichment and isinstance(enrichment.raw_payload, dict):
-                certification = enrichment.raw_payload.get("certification")
+            source = offers[movie_id]
+            providers = source.providers
             review = review_for_movie(movie)
             item["movie"] = {
                 **self._movie_summary(movie, enrichment),
                 "backdrop_url": backdrop_url(enrichment.backdrop_path) if enrichment else None,
                 "runtime_minutes": review.runtime_for(enrichment.runtime_minutes if enrichment else None)[0],
                 "genres": review.genres_for(enrichment.genres if enrichment else None),
-                "certification": certification,
-                "availability_health": _availability_health(
-                    enrichment, returned_stored_providers.get(movie_id, []), region,
-                ),
+                "certification": source.certification,
+                "availability_health": source.health,
                 "providers": [
                     {
                         "id": provider.provider_id,
@@ -3892,27 +3970,43 @@ class InsightsService:
                 if provider_reason not in item["reasons"]:
                     item["reasons"].append(provider_reason)
 
-        event_rows = self._event_rows(profiles)
         coverage_payload = self._coverage_payload(
             profiles,
             states=states,
             events=event_rows,
         )
+        profile_coverage = []
         stale_baselines = []
+        cutoff = datetime.now(timezone.utc) - timedelta(days=14)
         for entry in coverage_payload["profiles"]:
-            for surface in entry["surfaces"]:
-                if surface["surface"] not in {"ratings", "watchlist"} or not surface.get("last_updated"):
+            username = entry["profile"]["username"]
+            # A public list only depends on its owner's list import. Other
+            # modes use the selected group's watchlists.
+            required = {"ratings"}
+            if mode != "list_mission":
+                required.add("watchlist")
+            elif username == (selected_list or {}).get("owner"):
+                required.add("lists")
+            surfaces = [row for row in entry["surfaces"] if row["surface"] in required]
+            profile_coverage.append({"username": username, "surfaces": surfaces})
+            for surface in surfaces:
+                if surface["surface"] == "lists" and selected_list_row is not None:
+                    if selected_list_row.items_read is not None or retained_membership:
+                        surface["last_updated"] = _iso_datetime(selected_list_row.items_read)
+                    if list_conflict or retained_membership:
+                        surface["status"] = "partial"
+                        surface["warnings"].append(list_conflict or (
+                            "The latest list update did not include its films. Picks use the earlier saved copy."
+                        ))
+                if not surface.get("last_updated"):
                     continue
-                try:
-                    last_read = datetime.fromisoformat(surface["last_updated"].replace("Z", "+00:00"))
-                    if last_read.tzinfo is None:
-                        last_read = last_read.replace(tzinfo=timezone.utc)
-                except ValueError:
-                    continue
-                if datetime.now(timezone.utc) - last_read > timedelta(days=14):
+                if datetime.fromisoformat(surface["last_updated"]) < cutoff:
                     if surface["status"] == "complete":
                         surface["status"] = "stale"
-                    stale_baselines.append(f"@{entry['profile']['username']} {surface['surface']} baseline is over 14 days old; a recent RSS update does not refresh that full history.")
+                    stale_baselines.append(
+                        f"@{username} {surface['surface']} baseline is over 14 days old. "
+                        "Only a full read of this source refreshes that history."
+                    )
         coverage = self._feature_coverage(
             profiles,
             "watch_together",
@@ -3920,25 +4014,12 @@ class InsightsService:
             states,
             coverage_payload,
         )
-        # Every mode except list_mission builds its candidate pool from the
-        # selected profiles' watchlists, so a profile with no watchlist import
-        # silently contributes nothing while coverage still reads green. Only
-        # list_mission genuinely does not need one.
-        required_surface_names = {
-            "list_mission": {"ratings", "lists"},
-        }.get(mode, {"ratings", "watchlist"})
         required_surfaces = [
             surface
-            for profile_payload in coverage_payload["profiles"]
+            for profile_payload in profile_coverage
             for surface in profile_payload["surfaces"]
-            if surface["surface"] in required_surface_names
-            and not (
-                mode == "list_mission"
-                and surface["surface"] == "lists"
-                and profile_payload["profile"]["username"]
-                != (selected_list or {}).get("owner")
-            )
         ]
+        coverage["last_updated"] = self._coverage_date(required_surfaces)
         missing_surfaces = [
             surface for surface in required_surfaces if surface["status"] == "missing"
         ]
@@ -3985,24 +4066,22 @@ class InsightsService:
                 ]
             )
         )
-        # Only a claim about films that were actually checked. With no candidates
-        # at all `providers_by_movie` is empty, `any({})` is false, and an empty
-        # result set was being reported as missing streaming data — blaming the
-        # TMDB cache for a query that simply matched nothing, and downgrading
-        # coverage on the strength of it.
-        # Say when a filter hid films rather than letting an empty-looking
-        # result imply the watchlists held nothing matching.
-        if unenriched_skipped or unknown_availability_skipped:
+        if unenriched_skipped or unknown_availability_skipped or stale_availability_skipped:
             if coverage["status"] == "ready":
                 coverage["status"] = "partial"
+                coverage["score"] = min(coverage["score"], 75)
+        if stale_availability_skipped:
+            coverage["warnings"].append(
+                f"{stale_availability_skipped} candidate(s) had only stale availability data "
+                "without a matching offer. Check current listings with the provider."
+            )
         if unknown_availability_skipped:
             coverage["warnings"].append(f"Availability could not be verified for {unknown_availability_skipped} candidate(s); the availability filter may hide films whose offers were never read.")
         if unenriched_skipped:
             coverage["warnings"].append(
                 f"{unenriched_skipped} candidate"
                 f"{'' if unenriched_skipped == 1 else 's'} could not be checked "
-                "against the runtime and genre filters because TMDB metadata "
-                "has not been imported for them."
+                "against the runtime and genre filters because the requested fields are missing."
             )
         unknown_availability = sum(
             item["movie"]["availability_health"]["status"] == "unknown" for item in recommendations
@@ -4018,7 +4097,7 @@ class InsightsService:
                 coverage["warnings"].append(f"Availability has not been verified for {unknown_availability} returned film(s) in {region}.")
             if stale_availability:
                 coverage["warnings"].append(f"Availability is stale for {stale_availability} returned film(s); confirm with the provider before watching.")
-        if mode == "watchlist_overlap" and coverage["status"] == "blocked":
+        if mode == "watchlist_overlap" and any(row["surface"] == "watchlist" for row in missing_surfaces):
             coverage["blockers"] = list(
                 dict.fromkeys(
                     [
@@ -4026,6 +4105,15 @@ class InsightsService:
                         "Watchlist overlap is not treated as empty when a selected profile has no authoritative watchlist import.",
                     ]
                 )
+            )
+
+        if list_conflict:
+            coverage["status"] = "blocked"
+            coverage["blockers"].append(list_conflict)
+        elif retained_membership:
+            coverage["warnings"].extend(
+                warning for surface in required_surfaces if surface["surface"] == "lists"
+                for warning in surface["warnings"] if warning not in coverage["warnings"]
             )
 
         recommendation_regions = {
@@ -4045,13 +4133,7 @@ class InsightsService:
             "selected_list": selected_list,
             "available_lists": available_lists,
             "coverage": coverage,
-            "profile_coverage": [
-                {
-                    "username": entry["profile"]["username"],
-                    "surfaces": [surface for surface in entry["surfaces"] if surface["surface"] in {"ratings", "watchlist"}],
-                }
-                for entry in coverage_payload["profiles"]
-            ],
+            "profile_coverage": profile_coverage,
             "summary": {
                 "candidates": ranked_total,
                 "on_every_watchlist": sum(

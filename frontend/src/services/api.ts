@@ -1,8 +1,10 @@
 import axios, { AxiosHeaders } from 'axios';
 
-// Create axios instance with base configuration
+const baseURL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
+const requestTimeout = 30_000;
+
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000',
+  baseURL,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -11,7 +13,7 @@ const api = axios.create({
   // never reach, because nothing client-side ever gave up. 30s clears the
   // slowest healthy endpoint we have measured by a wide margin; anything past
   // it is an outage, and an outage should render as one.
-  timeout: 30_000,
+  timeout: requestTimeout,
 });
 
 type TokenProvider = () => Promise<string | null>;
@@ -85,6 +87,7 @@ export interface DataCoverage {
   limitations: string[];
   stats_label: string;
   profile_metadata_available?: boolean;
+  diary_available?: boolean;
   watchlist_available?: boolean;
   lists_available?: boolean;
 }
@@ -101,7 +104,7 @@ export interface ProfileInfo {
   total_films: number;   // All films discovered
   rated_films: number;   // Films with ratings
   liked_films: number;   // Films that are liked
-  avg_rating: number;
+  avg_rating: number | null;
   total_reviews: number;
   join_date: string | null;
   last_scraped_at?: string | null;
@@ -238,7 +241,7 @@ export interface ProfileAnalysis {
   total_films: number;
   rated_films: number;
   liked_films: number;
-  avg_rating: number;
+  avg_rating: number | null;
   total_reviews: number;
   join_date: string | null;
   last_scraped_at: string | null;
@@ -260,6 +263,7 @@ export interface TagCount {
 }
 
 export interface RecentRating {
+  movie_id?: number | null;
   movie_title: string;
   movie_year: number | null;
   rating: number | null;
@@ -269,6 +273,7 @@ export interface RecentRating {
 }
 
 export interface RecentReview {
+  movie_id?: number | null;
   movie_title: string;
   movie_year: number | null;
   rating: number | null;
@@ -280,6 +285,7 @@ export interface RecentReview {
 }
 
 export interface RecentWatchEvent {
+  movie_id?: number | null;
   movie_title: string;
   movie_year: number | null;
   watched_date: string | null;
@@ -411,12 +417,15 @@ export const adminProfileRequestApi = {
   },
 };
 
+interface LibraryStats {
+  films: number;
+  average_rating: number | null;
+  rating_distribution: Record<string, number>;
+}
+
 export interface SystemStats {
-  library?: {
-    films: number;
-    average_rating: number | null;
-    rating_distribution: Record<string, number>;
-  } | null;
+  library?: LibraryStats | null;
+  mixed_library?: LibraryStats | null;
   total_profiles: number;
   total_movies_tracked: number;
   total_reviews: number;
@@ -425,6 +434,7 @@ export interface SystemStats {
 }
 
 export interface TopMovie {
+  movie_id?: number | null;
   title: string;
   year: number | null;
   average_rating: number;
@@ -671,9 +681,15 @@ export const dashboardApi = {
 };
 
 export const publicDashboardApi = {
-  getAnalytics: async (): Promise<PublicDashboardAnalytics> => {
-    const response = await api.get('/api/public/dashboard');
-    return response.data;
+  getAnalytics: async (signal: AbortSignal): Promise<PublicDashboardAnalytics> => {
+    // Anonymous even for signed-in visitors. Avoid the token interceptor,
+    // cookies and an unnecessary cross-origin JSON preflight on this GET.
+    const response = await fetch(`${baseURL.replace(/\/$/, '')}/api/public/dashboard`, {
+      credentials: 'omit',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]),
+    });
+    if (!response.ok) throw new Error('Public activity is unavailable.');
+    return response.json();
   },
 };
 
@@ -956,6 +972,8 @@ export interface PublicMovieList {
 
 export interface PublicMovieListsResponse {
   selected_profiles: string[];
+  offset: number;
+  limit: number;
   summary: {
     available_lists: number;
     total_movie_items: number;
@@ -1123,6 +1141,7 @@ export const insightsApi = {
     profiles: string[],
     options: {
       mode: WatchTogetherMode;
+      scope: 'tracked' | 'global';
       region: string;
       maxRuntime?: number;
       genre?: string;
@@ -1133,6 +1152,7 @@ export const insightsApi = {
   ): Promise<WatchTogetherResponse> => {
     const params = selectedProfileParams(profiles);
     params.set('mode', options.mode);
+    params.set('scope', options.scope);
     params.set('region', options.region);
     params.set('limit', '30');
     if (options.maxRuntime) params.set('max_runtime', String(options.maxRuntime));
@@ -1146,14 +1166,19 @@ export const insightsApi = {
     return response.data;
   },
 
-  getPublicLists: async (profiles: string[]): Promise<PublicMovieListsResponse> => {
+  getPublicLists: async (
+    profiles: string[],
+    { offset = 0, limit = 100, signal }: { offset?: number; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<PublicMovieListsResponse> => {
     const params = selectedProfileParams(profiles);
-    const response = await api.get('/api/public-lists', { params });
+    params.set('offset', String(offset));
+    params.set('limit', String(limit));
+    const response = await api.get('/api/public-lists', { params, signal });
     return response.data;
   },
 
-  getWatchProviderRegions: async (): Promise<WatchProviderRegionsResponse> => {
-    const response = await api.get('/api/watch-provider-regions');
+  getWatchProviderRegions: async (scope: 'tracked' | 'global'): Promise<WatchProviderRegionsResponse> => {
+    const response = await api.get('/api/watch-provider-regions', { params: { scope } });
     return response.data;
   },
 
@@ -1213,6 +1238,8 @@ export type FollowGraphDirection = 'following' | 'followers' | 'both';
 
 export interface FollowGraphEdge {
   direction: 'following' | 'follower';
+  /** Includes the opposite direction even when it is on another page. */
+  is_mutual?: boolean;
   counterpart_username: string;
   counterpart_display_name: string | null;
   counterpart_avatar_url: string | null;
@@ -1267,6 +1294,8 @@ export const followGraphApi = {
     username: string,
     params: {
       direction?: FollowGraphDirection;
+      counterpart?: string;
+      signal?: AbortSignal;
       includeRemoved?: boolean;
       /** Only edges that have disappeared, so an unfollow cannot fall past
        *  the page behind hundreds of active follows. */
@@ -1276,8 +1305,10 @@ export const followGraphApi = {
     } = {},
   ): Promise<FollowGraphResponse> => {
     const response = await api.get(`/api/profiles/${encodeURIComponent(username)}/follow-graph`, {
+      signal: params.signal,
       params: {
         direction: params.direction ?? 'both',
+        counterpart: params.counterpart || undefined,
         include_removed: params.includeRemoved ?? false,
         only_removed: params.onlyRemoved ?? false,
         limit: params.limit ?? 100,
@@ -1293,11 +1324,12 @@ export const followGraphApi = {
     return response.data;
   },
 
-  getSuggestions: async (options: { limit?: number; minOverlap?: number } = {}): Promise<FollowSuggestionsResponse> => {
+  getSuggestions: async (options: { scope: 'tracked' | 'global'; limit?: number; minOverlap?: number }): Promise<FollowSuggestionsResponse> => {
     const response = await api.get('/api/follow-graph/suggestions', {
       params: {
         limit: options.limit ?? 20,
         min_overlap: options.minOverlap ?? 2,
+        scope: options.scope,
       },
     });
     return response.data;
@@ -1707,11 +1739,13 @@ export interface RatingComparisonResponse {
   most_divisive: RatingComparisonDivisiveFilm[];
 }
 
+type PeopleScope = 'tracked' | 'global';
+
 export const ratingComparisonApi = {
-  getComparison: async (username: string, limit = 10): Promise<RatingComparisonResponse> => {
+  getComparison: async (username: string, limit = 10, scope?: PeopleScope): Promise<RatingComparisonResponse> => {
     const response = await api.get(
       `/api/profiles/${encodeURIComponent(username)}/rating-comparison`,
-      { params: { limit } },
+      { params: { limit, scope } },
     );
     return response.data;
   },
@@ -1790,10 +1824,10 @@ export interface WatchlistInsightsResponse {
 }
 
 export const watchlistInsightsApi = {
-  getInsights: async (username: string, limit = 20): Promise<WatchlistInsightsResponse> => {
+  getInsights: async (username: string, limit = 20, scope?: PeopleScope): Promise<WatchlistInsightsResponse> => {
     const response = await api.get(
       `/api/profiles/${encodeURIComponent(username)}/watchlist-insights`,
-      { params: { limit } },
+      { params: { limit, scope } },
     );
     return response.data;
   },
@@ -1876,10 +1910,10 @@ export interface ObscurityResponse {
 }
 
 export const obscurityApi = {
-  getObscurity: async (username: string, limit = 10): Promise<ObscurityResponse> => {
+  getObscurity: async (username: string, limit = 10, scope?: PeopleScope): Promise<ObscurityResponse> => {
     const response = await api.get(
       `/api/profiles/${encodeURIComponent(username)}/obscurity`,
-      { params: { limit } },
+      { params: { limit, scope } },
     );
     return response.data;
   },
@@ -2209,9 +2243,10 @@ export const peopleApi = {
     return response.data;
   },
 
-  getPairBlindSpots: async (profiles: string[], limit = 12): Promise<PairBlindSpotsResponse> => {
+  getPairBlindSpots: async (profiles: string[], limit = 12, scope?: PeopleScope): Promise<PairBlindSpotsResponse> => {
     const params = selectedProfileParams(profiles);
     params.set('limit', String(limit));
+    if (scope) params.set('scope', scope);
     const response = await api.get('/api/people/pair-blind-spots', { params });
     return response.data;
   },
@@ -2493,6 +2528,7 @@ export interface LedgerResponse {
     profiles_selected: number;
     rows: number;
     authoritative_profiles: number;
+    count_mismatches?: number;
     last_run: string | null;
     result: string;
   }>;

@@ -158,6 +158,23 @@ def test_ambiguous_provider_mapping_is_excluded_without_losing_other_titles():
     assert set(AniListClient(session).get_many([1, 2])) == {2}
 
 
+@pytest.mark.parametrize('invalid', [
+    {'genres': 'Drama'}, {'stats': {'scoreDistribution': 'invalid'}},
+    {'studios': {'nodes': 'invalid'}}, {'season': {'name': 'spring'}},
+])
+def test_malformed_catalogue_collections_cannot_publish_a_fresh_match(invalid):
+    session = ClientSession(Response({'data': {'Page': {'media': [public_row(**invalid)]}}}))
+    with pytest.raises(MetadataError):
+        AniListClient(session).get_many([1])
+
+
+def test_incomplete_anilist_pages_do_not_silently_publish_potentially_ambiguous_ids():
+    page = {'pageInfo': {'hasNextPage': True}, 'media': [public_row()]}
+    session = ClientSession(Response({'data': {'Page': page}}))
+    with pytest.raises(MetadataError):
+        AniListClient(session).get_many([1])
+
+
 def test_traits_community_and_runtime_use_visible_denominators():
     rows = [entry(), entry(2, score=None), entry(3, status='plan_to_watch', episodes_watched=0),
             entry(4, episodes_watched=13), entry(5, metadata=None), entry(6, episodes_watched=0, status='dropped')]
@@ -179,6 +196,21 @@ def test_next_watch_never_recommends_confirmed_unreleased_or_cancelled_titles():
                           metadata=normalize_anilist(public_row(i, status=status))))
     picks = build_taste(rows)['recommendations']
     assert {row['mal_id'] for row in picks} == {13, 14}
+
+
+def test_watch_estimates_and_recommendations_respect_catalogue_limits_and_rewatch_flags():
+    rows = [entry(i) for i in range(1, 11)]
+    rows.append(entry(11, episodes=None, episodes_watched=13))
+    rows.extend(entry(i, status='plan_to_watch', episodes_watched=0, score=None, **flags)
+                for i, flags in enumerate((
+                    {'is_rewatching': True}, {'times_watched_raw': 1}, {'times_watched_raw': None},
+                ), 12))
+    result = build_taste(rows)
+    assert result['progress_titles'] == 11
+    assert result['inconsistent_progress_excluded'] == 1
+    assert result['runtime_titles'] == 10
+    assert result['estimated_watched_hours'] == 48
+    assert [row['mal_id'] for row in result['recommendations']] == [14]
 
 
 def test_recommendations_exclude_seen_entries_and_candidate_scores_do_not_leak():

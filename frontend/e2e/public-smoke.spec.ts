@@ -1,7 +1,7 @@
 import { expect, test, type ConsoleMessage, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import { getSection, getTab } from '../src/components/terminal/sections';
-import { installApiMocks, MISSING_POSTER_URL, profileAnalysis } from './fixtures/api';
+import { installApiMocks, MISSING_POSTER_URL, profileAnalysis, publicDashboard } from './fixtures/api';
 
 const runtimeErrors = new WeakMap<Page, string[]>();
 
@@ -132,8 +132,17 @@ test('insight workspace sign out returns to the anonymous dashboard', async ({ p
 });
 
 test('signed-in public homepage remains aggregate-only', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.port === '8000') requests.push(url.pathname);
+  });
+  const publicRequest = page.waitForRequest('**/api/public/dashboard');
   await page.goto('/');
 
+  const headers = await (await publicRequest).allHeaders();
+  expect(headers.authorization).toBeUndefined();
+  expect(headers.cookie).toBeUndefined();
   await expect(page.getByTestId('public-dashboard')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open My Dashboard' })).toBeVisible();
   const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
@@ -142,10 +151,40 @@ test('signed-in public homepage remains aggregate-only', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible();
   await expect(page.getByText('@alpha', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Most Active Profile', { exact: true })).toHaveCount(0);
+  expect(requests).toEqual(['/api/public/dashboard']);
 
   await signOut.click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('link', { name: 'Sign in to monitor profiles' })).toBeVisible();
+});
+
+test('legacy activity preserves unknown film counts, including on a narrow phone', async ({ page }) => {
+  const months = Array.from({ length: 12 }, (_, i) => ({
+    month: `2026-${String(i + 1).padStart(2, '0')}`,
+    movies_watched: 1200,
+    unique_movies: i === 0 ? null : 800,
+    average_rating: null,
+    is_partial: i === 11,
+  }));
+  await page.route('**/api/public/dashboard', route => route.fulfill({ json: {
+    ...publicDashboard, activity_data: months,
+  } }));
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto('/');
+  const activity = page.getByRole('region', { name: 'ACTIVITY, MONTH BY MONTH' });
+  await expect(activity.getByText(/unique-film average is unavailable/)).toBeVisible();
+  await expect(activity.getByText('1200.0', { exact: true })).toBeVisible();
+  const january = activity.getByRole('button', { name: /January 2026.*unique films unavailable/ });
+  await january.press('End');
+  await expect(activity.getByRole('button', { name: /December 2026, month to date/ })).toBeFocused();
+  await january.press('Enter');
+  await expect(activity.getByRole('status')).toContainText('unique films unavailable');
+  await activity.getByText('View monthly figures').press('Enter');
+  const table = activity.getByRole('table', { name: 'Monthly activity' });
+  await expect(table.getByRole('row')).toHaveCount(13);
+  await expect(table.getByRole('row', { name: 'Jan 2026 1,200 — —' })).toBeVisible();
+  await expect(table.getByRole('row', { name: 'Feb 2026 1,200 800 —' })).toBeVisible();
+  await expectHorizontallyInsideViewport(page, table);
 });
 
 test('signed-in public header fits a 390px phone and keeps its controls usable', async ({
@@ -449,7 +488,7 @@ test('Tonight keeps its selection in the viewport and never paints a broken post
 
 test('Tonight offers Worldwide and every supported availability country', async ({ page }) => {
   const countries = ['AT', 'AU', 'CA', 'DE', 'GB', 'IN', 'US', 'ZA'];
-  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):8000\/api\/watch-provider-regions$/, (route) => (
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):8000\/api\/watch-provider-regions\?scope=tracked$/, (route) => (
     route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -478,4 +517,26 @@ test('Tonight offers Worldwide and every supported availability country', async 
   await expect(
     page.getByText('ON A SUBSCRIPTION IN ZA', { exact: true }),
   ).toBeVisible();
+});
+
+test('the public dashboard uses one reconciled vote per profile and film in a mixed library', async ({ page }) => {
+  await page.route('**/api/public/dashboard', route => route.fulfill({ json: {
+    ...publicDashboard,
+    system_stats: {
+      ...publicDashboard.system_stats,
+      total_movies_tracked: 1,
+      global_avg_rating: 3,
+      library: null,
+      mixed_library: { films: 2, average_rating: 4, rating_distribution: { '3.0': 1, '5.0': 1 } },
+    },
+    rating_distribution: { '3.0': 1 },
+  } }));
+  await page.goto('/');
+  const totals = page.getByRole('region', { name: 'THE WHOLE DATABASE, IN FOUR NUMBERS' });
+  await expect(totals.getByText('2', { exact: true })).toBeVisible();
+  await expect(totals.getByText('4.00', { exact: true })).toBeVisible();
+  await expect(totals).toContainText('the film count is an estimate');
+  const ratings = page.getByRole('region', { name: 'HOW EVERYBODY RATES' });
+  await expect(ratings).toContainText('Share of 2 ratings');
+  await expect(ratings.getByText('50%', { exact: true })).toHaveCount(2);
 });

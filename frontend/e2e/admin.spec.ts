@@ -196,3 +196,40 @@ test('the scope toggle never renders for non-admin users', async ({ page }) => {
     await expect(page.getByRole('button', { name: 'Global admin' })).toHaveCount(0);
   }
 });
+
+test('Monitored also narrows suggestions, recommendation evidence and availability counts', async ({ page }) => {
+  await installApiMocks(page, { isAdmin: true });
+  const latest = new Map<string, string | null>();
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.port === '8000') latest.set(url.pathname, url.searchParams.get('scope'));
+  });
+  const picks = () => ['/api/watch-together', '/api/watch-provider-regions'].map(path => latest.get(path));
+  await page.goto('/tonight?tab=picks');
+  await expect.poll(picks).toEqual(['global', 'global']);
+  await page.getByRole('button', { name: 'Monitored', exact: true }).click();
+  await expect.poll(picks).toEqual(['tracked', 'tracked']);
+  await page.goto('/people?tab=circle&subject=alpha');
+  await expect.poll(() => latest.get('/api/follow-graph/suggestions')).toBe('tracked');
+  await page.getByRole('button', { name: 'Global admin' }).click();
+  await expect.poll(() => latest.get('/api/follow-graph/suggestions')).toBe('global');
+});
+
+for (const [tab, endpoints] of [
+  ['one', ['rating-comparison', 'obscurity', 'watchlist-insights']],
+  ['two', ['pair-blind-spots']],
+] as const) {
+  test(`People ${tab} updates the comparison group when the admin scope changes`, async ({ page }) => {
+    await installApiMocks(page, { isAdmin: true });
+    const scopes = new Map<string, string | null>();
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.port === '8000') scopes.set(url.pathname.split('/').at(-1)!, url.searchParams.get('scope'));
+    });
+    const comparisonScopes = () => endpoints.map(endpoint => scopes.get(endpoint));
+    await page.goto(`/people?tab=${tab}&subject=alpha&profiles=alpha&profiles=bravo`);
+    await expect.poll(comparisonScopes).toEqual(endpoints.map(() => 'global'));
+    await page.getByRole('button', { name: 'Monitored', exact: true }).click();
+    await expect.poll(comparisonScopes).toEqual(endpoints.map(() => 'tracked'));
+  });
+}

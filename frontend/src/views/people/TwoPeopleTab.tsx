@@ -15,6 +15,8 @@ import SpoilerReviewText from '../../components/SpoilerReviewText';
 import { BarsSkeleton, panelState } from '../../components/terminal/states';
 import { sectionHref } from '../../components/terminal/sections';
 import { count } from '../../components/terminal/plural';
+import { useAdminScope } from '../../hooks/useAdminScope';
+import { useScopedProfiles } from '../../hooks/useScopedProfiles';
 import {
   insightsApi,
   peopleApi,
@@ -48,6 +50,10 @@ const NEED_TWO = {
 };
 
 export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
+  const { effectiveScope } = useAdminScope();
+  const roster = useScopedProfiles();
+  const comparisonScope = roster.data?.filter(profile => profile.scraping_status === 'completed')
+    .map(profile => profile.username);
   const pair = profiles.slice(0, 2);
   const [left, right] = pair;
   const ready = pair.length === 2;
@@ -93,9 +99,9 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
   });
 
   const blindSpotsQuery = useQuery({
-    queryKey: ['people-pair-blind-spots', pair],
-    queryFn: () => peopleApi.getPairBlindSpots(pair),
-    enabled: ready,
+    queryKey: ['people-pair-blind-spots', pair, effectiveScope, comparisonScope],
+    queryFn: () => peopleApi.getPairBlindSpots(pair, 12, effectiveScope),
+    enabled: ready && !!comparisonScope,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -134,10 +140,10 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
       <Panel
         title={ready ? `HEAD TO HEAD — @${left.toUpperCase()} vs @${right.toUpperCase()}` : 'HEAD TO HEAD'}
         src="ratings × profile_films"
-        blurb="Was the pair dossier. The two columns are the same measures side by side; the third says what the difference means."
+        blurb="Compare the same measures for both people and see how far apart they are."
         caveat={
           summary
-            ? `Agreement is the average distance between their stars on ${summary.rated_overlap.toLocaleString()} films both have rated. Half a star or less is the threshold worth calling agreement.`
+            ? `The average rating gap uses ${count(summary.rated_overlap, 'film')} both people rated. A difference of half a star or less counts as agreement.`
             : undefined
         }
       >
@@ -259,7 +265,7 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
         blurb="Both averages by year, plotted as the distance between them. Convergence is the interesting shape."
         caveat={
           timelineQuery.data
-            ? `Shown in hundredths of a star across ${timelineQuery.data.summary.years} years. ${timelineQuery.data.summary.undated_known_watches.toLocaleString()} known watches carry no date and sit in no year at all.`
+            ? `Shown in hundredths of a star across ${count(timelineQuery.data.summary.years, 'year')}. The timeline excludes ${count(timelineQuery.data.summary.undated_known_watches, 'undated watch', 'undated watches')}.`
             : undefined
         }
       >
@@ -607,8 +613,8 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
       <Panel
         title="NEITHER HAS SEEN IT"
         src="circle ratings × both watch absence"
-        blurb="Films the rest of the tracked group rates highly that neither of these two has logged. A pair-level blind spot, which is a better shortlist than either watchlist."
-        caveat={blindSpotsQuery.data?.caveat}
+        blurb={`Films missing from both libraries with an average of at least four stars from two or more other profiles in ${effectiveScope === 'global' ? 'the managed library' : 'your monitored group'}.`}
+        caveat={blindSpotsQuery.data ? count(blindSpotsQuery.data.count, 'qualifying film') : undefined}
       >
         {panelState({
           isLoading: blindSpotsQuery.isLoading,
@@ -620,7 +626,7 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
           empty: ready
             ? {
                 title: 'No blind spot to show',
-                body: 'Between them they have seen everything the rest of the circle rates highly, or there is no third profile to learn from yet.',
+                body: 'No film missing from both libraries meets the rating threshold in this scope yet.',
                 cta: { label: 'CHOOSE WHO TO MONITOR', href: sectionHref('data', 'profiles') },
               }
             : NEED_TWO,
@@ -630,7 +636,7 @@ export default function TwoPeopleTab({ profiles }: { profiles: string[] }) {
               title: film.year ? `${film.title} (${film.year})` : film.title,
               posterUrl: film.poster_url,
               href: film.letterboxd_url ?? undefined,
-              sub: `${film.rater_count} in the tracked group · avg ${film.average_rating.toFixed(1)}`,
+              sub: `${count(film.rater_count, 'other profile')} · avg ${film.average_rating.toFixed(1)}`,
               right: film.average_rating.toFixed(1),
               tone: film.average_rating >= 4.4 ? 'var(--ok)' : 'var(--accent)',
               rightCaption: 'neither seen',

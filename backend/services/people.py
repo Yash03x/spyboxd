@@ -18,10 +18,10 @@ from datetime import date, datetime, timezone
 from statistics import median
 from typing import Any, Dict, List, Optional, Sequence
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from services.film_artwork import backdrop_url, film_poster_url
+from database.film_state import watched_pairs
 from database.models import (
     Movie,
     MovieEnrichment,
@@ -32,6 +32,7 @@ from database.models import (
     Review,
     WatchEvent,
 )
+from services.film_artwork import backdrop_url, film_poster_url
 
 
 def _movie_payload(movie: Movie) -> Dict[str, Any]:
@@ -91,9 +92,8 @@ def build_unrated(db: Session, profile: Profile, *, limit: int = 12) -> Dict[str
         "share": round(len(rows) / library, 4) if library else None,
         "films": films,
         "caveat": (
-            f"{len(rows):,} of {library:,} films in their library carry no rating. "
-            "Every star comparison in the product skips these rather than treating an "
-            "absent rating as a low one."
+            f"This library contains {library:,} {'film' if library == 1 else 'films'}, "
+            f"including {len(rows):,} without a rating. Star comparisons skip unrated films."
             if library
             else "Nothing imported for this profile yet."
         ),
@@ -530,74 +530,79 @@ def build_pair_blind_spots(
     min_raters: int = 2,
     min_average: float = 4.0,
 ) -> Dict[str, Any]:
-    """Films the rest of the circle rates highly that neither of the pair has logged.
+    """Highly rated by the circle and absent from both libraries and diaries."""
 
-    A pair-level blind spot, which is a better shortlist than either watchlist:
-    it is built from what people they actually follow already liked.
-    """
-
-    pair_ids = [profile.id for profile in pair]
-    others = [profile for profile in circle if profile.id not in set(pair_ids)]
-    if len(pair) < 2 or not others:
+    pair_ids = {profile.id for profile in pair}
+    others = sorted({profile.id for profile in circle} - pair_ids)
+    if len(pair_ids) != 2 or len(others) < min_raters:
         return {
             "films": [],
             "count": 0,
-            "caveat": "Needs two people and at least one other tracked profile to compare against.",
+            "caveat": f"Choose two people with at least {min_raters} other profiles in the group.",
         }
 
-    seen_movie_ids = {
-        row[0]
-        for row in db.query(ProfileFilm.movie_id)
-        .filter(ProfileFilm.profile_id.in_(pair_ids), ProfileFilm.removed_at.is_(None))
-        .all()
-    }
-
-    rows = (
-        db.query(ProfileFilm, Movie, Profile.username)
-        .join(Movie, Movie.id == ProfileFilm.movie_id)
-        .join(Profile, Profile.id == ProfileFilm.profile_id)
-        .filter(
-            ProfileFilm.profile_id.in_([profile.id for profile in others]),
-            ProfileFilm.removed_at.is_(None),
-            ProfileFilm.rating.isnot(None),
-        )
-        .all()
+    # The unique (profile_id, movie_id) constraint gives each rater one vote.
+    # Rank before fetching the raters so a small panel does not transfer every
+    # film and rating in a large comparison group to the API process.
+    seen = watched_pairs(sorted(pair_ids))
+    eligible = (
+        ProfileFilm.profile_id.in_(others),
+        ProfileFilm.removed_at.is_(None),
+        ProfileFilm.rating.isnot(None),
     )
-
-    by_movie: Dict[int, Dict[str, Any]] = {}
-    for film, movie, username in rows:
-        if movie.id in seen_movie_ids:
-            continue
-        entry = by_movie.setdefault(
-            movie.id, {"movie": movie, "ratings": [], "raters": []}
+    average = func.avg(ProfileFilm.rating)
+    votes = func.count()
+    ranked = (
+        select(
+            ProfileFilm.movie_id,
+            average.label("average"),
+            votes.label("votes"),
+            func.count().over().label("total"),
         )
-        entry["ratings"].append(film.rating)
-        entry["raters"].append(username)
-
-    candidates = []
-    for entry in by_movie.values():
-        if len(entry["ratings"]) < min_raters:
-            continue
-        average = sum(entry["ratings"]) / len(entry["ratings"])
-        if average < min_average:
-            continue
-        candidates.append(
-            {
-                **_movie_payload(entry["movie"]),
-                "raters": sorted(entry["raters"]),
-                "rater_count": len(entry["ratings"]),
-                "average_rating": round(average, 2),
+        .where(*eligible, ProfileFilm.movie_id.notin_(select(seen.c.movie_id)))
+        .group_by(ProfileFilm.movie_id)
+        .having(votes >= min_raters, average >= min_average)
+        .order_by(average.desc(), votes.desc(), ProfileFilm.movie_id)
+        .limit(limit)
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            ranked, Movie.title, Movie.release_year, Movie.poster_url,
+            Movie.letterboxd_url, Profile.username,
+        )
+        .select_from(ranked)
+        .join(Movie, Movie.id == ranked.c.movie_id)
+        .join(ProfileFilm, ProfileFilm.movie_id == ranked.c.movie_id)
+        .join(Profile, Profile.id == ProfileFilm.profile_id)
+        .where(*eligible)
+        .order_by(ranked.c.average.desc(), ranked.c.votes.desc(), ranked.c.movie_id)
+    )
+    films: Dict[int, Dict[str, Any]] = {}
+    total = 0
+    for row in rows:
+        total = row.total
+        if row.movie_id not in films:
+            films[row.movie_id] = {
+                "title": row.title,
+                "year": row.release_year,
+                "poster_url": row.poster_url,
+                "letterboxd_url": row.letterboxd_url,
+                "rater_count": row.votes,
+                "average_rating": round(float(row.average), 2),
+                "raters": [],
             }
-        )
-
-    candidates.sort(key=lambda item: (-item["average_rating"], -item["rater_count"]))
+        films[row.movie_id]["raters"].append(row.username)
+    for film in films.values():
+        film["raters"].sort()
 
     return {
-        "films": candidates[:limit],
-        "count": len(candidates),
+        "films": list(films.values()),
+        "count": total,
         "caveat": (
-            f"Rated at least {min_average:.1f} by {min_raters} or more of the other tracked "
-            f"profiles, and logged by neither of the pair. {len(candidates)} qualify."
+            f"{total:,} qualifying {'film' if total == 1 else 'films'}. "
+            f"Each needs an average of at least {min_average:.1f} stars "
+            f"from {min_raters} or more other profiles and no watch by either person."
         ),
     }
 
@@ -703,8 +708,8 @@ def build_reach(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
     return {
         "profiles": entries,
         "caveat": (
-            f"{len(measured)} of {len(entries)} selected profiles have had their header read. "
-            "Both counts are Letterboxd's own and cover the whole site, not the monitored set — "
-            "a profile with no reading has null on both, which is not the same as zero."
+            f"Follower totals are available for {len(measured)} of {len(entries)} selected "
+            f"{'profile' if len(entries) == 1 else 'profiles'}. Both counts cover all of Letterboxd. "
+            "A missing count means the total is unknown."
         ),
     }

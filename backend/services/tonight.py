@@ -9,14 +9,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Sequence
 
-from sqlalchemy import case, func
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session
 
+from database.film_state import watched_pairs
+from database.list_state import usable_public_list_ids
 from database.models import (
     Movie,
-    MovieEnrichment,
     MovieList,
     MovieListItem,
     MovieWatchProvider,
@@ -27,6 +28,7 @@ from database.models import (
 from services.insights import (
     _availability_health,
     _merge_provider_availability,
+    _provider_payloads,
     _providers_from_cached_tmdb,
     _raw_watch_provider_results,
 )
@@ -37,25 +39,12 @@ from services.insights import (
 BLIND_SPOT_RATING = 4.5
 
 
-def _aware(value: Optional[datetime]) -> Optional[datetime]:
-    """Treat a naive timestamp as UTC.
-
-    Postgres hands these back with a timezone; SQLite does not, and a driver
-    that returns naive datetimes would otherwise raise on the first subtraction
-    and take the whole panel down rather than showing a slightly wrong age.
-    """
-
-    if value is None or value.tzinfo is not None:
-        return value
-    return value.replace(tzinfo=timezone.utc)
-
-
 def build_blind_spot_favourites(
     db: Session, profiles: Sequence[Profile], *, limit: int = 12
 ) -> Dict[str, Any]:
     """Top-rated by one person, unlogged by everybody else in the room."""
 
-    profile_ids = [profile.id for profile in profiles]
+    profile_ids = list({profile.id for profile in profiles})
     if len(profile_ids) < 2:
         return {
             "films": [],
@@ -63,46 +52,40 @@ def build_blind_spot_favourites(
             "caveat": "Needs at least two profiles: a blind spot is somebody else not having seen it.",
         }
 
+    seen = watched_pairs(profile_ids)
+    solo = select(seen.c.movie_id).group_by(seen.c.movie_id).having(func.count() == 1)
     rows = (
-        db.query(ProfileFilm, Movie, Profile.username)
+        db.query(Movie.title, Movie.release_year, Movie.poster_url, Movie.letterboxd_url,
+                 Profile.username, ProfileFilm.rating, func.count().over().label("total"))
+        .select_from(ProfileFilm)
         .join(Movie, Movie.id == ProfileFilm.movie_id)
         .join(Profile, Profile.id == ProfileFilm.profile_id)
-        .filter(ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None))
+        .filter(
+            ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None),
+            ProfileFilm.rating >= BLIND_SPOT_RATING, ProfileFilm.movie_id.in_(solo),
+        )
+        .order_by(ProfileFilm.rating.desc(), Movie.title, Movie.id)
+        .limit(limit)
         .all()
     )
-
-    holders: Dict[int, List[Any]] = defaultdict(list)
-    for film, movie, username in rows:
-        holders[movie.id].append((film, movie, username))
-
-    films = []
-    for entries in holders.values():
-        if len(entries) != 1:
-            continue
-        film, movie, username = entries[0]
-        if film.rating is None or film.rating < BLIND_SPOT_RATING:
-            continue
-        films.append(
-            {
-                "title": movie.title,
-                "year": movie.release_year,
-                "poster_url": movie.poster_url,
-                "letterboxd_url": movie.letterboxd_url,
-                "username": username,
-                "rating": film.rating,
-                "unseen_by": len(profile_ids) - 1,
-            }
-        )
-
-    films.sort(key=lambda item: (-item["rating"], item["title"]))
+    count = rows[0].total if rows else 0
+    films = [
+        {
+            "title": row.title, "year": row.release_year, "poster_url": row.poster_url,
+            "letterboxd_url": row.letterboxd_url, "username": row.username,
+            "rating": row.rating, "unseen_by": len(profile_ids) - 1,
+        }
+        for row in rows
+    ]
 
     return {
-        "films": films[:limit],
-        "count": len(films),
+        "films": films,
+        "count": count,
         "caveat": (
-            f"{len(films)} films rated {BLIND_SPOT_RATING} or higher by exactly one of the "
-            f"{len(profile_ids)} selected profiles and logged by none of the others. An unrated "
-            "film cannot qualify, however much somebody liked it."
+            f"{count:,} {'film' if count == 1 else 'films'} rated {BLIND_SPOT_RATING} "
+            "or higher by exactly one of the "
+            f"{len(profile_ids)} selected profiles and logged by none of the others. "
+            "Unrated films cannot qualify."
         ),
     }
 
@@ -120,70 +103,42 @@ def build_list_progress(
     if not profile_ids:
         return {"lists": [], "caveat": "No profiles selected."}
 
-    watched_by: Dict[int, set] = defaultdict(set)
-    for movie_id, profile_id in (
-        db.query(ProfileFilm.movie_id, ProfileFilm.profile_id)
-        .filter(ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None))
-        .all()
-    ):
-        watched_by[movie_id].add(profile_id)
-
-    # Scoped to the selection's own public lists, the same set "Work through a
-    # list" shows. Unscoped, this counted every list in the store -- including
-    # other people's, and including the private ones an account export brings
-    # in -- while its own caption claimed the lists were "readable for this
-    # selection". Three panels on this tab then reported three different
-    # totals for the same word.
+    seen = watched_pairs(profile_ids)
+    # A public list item can have several viewers. Keep the numerator and
+    # denominator at the film grain, and count contributors separately.
     rows = (
-        db.query(MovieList, MovieListItem.movie_id)
+        db.query(
+            MovieList.name,
+            func.count(MovieListItem.movie_id.distinct()).label("total"),
+            func.count(seen.c.movie_id.distinct()).label("seen"),
+            func.count(seen.c.profile_id.distinct()).label("contributors"),
+        )
+        .select_from(MovieList)
         .join(MovieListItem, MovieListItem.movie_list_id == MovieList.id)
+        .outerjoin(seen, seen.c.movie_id == MovieListItem.movie_id)
         .filter(
-            MovieList.profile_id.in_(profile_ids),
-            MovieList.is_public.is_(True),
-            MovieList.removed_at.is_(None),
+            MovieList.id.in_(usable_public_list_ids(profile_ids)),
             MovieListItem.removed_at.is_(None),
         )
-        .all()
+        .group_by(MovieList.id, MovieList.name)
+        .order_by(MovieList.id)
     )
-
-    grouped: Dict[int, Dict[str, Any]] = {}
-    for movie_list, movie_id in rows:
-        entry = grouped.setdefault(
-            movie_list.id,
-            {
-                "name": movie_list.name,
-                "owner_profile_id": movie_list.profile_id,
-                "total": 0,
-                "seen": 0,
-                "contributors": set(),
-            },
-        )
-        entry["total"] += 1
-        holders = watched_by.get(movie_id)
-        if holders:
-            entry["seen"] += 1
-            entry["contributors"].update(holders)
-
     lists = [
         {
-            "name": entry["name"],
-            "total": entry["total"],
-            "seen": entry["seen"],
-            "share": round(entry["seen"] / entry["total"], 4) if entry["total"] else None,
-            "contributors": len(entry["contributors"]),
+            "name": row.name, "total": row.total, "seen": row.seen,
+            "share": round(row.seen / row.total, 4), "contributors": row.contributors,
         }
-        for entry in grouped.values()
-        if entry["total"] > 0
+        for row in rows
     ]
-    lists.sort(key=lambda item: (-(item["share"] or 0), -item["total"]))
+    lists.sort(key=lambda item: (-item["seen"] / item["total"], -item["total"]))
 
     return {
         "lists": lists[:limit],
         "count": len(lists),
         "caveat": (
             f"{len(lists)} public {'list belongs' if len(lists) == 1 else 'lists belong'} to this "
-            "selection. A private list is not counted at all — including one an account export "
-            "brought in — so an absent list is not a list nobody has started."
+            "selection with saved films. We skip private lists and lists whose reported size "
+            "differs from the number of saved films."
         ),
     }
 
@@ -200,12 +155,7 @@ def build_list_only_films(
     if not profile_ids:
         return {"films": [], "count": 0, "caveat": "No profiles selected."}
 
-    watched = {
-        movie_id
-        for (movie_id,) in db.query(ProfileFilm.movie_id)
-        .filter(ProfileFilm.profile_id.in_(profile_ids), ProfileFilm.removed_at.is_(None))
-        .all()
-    }
+    seen = watched_pairs(profile_ids)
     queued = {
         movie_id
         for (movie_id,) in db.query(WatchlistItem.movie_id)
@@ -216,16 +166,16 @@ def build_list_only_films(
     rows = (
         db.query(MovieListItem.movie_id, Movie, func.count(MovieListItem.id))
         .join(Movie, Movie.id == MovieListItem.movie_id)
-        .join(MovieList, MovieList.id == MovieListItem.movie_list_id)
         .filter(
             # Same scope as the panels above it: the selection's own public
             # lists. A blind spot drawn from a stranger's list is not one.
-            MovieList.profile_id.in_(profile_ids),
-            MovieList.is_public.is_(True),
+            MovieListItem.movie_list_id.in_(usable_public_list_ids(profile_ids)),
             MovieListItem.removed_at.is_(None),
-            MovieList.removed_at.is_(None),
+            ~MovieListItem.movie_id.in_(select(seen.c.movie_id)),
         )
         .group_by(MovieListItem.movie_id, Movie.id)
+        .having(func.count(MovieListItem.id) >= min_lists)
+        .order_by(func.count(MovieListItem.id).desc(), Movie.title, Movie.id)
         .all()
     )
 
@@ -239,29 +189,23 @@ def build_list_only_films(
             "queued": movie_id in queued,
         }
         for movie_id, movie, lists in rows
-        if lists >= min_lists and movie_id not in watched
     ]
-    films.sort(key=lambda item: -item["lists"])
 
     return {
         "films": films[:limit],
         "count": len(films),
         "caveat": (
             f"On {min_lists} or more of the selection's own public lists and logged by nobody in "
-            "it. A film on one list is not yet a canonical blind spot, so it is left out."
+            "it. Lists with inconsistent film counts are excluded until the next complete import."
         ),
     }
 
 
 def build_list_cadence(db: Session, profiles: Sequence[Profile]) -> Dict[str, Any]:
-    """Who keeps their lists alive.
-
-    A list last touched years ago is a document; one edited last week is a
-    plan, and only the second is worth ranking against.
-    """
+    """Age of the latest observed source edit for each selected profile."""
 
     profile_ids = [profile.id for profile in profiles]
-    names = {profile.id: profile.username for profile in profiles}
+    today = datetime.now(timezone.utc).date()
     if not profile_ids:
         return {"profiles": [], "caveat": "No profiles selected."}
 
@@ -274,16 +218,17 @@ def build_list_cadence(db: Session, profiles: Sequence[Profile]) -> Dict[str, An
             MovieList.profile_id,
             func.count(MovieList.id),
             func.sum(case((MovieList.is_public.is_(True), 1), else_=0)),
-            func.max(MovieList.updated_at),
+            # updated_at is the local write time and may advance on every
+            # import. A future source date must not mask an older valid edit.
+            func.max(case((MovieList.updated_date <= today, MovieList.updated_date))),
         )
         .filter(MovieList.profile_id.in_(profile_ids), MovieList.removed_at.is_(None))
         .group_by(MovieList.profile_id)
         .all()
     )
 
-    now = datetime.now(timezone.utc)
     by_profile = {
-        profile_id: (count, int(public or 0), _aware(last))
+        profile_id: (count, int(public or 0), last)
         for profile_id, count, public, last in rows
     }
 
@@ -292,20 +237,20 @@ def build_list_cadence(db: Session, profiles: Sequence[Profile]) -> Dict[str, An
     for profile in profiles:
         count, public, last = by_profile.get(profile.id, (0, 0, None))
         private_total += count - public
-        days = (now - last).days if last else None
+        days = (today - last).days if last else None
         if count == 0:
-            read = "Never made one"
+            read = "No lists observed"
         elif days is None:
-            read = "No edit date recorded"
+            read = "No valid edit date"
         elif days <= 30:
-            read = "Actively curating"
+            read = "Edited within 30 days"
         elif days <= 180:
-            read = "Occasionally tended"
+            read = "Edited 31–180 days ago"
         else:
-            read = "Collector, not curator"
+            read = "Edited over 180 days ago"
         entries.append(
             {
-                "username": names.get(profile.id, profile.username),
+                "username": profile.username,
                 "lists": count,
                 "public_lists": public,
                 "last_edit_days": days,
@@ -319,11 +264,10 @@ def build_list_cadence(db: Session, profiles: Sequence[Profile]) -> Dict[str, An
         "profiles": entries,
         "private_lists": private_total,
         "caveat": (
-            "Edit dates come from the list surface, which is read on its own schedule. A list we "
-            "have never re-read looks stale here even if it changed yesterday."
+            "Days since the latest edit recorded by the source, measured through today in UTC. "
+            "Missing and future dates are excluded. A newer edit may still be awaiting import."
             + (
-                f" {private_total} of these are private and appear in no other panel on this tab: "
-                "an account export carries them, a public page never would."
+                f" Private lists ({private_total}) appear in no other panel on this tab."
                 if private_total
                 else ""
             )
@@ -370,30 +314,33 @@ def build_availability(db: Session, profiles: Sequence[Profile], *, region: str 
     for provider in providers:
         by_movie[provider.movie_id].append(provider)
 
-    enrichments = {
-        row.movie_id: row for row in db.query(MovieEnrichment).options(load_only(
-            MovieEnrichment.movie_id, MovieEnrichment.raw_payload,
-            MovieEnrichment.fetched_at, MovieEnrichment.expires_at,
-        )).filter(MovieEnrichment.movie_id.in_(list(wanted_by))).all()
-    } if wanted_by else {}
+    payloads = dict(_provider_payloads(db, list(wanted_by)))
     region_health: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
     for movie_id in wanted_by:
-        enrichment = enrichments.get(movie_id)
-        raw_regions = _raw_watch_provider_results(enrichment.raw_payload if enrichment else None)
-        codes = {str(code).upper() for code in raw_regions if len(str(code)) == 2 and str(code).isalpha()}
-        codes.update(provider.region.upper() for provider in by_movie.get(movie_id, []))
-        for code in codes:
-            health = _availability_health(enrichment, [row for row in by_movie.get(movie_id, []) if row.region.upper() == code], code)
-            region_health[code][movie_id] = health
+        payload = payloads.get(movie_id, {})
+        raw_regions = _raw_watch_provider_results(payload)
+        by_country = defaultdict(list)
+        for provider in by_movie.get(movie_id, []):
+            by_country[provider.region.upper()].append(provider)
+        for code in raw_regions.keys() | by_country.keys():
+            # A country's health only needs its own offers. Avoid decoding
+            # every country again for each row in the freshness table.
+            local = {
+                "_spyboxd": payload.get("_spyboxd"),
+                "watch_providers": {"results": {code: raw_regions.get(code)}},
+            }
+            region_health[code][movie_id] = _availability_health(local, by_country[code], code)
 
     films = []
     for movie_id, entry in wanted_by.items():
-        enrichment = enrichments.get(movie_id)
+        payload = payloads.get(movie_id, {})
         stored = [provider for provider in by_movie.get(movie_id, []) if region == 'ALL' or provider.region.upper() == region]
-        carriers = [provider for provider in _merge_provider_availability(movie_id, stored, _providers_from_cached_tmdb(movie_id, enrichment.raw_payload if enrichment else None, region=region)) if provider.provider_type == 'flatrate']
+        cached = _providers_from_cached_tmdb(movie_id, payload, region=region)
+        carriers = [provider for provider in _merge_provider_availability(movie_id, stored, cached)
+                    if provider.provider_type == 'flatrate']
         if not carriers:
             continue
-        health = _availability_health(enrichment, stored, region)
+        health = _availability_health(payload, stored, region)
         films.append(
             {
                 "title": entry["movie"].title,
@@ -427,7 +374,7 @@ def build_availability(db: Session, profiles: Sequence[Profile], *, region: str 
                 "unknown": any(value['status'] == 'unknown' for value in observations.values()),
             }
         )
-    regions.sort(key=lambda item: (item["days_ago"] is None, item["days_ago"] or 0))
+    regions.sort(key=lambda item: (item["days_ago"] is None, item["days_ago"] or 0, item["region"]))
 
     # A region nobody has ever fetched holds no rows, which is not the same
     # fact as a region that was read and carries none of the queue. Reporting

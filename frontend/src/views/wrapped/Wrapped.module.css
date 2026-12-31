@@ -27,6 +27,7 @@
 }
 .header h1 { font-size: clamp(32px, 5cqw, 70px); }
 .header h1 span, .sheet a, .footer a { color: var(--accent); }
+.footer a { text-decoration: underline; text-underline-offset: .2em; }
 .strip dd, .list strong { color: var(--accent2); }
 .controls label { position: relative; }
 .controls label svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }

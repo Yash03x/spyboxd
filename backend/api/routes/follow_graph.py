@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import false, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from auth import ClerkUser, get_current_user
 from database.connection import get_db
@@ -14,6 +14,7 @@ from services.profile_access import (
     accessible_profiles,
     authorize_profile_usernames,
     require_profile_access,
+    scoped_profiles,
 )
 
 
@@ -48,6 +49,7 @@ def _imported_profile_flags(
 def get_profile_follow_graph(
     username: str,
     direction: str = Query(default="both", pattern="^(following|followers|both)$"),
+    counterpart: Optional[str] = Query(default=None, max_length=51),
     include_removed: bool = Query(default=False),
     # Removed edges only. Without it the unfollow panel had to ask for every
     # edge and filter client-side, and the server interleaves removed edges
@@ -71,14 +73,30 @@ def get_profile_follow_graph(
         query = query.filter(ProfileFollowEdge.direction == "following")
     elif direction == "followers":
         query = query.filter(ProfileFollowEdge.direction == "follower")
+    needle = (counterpart or "").strip().removeprefix("@").casefold()
+    if needle:
+        query = query.filter(
+            ProfileFollowEdge.counterpart_username_normalized.contains(needle, autoescape=True)
+        )
     if only_removed:
         query = query.filter(ProfileFollowEdge.removed_at.isnot(None))
     elif not include_removed:
         query = query.filter(ProfileFollowEdge.removed_at.is_(None))
 
     total = query.count()
+    # The opposite direction can be hundreds of rows away or filtered out
+    # entirely. Resolve it within this profile's own observations, before
+    # pagination, without a second request for every visible counterpart.
+    reverse = aliased(ProfileFollowEdge)
+    mutual = db.query(reverse.id).filter(
+        reverse.profile_id == ProfileFollowEdge.profile_id,
+        reverse.counterpart_username_normalized == ProfileFollowEdge.counterpart_username_normalized,
+        reverse.direction != ProfileFollowEdge.direction,
+        reverse.removed_at.is_(None),
+    ).exists()
     edges = (
-        query.order_by(
+        query.add_columns(mutual).order_by(
+            *([ProfileFollowEdge.removed_at.desc()] if only_removed else []),
             ProfileFollowEdge.direction.asc(),
             ProfileFollowEdge.position.asc().nulls_last(),
             ProfileFollowEdge.counterpart_username_normalized.asc(),
@@ -90,7 +108,7 @@ def get_profile_follow_graph(
     )
     imported_flags = _imported_profile_flags(
         db,
-        (edge.counterpart_profile_id for edge in edges),
+        (edge.counterpart_profile_id for edge, _ in edges),
     )
 
     return {
@@ -105,13 +123,14 @@ def get_profile_follow_graph(
                 "counterpart_avatar_url": edge.counterpart_avatar_url,
                 "counterpart_profile_url": edge.counterpart_profile_url,
                 "position": edge.position,
+                "is_mutual": edge.removed_at is None and bool(has_reverse),
                 "is_imported_profile": imported_flags.get(
                     edge.counterpart_profile_id, False
                 ),
                 "counterpart_profile_id": edge.counterpart_profile_id,
                 "removed_at": edge.removed_at.isoformat() if edge.removed_at else None,
             }
-            for edge in edges
+            for edge, has_reverse in edges
         ],
         "total": total,
     }
@@ -231,6 +250,7 @@ def get_follow_graph_mutuals(
 
 @router.get("/follow-graph/suggestions")
 def get_follow_graph_suggestions(
+    scope: Optional[str] = Query(default=None, pattern="^(tracked|global)$"),
     limit: int = Query(default=20, ge=1, le=100),
     min_overlap: int = Query(default=2, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -238,7 +258,10 @@ def get_follow_graph_suggestions(
 ):
     """Suggest counterparts followed by several of the caller's profiles."""
 
-    scoped = accessible_profiles(db, user)
+    scoped = [
+        profile for profile in scoped_profiles(db, user, scope)
+        if profile.is_active and profile.scraping_status == "completed"
+    ]
     scoped_ids = [profile.id for profile in scoped]
     scoped_username_by_id = {profile.id: profile.username for profile in scoped}
     scoped_normalized = {profile.username.casefold() for profile in scoped}

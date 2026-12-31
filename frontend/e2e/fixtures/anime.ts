@@ -19,7 +19,7 @@ export const animeFixture: AnimeData = {
     scores: Array.from({ length: 10 }, (_, i) => ({ score: i + 1, count: i < 5 ? 0 : 10 })),
     formats: ['TV', 'Movie'].map((label) => { const rows = entries.filter(r => r.media_type === label); const rated = rows.filter(r => r.score !== null); return { label, count: rows.length, completed: rows.filter(r => r.status === 'completed').length, rated: rated.length, mean_score: rated.reduce((sum, r) => sum + r.score!, 0) / rated.length }; }),
     years: [{ period: '2025', started: 30, completed: 20 }], months: [{ period: '2025-01', started: 30, completed: 0 }, { period: '2025-02', started: 0, completed: 20 }],
-    dated_completions: 20, undated_completions: 25, dated_starts: 30, duration_sample: 20, median_elapsed_days: 31, same_day_completions: 0, known_queue_remaining: 90, queue_unknown_length: 0, issues: {}, as_of: '2026-10-03',
+    dated_completions: 20, undated_completions: 25, future_completions: 0, dated_starts: 30, duration_sample: 20, median_elapsed_days: 31, same_day_completions: 0, known_queue_remaining: 90, queue_unknown_length: 0, issues: {}, as_of: '2026-10-03',
   },
   history: [{ id: 7, imported_at: '2026-10-02T12:00:00Z', titles: 65 }],
   limitations: ['This is an uploaded snapshot, not a live MAL connection.', 'No runtime, episode diary, genre, studio or community-score data is present.'],

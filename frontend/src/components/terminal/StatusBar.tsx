@@ -27,8 +27,8 @@ export function ScopeSwitch() {
 
 export function Context({ section, scopeInFeature }: { section: SectionDef; scopeInFeature: boolean }) {
   const { effectiveScope } = useAdminScope();
-  const profiles = useScopedProfiles();
   const privateList = section.id === 'anime';
+  const profiles = useScopedProfiles({ enabled: !privateList });
 
   return (
     <div className="spy-context">
@@ -55,8 +55,8 @@ export default function StatusBar({ section }: { section: SectionDef }) {
     window.addEventListener('scroll', update, { passive: true });
     return () => window.removeEventListener('scroll', update);
   }, []);
-  const profiles = useScopedProfiles();
   const privateList = section.id === 'anime';
+  const profiles = useScopedProfiles({ enabled: !privateList });
   return (
     <header ref={bar} className="spy-toolbar">
       <Wordmark />

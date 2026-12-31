@@ -14,13 +14,19 @@ import Rows, { cell } from '../../components/terminal/bodies/Rows';
 import { panelState } from '../../components/terminal/states';
 import { getSection, sectionHref } from '../../components/terminal/sections';
 import { insightsApi, tonightApi, type WatchTogetherCandidate } from '../../services/api';
+import { useAdminScope } from '../../hooks/useAdminScope';
 import type { PickPreferences } from './PickFilters';
 import RecommendationEvaluation from './RecommendationEvaluation';
 
-function availabilityLabel(candidate: WatchTogetherCandidate, region: string, compact = false): string {
-  const offers = candidate.movie.providers;
+function availabilityLabel(candidate: WatchTogetherCandidate, region: string, compact = false, requested?: string): string {
+  const offers = candidate.movie.providers.filter(offer => !requested || offer.type === requested);
   const label = (type: string) => {
-    const names = [...new Set(offers.filter((offer) => offer.type === type).map((offer) => offer.name))];
+    const names = [...new Set(offers.filter(offer => offer.type === type).map(offer => {
+      if (compact || region !== 'ALL' || !offer.regions?.length) return offer.name;
+      const countries = offer.regions.slice(0, 5).join(', ');
+      const more = offer.regions.length - 5;
+      return `${offer.name} [${countries}${more > 0 ? ` +${more}` : ''}]`;
+    }))];
     const limit = compact ? 2 : 5;
     return `${names.slice(0, limit).join(', ')}${names.length > limit ? ` +${names.length - limit} more` : ''}`;
   };
@@ -35,11 +41,12 @@ function availabilityLabel(candidate: WatchTogetherCandidate, region: string, co
 }
 
 function useShortlist(profiles: string[], region: string, preferences: PickPreferences) {
+  const { effectiveScope } = useAdminScope();
   return useQuery({
-    queryKey: ['watch-together', profiles, region, preferences],
+    queryKey: ['watch-together', effectiveScope, profiles, region, preferences],
     queryFn: () =>
-      insightsApi.getWatchTogether(profiles, { mode: 'watchlist_overlap', region, ...preferences }),
-    enabled: profiles.length >= 2,
+      insightsApi.getWatchTogether(profiles, { scope: effectiveScope, region, ...preferences }),
+    enabled: profiles.length >= 2 && (preferences.mode !== 'list_mission' || Boolean(preferences.listId)),
     staleTime: 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -62,6 +69,7 @@ export default function PicksTab({
   pickHref,
   preferences,
   resetHref,
+  listsHref,
 }: {
   profiles: string[];
   region: string;
@@ -70,13 +78,15 @@ export default function PicksTab({
   pickHref: (title: string) => string;
   preferences: PickPreferences;
   resetHref: string;
+  listsHref: string;
 }) {
   const ready = profiles.length >= 2;
+  const { effectiveScope } = useAdminScope();
 
   const shortlistQuery = useShortlist(profiles, region, preferences);
 
   const blindSpotsQuery = useQuery({
-    queryKey: ['tonight-blind-spot-favourites', profiles],
+    queryKey: ['tonight-blind-spot-favourites', effectiveScope, profiles],
     queryFn: () => tonightApi.getBlindSpotFavourites(profiles),
     enabled: ready,
     staleTime: 5 * 60 * 1000,
@@ -85,7 +95,26 @@ export default function PicksTab({
 
   const candidates = shortlistQuery.data?.recommendations ?? [];
   const summary = shortlistQuery.data?.summary;
-  const hasFilters = Boolean(preferences.maxRuntime || preferences.genre || preferences.availability || preferences.rewatch === 'unseen');
+  const { mode } = preferences;
+  const list = shortlistQuery.data?.selected_list;
+  const hasFilters = Boolean(preferences.maxRuntime || preferences.genre || preferences.availability ||
+    (mode !== 'unseen_pick' && preferences.rewatch === 'unseen'));
+  const description = {
+    watchlist_overlap: 'Ranked across the selected group’s watchlists with equal influence per person.',
+    unseen_pick: 'Start with the group’s queues and films watched by other completed profiles available to this account. Only outside profiles supply ratings.',
+    collective_blind_spots: 'Exactly one member has logged the film and either liked it or rated it at least 4★.',
+    list_mission: 'From the selected public list, rank films that at least one member has yet to log.',
+  }[mode];
+  const rewatchNote = mode === 'collective_blind_spots' ? '' : preferences.rewatch === 'unseen'
+    ? ' Only films nobody in the group has logged are included.' : ' SEEN counts members who would be rewatching.';
+  const scoreNote = {
+    watchlist_overlap: 'The score ranks evidence held for this group.',
+    unseen_pick: 'The score uses watchlist demand (40%), unseen share (25%), outside ratings (25%) and up to five outside ratings as evidence (10%).',
+    collective_blind_spots: 'The score weights the viewer’s rating (45%), like (20%), unseen share (25%) and watchlist demand (10%). A like without a rating earns 36 of the 45 rating points.',
+    list_mission: list?.is_ranked
+      ? 'The score uses list position (35%), unseen share (30%), watchlist demand (20%) and ratings (15%).'
+      : 'This list is unordered. The score uses unseen share (46%), watchlist demand (31%) and ratings (23%).',
+  }[mode];
   const coverageMessages = [...new Set([
     ...(shortlistQuery.data?.coverage.blockers ?? []),
     ...(shortlistQuery.data?.coverage.warnings ?? []),
@@ -93,17 +122,39 @@ export default function PicksTab({
   // The explanation unpacks whichever row was chosen, defaulting to the top.
   // Heading it "why this ranked first" for a row the reader clicked was the
   // old panel's one dishonest sentence.
-  const top =
+  const selectedPick =
     candidates.find(
       (candidate) => String(candidate.movie.movie_id) === pick,
     ) ?? candidates.find(
       (candidate) => candidate.movie.title.toLowerCase() === (pick ?? '').toLowerCase(),
-    ) ?? candidates[0];
+    );
+  const top = selectedPick ?? candidates[0];
 
   const needsTwo = {
     title: 'Two people are needed',
-    body: 'A group pick is a film that suits more than one person. With one profile in the room there is nothing to reconcile.',
+    body: 'Choose two or more available profiles above to see a group pick.',
     cta: { label: 'CHOOSE WHO TO MONITOR', href: sectionHref('data', 'profiles') },
+  };
+  const empty = !ready ? needsTwo : mode === 'list_mission' && !preferences.listId ? {
+    title: 'Choose a public list',
+    body: 'Select a list from the group’s imported public lists to rank the remaining films.',
+  } : hasFilters ? {
+    title: 'No films match these filters',
+    body: 'Try a longer runtime, another genre or another watch option. Missing data may also limit matches.',
+    cta: { label: 'CLEAR FILTERS', href: resetHref },
+  } : mode === 'list_mission' ? {
+    title: 'No remaining films in this list',
+    body: 'Every imported entry has a recorded watch by everyone selected, or the list has no imported entries.',
+  } : mode === 'unseen_pick' ? {
+    title: 'No unseen discoveries',
+    body: 'No film in the available queues or other profiles’ film histories is new to the entire group.',
+  } : mode === 'collective_blind_spots' ? {
+    title: 'No unshared recommendation',
+    body: 'Try a different group or look for a film on a public list.',
+  } : {
+    title: 'Nothing on the selected watchlists yet',
+    body: 'No watchlist entries are available for these profiles. Check the coverage notes for missing imports.',
+    cta: { label: 'CHECK WATCHLIST COVERAGE', href: sectionHref('data', 'missing') },
   };
 
   return (
@@ -123,9 +174,9 @@ export default function PicksTab({
       </div>}
       <Panel
         title="TONIGHT'S SHORTLIST"
-        src="watchlist_items × profile_films × ratings"
+        src={mode === 'list_mission' ? 'public list · film state · diary' : 'watchlists · film state · diary'}
         wide
-        blurb={`Ranked across the selected group's watchlists, with equal influence per person. ${preferences.rewatch === 'unseen' ? 'Only films nobody in the group has logged are included.' : 'Rewatches are welcome; SEEN tells you how many people would be rewatching.'}`}
+        blurb={description + rewatchNote}
         // Counted from the rows actually rendered rather than from the
         // server's summary. A header claiming more candidates than the table
         // below it holds is the one thing this panel must never do, and
@@ -177,6 +228,12 @@ export default function PicksTab({
             : ` Every ranked candidate is rendered below — the count above is the length of this table, not a larger set it was cut from.`)
         }
       >
+        {mode === 'list_mission' && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-term-rule px-3 font-term-sans text-sm">
+          {list && <strong className="min-w-0 break-words">{list.name} · @{list.owner} · {list.is_ranked ? 'ranked' : 'unordered'}</strong>}
+          <Link className="inline-flex min-h-11 items-center text-term-accent" href={listsHref}>
+            {list ? 'Change public list' : 'Browse public lists'}
+          </Link>
+        </div>}
         {coverageMessages.length ? (
           <div role="status" className="border-b border-term-rule px-[10px] py-3 font-term-sans text-t11 text-term-ink3">
             <strong className="text-term-accent">Some recommendations have limited evidence</strong>
@@ -188,26 +245,12 @@ export default function PicksTab({
           error: shortlistQuery.error,
           isEmpty: !ready || candidates.length === 0,
           severity: 'fatal',
-          errorTitle: 'Group picks could not be loaded',
-          errorBody:
-            'The request failed. Adjust the selection or the region and try again — the message from the API is shown rather than an empty result.',
+          errorTitle: mode === 'list_mission' ? 'List picks could not be loaded' : 'Group picks could not be loaded',
+          errorBody: mode === 'list_mission'
+            ? 'Check that the list is public and its owner is in the selected group, or browse another list.'
+            : 'Try again or adjust the selection and region.',
           onRetry: () => shortlistQuery.refetch(),
-          empty: ready
-            ? hasFilters ? {
-                title: 'No films match these filters',
-                body: 'Try a longer runtime, another genre or watch option, or allow rewatches. Missing data may also limit the matches; check the coverage notes above.',
-                cta: { label: 'CLEAR FILTERS', href: resetHref },
-              } : {
-                title: 'Nothing on the selected watchlists yet',
-                // This mode ranks whatever is queued -- it never filters to
-                // films nobody has seen, and the region only decides where a
-                // film can be watched, not whether it is listed. Saying
-                // otherwise sent people to change a control that could not
-                // help.
-                body: 'This ranks films somebody in the room has queued, seen or not. Nobody in the selection has a watchlist entry we hold, so there is nothing to rank.',
-                cta: { label: 'CHECK WATCHLIST COVERAGE', href: sectionHref('data', 'missing') },
-              }
-            : needsTwo,
+          empty,
         }) ?? (
           <Rows
             columns="minmax(0,1.4fr) 54px 62px 52px 52px minmax(0,1.1fr)"
@@ -226,7 +269,7 @@ export default function PicksTab({
               // real answers to "where can we watch this" but they are not
               // the same answer, and the panel used to merge them silently.
               return {
-                href: pickHref(String(candidate.movie.movie_id ?? candidate.movie.title)),
+                href: pickHref(String(candidate.movie.movie_id ?? candidate.movie.title)) + '#pick-reason',
                 cells: [
                   cell(
                     candidate.movie.year
@@ -260,7 +303,7 @@ export default function PicksTab({
                   // "Not carried in this region" -- never "not streamable
                   // anywhere", which the provider feed cannot tell us.
                   cell(
-                    availabilityLabel(candidate, region, true),
+                    availabilityLabel(candidate, region, true, preferences.availability),
                     {
                       font: 's',
                       size: '10px',
@@ -310,6 +353,9 @@ export default function PicksTab({
         }
       >
         <div id="pick-reason" tabIndex={-1} className="scroll-mt-64" />
+        {pick && !selectedPick && top && <p role="status" className="px-3 font-term-sans text-sm text-term-accent">
+          The linked pick is outside this shortlist. Showing the top match instead.
+        </p>}
         {panelState({
           isLoading: shortlistQuery.isLoading,
           error: shortlistQuery.error,
@@ -327,7 +373,7 @@ export default function PicksTab({
                 label: `${top!.on_watchlist_by.length} of ${profiles.length} already want it`,
                 text: top!.on_watchlist_by.length
                   ? `Queued by ${top!.on_watchlist_by.map((name) => `@${name}`).join(', ')}.`
-                  : 'Nobody has it queued — it is here on the strength of who has not seen it rather than who asked for it.',
+                  : 'No current watchlist entry was found for the selected group.',
               },
               {
                 label: `${top!.watched_by.length} in the room have seen it`,
@@ -353,7 +399,7 @@ export default function PicksTab({
                 label: 'How the group score works',
                 text: top!.score_breakdown
                   ? `Shared watchlists: ${top!.score_breakdown.watchlist}/40; new to the group: ${top!.score_breakdown.unseen}/25; balanced ratings: ${top!.score_breakdown.ratings}/25; rating evidence: ${top!.score_breakdown.evidence}/10. ${top!.score_breakdown.rated_members} of ${top!.score_breakdown.members} people have rated it. Every person counts equally; unknown ratings are neutral, and the lowest member rating tempers the average. This is a transparent ranking heuristic, not a prediction of everyone's taste.`
-                  : 'The score ranks evidence held for this group; it is not a predicted star rating.',
+                  : scoreNote,
               },
               {
                 label: 'How sure the fit is',
@@ -370,7 +416,7 @@ export default function PicksTab({
 
       <Panel
         title="FAVOURITES NOBODY ELSE HAS SEEN"
-        src="ratings × profile_films absence"
+        src="ratings · film state · active diary"
         blurb="A top rating from one person that nobody else in the room has logged. These are separate discoveries, not filtered shortlist results."
         caveat={blindSpotsQuery.data?.caveat}
       >

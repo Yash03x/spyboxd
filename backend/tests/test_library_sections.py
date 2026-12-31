@@ -31,6 +31,7 @@ from database.models import (
     ProfileFeedState,
     ProfileFilm,
     ProfileSync,
+    Rating,
     Review,
     SyncDataset,
     WatchEvent,
@@ -84,6 +85,7 @@ TABLES = (
     MovieEnrichment.__table__,
     MovieWatchProvider.__table__,
     ProfileFilm.__table__,
+    Rating.__table__,
     WatchEvent.__table__,
     WatchlistItem.__table__,
     MovieList.__table__,
@@ -273,6 +275,13 @@ def test_a_runtime_band_nobody_queued_has_no_ratio(database: Session) -> None:
     assert band["watched"] == 1
     assert band["queued"] == 0
     assert band["ratio"] is None
+
+
+def test_metadata_coverage_distinguishes_one_unmatched_film_from_an_empty_library(database: Session) -> None:
+    viewer = _profile(database, "viewer")
+    assert "Nothing imported" in build_keywords(database, [viewer])["caveat"]
+    _film(database, viewer, _movie(database, "Alone", enrich=False))
+    assert "0 of 1 distinct film (0%)" in build_keywords(database, [viewer])["caveat"]
 
 
 def test_a_single_film_is_not_a_series(database: Session) -> None:
@@ -467,7 +476,30 @@ def test_a_profile_with_no_lists_is_named_rather_than_ranked_last(database: Sess
     entry = build_list_cadence(database, [viewer])["profiles"][0]
 
     assert entry["lists"] == 0
-    assert entry["read"] == "Never made one"
+    assert entry["read"] == "No lists observed"
+    assert entry["last_edit_days"] is None
+
+
+def test_list_cadence_uses_valid_source_edit_days_even_after_recent_imports(database: Session) -> None:
+    now = datetime.now(timezone.utc)
+    old = _profile(database, "old")
+    missing = _profile(database, "missing")
+    future = _profile(database, "future")
+    database.add_all([
+        MovieList(profile_id=old.id, name="Past", updated_date=now.date() - timedelta(days=390), updated_at=now),
+        MovieList(profile_id=old.id, name="Bad date", updated_date=now.date() + timedelta(days=5), updated_at=now),
+        MovieList(profile_id=old.id, name="Removed", updated_date=now.date(), removed_at=now),
+        MovieList(profile_id=missing.id, name="No date", updated_at=now),
+        MovieList(profile_id=future.id, name="Future", updated_date=now.date() + timedelta(days=5), updated_at=now),
+    ])
+    database.commit()
+    cadence = build_list_cadence(database, [old, missing, future])
+    entries = {row["username"]: row for row in cadence["profiles"]}
+    assert entries["old"]["last_edit_days"] == 390
+    assert entries["old"]["lists"] == 2
+    for name in ("missing", "future"):
+        assert entries[name]["last_edit_days"] is None
+        assert entries[name]["read"] == "No valid edit date"
 
 
 def test_availability_reports_staleness_and_claims_no_countdown(database: Session) -> None:

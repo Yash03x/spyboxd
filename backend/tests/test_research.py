@@ -183,3 +183,56 @@ def test_exact_film_id_disambiguates_identical_titles_and_applies_to_both_period
     assert result['groups'][0]['previous']['watches'] == 1
     assert [row['event_id'] for row in result['evidence']['rows']] == [2]
     assert run(service, movie_id=100)['evidence']['total'] == 0
+
+
+def test_monthly_rates_use_inclusive_days_inside_each_month_and_all_selected_people(research):
+    service, add, *_ = research
+    add(1, 1, day='2024-01-31')
+    add(2, 2, day='2024-02-29')
+    add(3, 1, day='2024-03-01')
+    result = build_research(service, ['alpha', 'bravo', 'charlie'],
+                            start=date(2024, 1, 31), end=date(2024, 3, 2))
+    monthly = result['groups'][0]['monthly']
+    assert [row['watches_per_member_30_days'] for row in monthly] == [10, 0.345, 5]
+    assert [row['days'] for row in monthly] == [1, 29, 2]
+    assert [row['partial'] for row in monthly] == [True, False, True]
+    assert monthly[0]['from'] == monthly[0]['to'] == '2024-01-31'
+    assert monthly[2]['to'] == '2024-03-02'
+
+
+def test_blank_groups_never_expand_to_the_whole_available_catalogue(research):
+    service, *_ = research
+    for group in ([], ['  ']):
+        with pytest.raises(InsightRequestError):
+            build_research(service, group)
+        with pytest.raises(InsightRequestError):
+            evaluate_recommendations(service, group)
+    with pytest.raises(InsightRequestError):
+        run(service, comparison=[' '])
+
+
+def test_log_date_fallback_count_is_specific_to_each_filtered_group_and_period(research):
+    service, add, *_ = research
+    add(1, 1, day='2024-12-28', logged='2025-01-02')
+    add(2, 2, day='2025-01-02')
+    add(3, 2, day='2024-12-28')
+    add(4, 1, day='2024-12-28', title='Other')
+    result = run(service, basis='logged', search='Film', comparison=['alpha'])
+    a, b = result['groups']
+    assert a['current']['watch_date_fallbacks'] == a['previous']['watch_date_fallbacks'] == 1
+    assert b['current']['watch_date_fallbacks'] == 0
+    assert run(service)['groups'][0]['current']['watch_date_fallbacks'] == 0
+
+
+def test_export_revision_tracks_edits_outside_the_page_even_if_counts_stay_the_same(research):
+    service, add, events, _ = research
+    add(1, 1)
+    add(2, 2)
+    first = run(service, limit=1)['evidence']
+    assert run(service, limit=1, offset=1)['evidence']['revision'] == first['revision']
+    events[1] = replace(events[1], rating=1)
+    changed = run(service, limit=1)['evidence']
+    assert changed['total'] == first['total']
+    assert changed['rows'] == first['rows']
+    assert changed['revision'] != first['revision']
+    assert run(service, comparison=['alpha'])['evidence']['revision'] != changed['revision']

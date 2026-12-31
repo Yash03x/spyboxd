@@ -92,6 +92,7 @@ EXCLUDED: Dict[str, str] = {
     # script's idea of an identity rather than production's.
     "film_artwork.attach_event_artwork": "decorates already-authorized signal feeds, not a standalone builder; batched lookup tested with scoped events",
     "profile_access.accessible_profiles": "needs a real Clerk identity; covered by the auth canary",
+    "profile_access.scoped_profiles": "resolves a Clerk user's admin scope, covered by the comparison and recommendation route tests",
     "profile_access.tracked_profiles": "needs a real Clerk identity; covered by the auth canary",
     "profile_access.list_profile_catalog": "needs a real Clerk identity; covered by the auth canary",
     "profile_access.authorize_profile_usernames": "authorisation path; covered by the auth canary",
