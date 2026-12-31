@@ -19,6 +19,7 @@ import { toCsv } from '../../lib/csv';
 import { AnimeTaste, AnimeDiscover } from './AnimeTaste';
 import AnimeHistory from './AnimeHistory';
 import AnimeSyncControls from './AnimeSyncControls';
+import { loadedSnapshotId, refreshAfterAnimeWrite, useAnimeSession } from './animeUpdates';
 
 const CONTROL = 'min-h-10 min-w-0 max-w-full rounded border border-term-rule bg-term-bg px-2 py-2 text-t115 text-term-ink';
 const BUTTON = 'min-h-10 rounded border border-term-rule px-3 py-2 text-t11 text-term-accent disabled:opacity-50';
@@ -304,7 +305,8 @@ function Library({ data, pending, href }: { data?: AnimeData; pending: ReactNode
 
 export default function AnimeWorkspace() {
   const params = useSearchParams();
-  const { userId, isSignedIn } = useAuth();
+  const { userId, sessionId, isSignedIn } = useAuth();
+  const session = useAnimeSession(userId, sessionId);
   const queryClient = useQueryClient();
   const section = getSection('anime');
   const tab = getTab(section, params.get('tab'));
@@ -320,19 +322,23 @@ export default function AnimeWorkspace() {
   const href = (values: Record<string, string | number | null>) => animeHref(values, snapshotId ? String(snapshotId) : null);
   const pending = panelState({ isLoading: query.isLoading, error: query.error, isEmpty: !data, onRetry: () => query.refetch(), errorBody: 'Your previous imports have not been changed. Retry the private Anime data request.', empty: { title: 'Bring your anime list into focus', body: 'Use Import MAL export above to upload your .xml or .xml.gz file. It stays private to your signed-in account.' } });
   async function upload(file: File) {
+    const origin = session.current;
+    if (!origin) return;
+    const startUrl = window.location.href;
     setUploadError(''); setMessage('');
     if (!/\.xml(?:\.gz)?$/i.test(file.name) || file.size > 4 * 1024 * 1024 || file.size === 0) { setUploadError('Choose a non-empty MAL .xml or .xml.gz export up to 4 MiB.'); return; }
     setUploading(true);
     try {
       const result = await importAnime(file);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['personal-anime', userId] }),
-        queryClient.invalidateQueries({ queryKey: ['personal-anime-sync', userId] }),
-      ]);
-      window.history.pushState(null, '', '/anime?tab=overview');
+      const active = await refreshAfterAnimeWrite(queryClient, origin, { refreshList: true });
+      if (!active) return;
+      if (window.location.href === startUrl) window.history.pushState(null, '', '/anime?tab=overview');
       setMessage(result.message);
-    } catch (error) { setUploadError(error instanceof Error ? error.message : 'Import failed. Your previous snapshot is unchanged.'); }
-    finally { setUploading(false); if (input.current) input.current.value = ''; }
+    } catch (error) {
+      if (!origin.signal.aborted) setUploadError(error instanceof Error ? error.message : 'Import failed. Your previous snapshot is unchanged.');
+    } finally {
+      if (!origin.signal.aborted) setUploading(false);
+    }
   }
   const controls = <div className="mx-[var(--gutter)] mt-4 rounded-lg bg-term-panel p-4 font-term-sans">
     <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="m-0 break-all text-t115 font-semibold text-term-ink">{data ? `${data.snapshot.username} · ${count(data.summary.total, 'title')}` : 'Your private MyAnimeList workspace'}</p><p className="m-0 mt-1 text-t105 text-term-muted">{data ? `${data.snapshot.source === 'MAL API' ? 'MAL API snapshot saved' : 'XML imported'} ${when(data.snapshot.imported_at)}${snapshotId ? ' · viewing a saved snapshot' : ''}` : 'Upload a MAL anime export. No MAL password or API key needed.'}</p></div>
@@ -350,8 +356,10 @@ export default function AnimeWorkspace() {
       </p> : null}
     {data?.metadata_coverage ? <p className="mb-0 mt-2 text-t105 text-term-muted">Metadata: {data.metadata_coverage.enriched} / {count(data.metadata_coverage.total, 'title')} · {data.metadata_coverage.stale} stale. <button className="min-h-8 px-2 text-term-accent disabled:opacity-50" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh insights</button></p> : null}
     <details className="mt-1 text-t105 text-term-muted"><summary className="cursor-pointer py-2 text-term-accent">Privacy & catalogue sources</summary><p className="mt-1">Snapshots are saved for your account only, separate from group statistics. Catalogue providers receive public title IDs, never your scores, watch history or XML. Opt-in MAL sync sends your imported username to MAL to read that public list; it never modifies your MAL account.</p>{data?.metadata_coverage?.latest_fetched_at ? <p>Latest catalogue fetch: {when(data.metadata_coverage.latest_fetched_at)}. This is not a personal-list refresh date. Catalogue source: {data.metadata_coverage.source}.</p> : null}</details>
-    <AnimeSyncControls ownerId={isSignedIn ? userId : null}
-      latestLoaded={data ? data.history[0]?.id ?? data.snapshot.id : query.isSuccess ? null : undefined} />
+    {/* Uploads already refresh both queries. A failed background read keeps
+        its previous ID so a later status check can still retry. */}
+    <AnimeSyncControls ownerId={isSignedIn ? userId : null} sessionId={sessionId}
+      latestLoaded={uploading ? undefined : loadedSnapshotId(query.data, snapshotId)} />
     {message ? <p role="status" className="mb-0 mt-2 text-t11 text-term-accent">{message}</p> : null}
     {uploadError ? <p role="alert" className="mb-0 mt-2 text-t11 text-term-accent">{uploadError}</p> : null}
   </div>;

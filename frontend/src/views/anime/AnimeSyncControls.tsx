@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { getAnimeSync, setAnimeSync, syncAnime } from '../../services/animeApi';
+import { refreshAfterAnimeWrite, refreshAnimeLists, useAnimeSession } from './animeUpdates';
 
 const BUTTON = 'min-h-10 rounded border border-term-rule px-3 py-2 text-t11 text-term-accent disabled:opacity-50';
 function statusInterval(retryAt?: string | null) {
@@ -10,10 +11,12 @@ function statusInterval(retryAt?: string | null) {
   return remaining > 0 ? Math.min(60_000, remaining + 500) : 60_000;
 }
 
-export default function AnimeSyncControls({ ownerId, latestLoaded }: {
+export default function AnimeSyncControls({ ownerId, sessionId, latestLoaded }: {
   ownerId: string | null | undefined;
+  sessionId: string | null | undefined;
   latestLoaded: number | null | undefined;
 }) {
+  const session = useAnimeSession(ownerId, sessionId);
   const client = useQueryClient();
   const key = ['personal-anime-sync', ownerId];
   const query = useQuery({
@@ -26,27 +29,39 @@ export default function AnimeSyncControls({ ownerId, latestLoaded }: {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const refreshed = useRef<number | null>(null);
+  const statusUpdatedAt = query.dataUpdatedAt;
+  const attemptedAt = useRef<number | null>(null);
   useEffect(() => {
-    // A worker or another tab may have completed an import since this tab
-    // loaded. Refresh the active view once, keeping any selected snapshot ID.
+    // Try once per status check. If a stale read still comes back, the next
+    // poll can retry without a tight loop or treating a request as a success.
     if (busy || !ownerId || !newest || latestLoaded === undefined ||
-        newest <= (latestLoaded ?? 0) || refreshed.current === newest) return;
-    refreshed.current = newest;
-    void client.invalidateQueries({ queryKey: ['personal-anime', ownerId] }, { cancelRefetch: false });
-  }, [busy, client, latestLoaded, newest, ownerId]);
+        newest <= (latestLoaded ?? 0) || attemptedAt.current === statusUpdatedAt) return;
+    attemptedAt.current = statusUpdatedAt;
+    void refreshAnimeLists(client, ownerId);
+  }, [busy, client, latestLoaded, newest, ownerId, statusUpdatedAt]);
   async function act(action: 'sync' | 'toggle') {
+    const origin = session.current;
+    if (!origin) return;
     setBusy(true); setNotice(''); setError('');
     try {
       if (action === 'sync') {
-        const result = await syncAnime(); client.setQueryData(key, result); setNotice(result.message);
-        await client.invalidateQueries({ queryKey: ['personal-anime', ownerId] });
+        const result = await syncAnime();
+        if (origin.signal.aborted) return;
+        setNotice(result.message);
+        await refreshAfterAnimeWrite(client, origin, { refreshList: true, status: result });
       } else {
-        const result = await setAnimeSync(!query.data?.enabled); client.setQueryData(key, result);
+        const result = await setAnimeSync(!query.data?.enabled);
+        if (origin.signal.aborted) return;
         setNotice(result.enabled ? 'Automatic sync enabled: your public MAL list will be checked every six hours while this Mac is awake and online.' : 'Automatic MAL sync paused. Saved snapshots are retained.');
+        await refreshAfterAnimeWrite(client, origin, { refreshList: false, status: result });
       }
-    } catch (e) { setError(e instanceof Error ? e.message : 'Sync failed. Existing snapshots are unchanged.'); }
-    finally { setBusy(false); await query.refetch(); }
+    } catch (e) {
+      if (origin.signal.aborted) return;
+      setError(e instanceof Error ? e.message : 'Sync failed. Existing snapshots are unchanged.');
+      await refreshAfterAnimeWrite(client, origin, { refreshList: false });
+    } finally {
+      if (!origin.signal.aborted) setBusy(false);
+    }
   }
   return <details className="mt-2 border-t border-term-rule2 pt-1 text-t105 text-term-muted">
     <summary className="cursor-pointer py-2 text-term-accent">MAL synchronization · {state ? state.configured ? state.enabled ? 'automatic' : 'manual' : 'setup needed' : query.isError ? 'status unavailable' : 'checking'}</summary>

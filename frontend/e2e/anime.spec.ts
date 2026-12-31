@@ -162,6 +162,30 @@ test('a full workspace keeps the selected snapshot and a duplicate returns to th
   await expect(page.getByText('viewing a saved snapshot', { exact: false })).toHaveCount(0);
 });
 
+test('a late XML import does not redirect a reader who left Anime', async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  await page.route('**/api/anime/import?*', async route => {
+    await pending.promise;
+    await route.fulfill({ json: { created: true, imported_snapshot_id: 8, message: 'List imported.' } });
+  });
+  await page.goto('/anime?tab=library');
+  const upload = page.waitForRequest('**/api/anime/import?*');
+  await page.getByLabel('MAL export file').setInputFiles({
+    name: 'fixture.xml', mimeType: 'application/xml', buffer: Buffer.from('synthetic'),
+  });
+  const response = page.waitForResponse('**/api/anime/import?*');
+  try {
+    await upload;
+    await page.getByRole('link', { name: '01 Overview', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  } finally {
+    pending.resolve();
+  }
+  await (await response).finished();
+  await expect(page.getByRole('region', { name: 'Recently watched' })).toBeVisible();
+  await expect(page).toHaveURL(/\/overview(?:\?|$)/);
+});
+
 test('API failures have an honest retry and invalid snapshots do not reveal other accounts', async ({ page }) => {
   await page.route('**/api/anime*', route => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ detail: 'No such snapshot in your Anime workspace.' }) }));
   await page.goto('/anime?anime_snapshot=987');
@@ -445,6 +469,69 @@ test('a newer sync refreshes stale history once, keeps the selected list and res
   await expect(page.getByRole('button', { name: 'Sync MAL now' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Pause automatic MAL sync' })).toBeEnabled();
   expect(requests).toEqual(['7', '7']);
+});
+
+test('a worker update wins over an older refresh of the latest list', async ({ page }) => {
+  const status = Promise.withResolvers<void>();
+  const oldRead = Promise.withResolvers<void>();
+  const latest = { id: 8, imported_at: '2026-10-04T12:00:00Z', titles: 65 };
+  let reads = 0;
+  await page.route('**/api/anime?*', async route => {
+    const read = ++reads;
+    if (read === 2) await oldRead.promise;
+    await route.fulfill({ json: {
+      ...animeFixture,
+      snapshot: read < 3 ? animeFixture.snapshot : { ...animeFixture.snapshot, id: latest.id, imported_at: latest.imported_at },
+      // The history query may see a newer commit than the snapshot query.
+      history: [latest, ...animeFixture.history],
+    } });
+  });
+  await page.route('**/api/anime/sync', async route => {
+    await status.promise;
+    await route.fulfill({ json: { configured: true, enabled: true, latest_snapshot_id: latest.id } });
+  });
+  try {
+    await page.goto('/anime?tab=library', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Refresh insights' }).click();
+    await expect.poll(() => reads).toBe(2);
+    status.resolve();
+    await expect.poll(() => reads).toBe(3);
+  } finally {
+    status.resolve();
+    oldRead.resolve();
+  }
+  await page.getByText('Import history & source fingerprint').click();
+  await expect(page.getByRole('link', { name: /titles · viewing/ })).toHaveAttribute('href', /anime_snapshot=8/);
+  expect(reads).toBe(3);
+});
+
+test('a sync that finishes after sign-out cannot restart a private request', async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  const status = { configured: true, enabled: false, latest_snapshot_id: 7, username: 'anime_fixture' };
+  const afterSignOut: string[] = [];
+  await page.route('**/api/anime/sync', async route => {
+    if (route.request().method() === 'POST') await pending.promise;
+    await route.fulfill({ json: { ...status, created: false, message: 'List checked.' } });
+  });
+  await page.goto('/anime');
+  await page.getByText('MAL synchronization · manual', { exact: true }).click();
+  const started = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/anime/sync'));
+  const response = page.waitForResponse(reply => reply.request().method() === 'POST' && reply.url().endsWith('/api/anime/sync'));
+  try {
+    await page.getByRole('button', { name: 'Sync MAL now', exact: true }).click();
+    await started;
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture:session-ended')));
+    await expect(page.getByRole('heading', { name: 'Your session ended' })).toBeVisible();
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/anime')) afterSignOut.push(request.url());
+    });
+  } finally {
+    pending.resolve();
+  }
+  await (await response).finished();
+  await page.getByRole('link', { name: 'Sign in again' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(afterSignOut).toEqual([]);
 });
 
 test('MAL sync controls enable, refresh, pause and preserve errors honestly', async ({ page }) => {
