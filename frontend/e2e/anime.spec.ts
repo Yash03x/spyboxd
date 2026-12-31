@@ -80,7 +80,7 @@ test('future completions reconcile with the library, original dates and CSV', as
   await page.goto('/anime?tab=timeline');
   await page.getByRole('link', { name: 'Inspect future finish dates →' }).click();
   await expect(page.getByLabel('Completion year')).toHaveValue('future');
-  await expect(page.getByText('1–1 of 1 titles', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 matching title', { exact: true })).toBeVisible();
   const table = page.getByRole('region', { name: 'Anime results table' });
   await expect(table).toContainText('MAL 21 · Future date');
   await expect(table).toContainText(future);
@@ -115,7 +115,7 @@ test('library paginates, searches and exports every matching row safely', async 
   await expect(page.getByRole('status').filter({ hasText: 'Exported all 65' })).toBeVisible();
   await page.getByLabel('Title or MAL ID').fill('65');
   await page.getByRole('button', { name: 'Apply filters' }).click();
-  await expect(page.getByText('1–1 of 1 titles', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 matching title', { exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.has('anime_page')).toBe(false);
   await page.getByLabel('Title or MAL ID').fill('no such title');
   await page.getByRole('button', { name: 'Apply filters' }).click();
@@ -235,7 +235,7 @@ test('backlog picks explain evidence, respect time filters and recover from no m
   await expect(page.getByLabel('Estimated total time')).toHaveValue('');
   await panel.getByRole('link', { name: 'Inspect your list entry →' }).first().click();
   await expect(page).toHaveURL(/tab=library&anime_id=56/);
-  await expect(page.getByText('1–1 of 1 titles', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 matching title', { exact: true })).toBeVisible();
   await expect(page.getByText('Exact title: MAL 56.', { exact: false })).toBeVisible();
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -290,7 +290,7 @@ test('snapshot comparisons show exact before-after evidence, filter and export',
   await expect(page.getByLabel('Later snapshot')).toHaveValue('7');
   await expect(page.getByText('6 → 9', { exact: true })).toBeVisible();
   await page.getByLabel('Change type').selectOption('changed');
-  await expect(page.getByText('1 matching title changes', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 matching title change', { exact: true })).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export changes CSV' }).click();
   const download = await downloadPromise;
@@ -338,7 +338,7 @@ test('changes keep the exact pair, search and page through history and pins with
   await expect(page).toHaveURL(/anime_change_page=1/);
   const search = page.getByLabel('Search changes');
   await search.fill('Harbour 27');
-  await expect(page.getByText('1 matching title changes', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 matching title change', { exact: true })).toBeVisible();
   await expect(page.getByText('Harbour 27 → Fixture Anime 27')).toBeVisible();
   expect(new URL(page.url()).searchParams.has('anime_change_page')).toBe(false);
   await page.goBack();

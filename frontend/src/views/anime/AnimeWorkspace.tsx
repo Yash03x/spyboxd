@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import SectionIntro from '../../components/cinema/SectionIntro';
 import TerminalShell from '../../components/terminal/TerminalShell';
 import Panel from '../../components/terminal/Panel';
+import { count } from '../../components/terminal/plural';
 import PanelCollection from '../../components/terminal/PanelCollection';
 import { getSection, getTab } from '../../components/terminal/sections';
 import { panelState, PanelEmpty } from '../../components/terminal/states';
@@ -31,12 +32,12 @@ function AnimeLink({ row }: { row: AnimeEntry }) {
 }
 
 /** React owns these small, labelled DOM bars; text remains the nonvisual fallback. */
-function BarList({ rows, unit = 'titles' }: { rows: Array<{ label: string; count: number; href?: string }>; unit?: string }) {
+function BarList({ rows }: { rows: Array<{ label: string; count: number; href?: string }> }) {
   const maximum = Math.max(1, ...rows.map((row) => row.count));
   return <ul className="m-0 list-none space-y-3 p-3">{rows.map((row) => <li key={row.label}>
     <div className="mb-1 flex items-baseline justify-between gap-3 font-term-sans text-t115">
       {row.href ? <Link href={row.href} className="min-w-0 break-words py-1 text-term-accent">{row.label}</Link> : <span>{row.label}</span>}
-      <span className="shrink-0 text-term-ink">{format(row.count)} <span className="text-term-muted">{unit}</span></span>
+      <span className="shrink-0 text-term-ink">{format(row.count)} <span className="text-term-muted">{row.count === 1 ? 'title' : 'titles'}</span></span>
     </div>
     <div aria-hidden="true" className="h-1.5 bg-term-rule2"><div className="h-full bg-term-accent" style={{ width: `${row.count / maximum * 100}%` }} /></div>
   </li>)}</ul>;
@@ -59,7 +60,7 @@ function Overview({ data, pending, href }: { data?: AnimeData; pending: ReactNod
     || a.title.localeCompare(b.title)).slice(0, 10) ?? [];
   return <PanelCollection ready={Boolean(data)}>
     <Panel title="YOUR ANIME AT A GLANCE" wide src="Private MAL snapshot · one row per title" blurb="Your own list, on its own scale. Anime stays separate from the film and group statistics." stats={summary ? [{ big: format(summary.total), unit: 'titles on your list' }, { big: format(summary.completed), unit: 'completed' }, { big: format(summary.episodes_watched), unit: 'episodes recorded' }, { big: summary.mean_score?.toFixed(2) ?? '—', unit: 'average / 10' }] : undefined} caveat="Episode progress is summed as recorded, without inferred rewatches or runtime. Separate seasons and specials are separate titles.">
-      {pending ?? <div className={`${TEXT} flex flex-wrap items-center justify-between gap-3`}><p className="m-0">{summary?.completion_percent == null ? 'This snapshot has no titles.' : `${format(summary.completion_percent)}% of your list is completed.`} {format(summary?.rated)} titles have a score.</p><Link className="text-term-accent" href={href({ tab: 'library' })}>Explore every title →</Link></div>}
+      {pending ?? <div className={`${TEXT} flex flex-wrap items-center justify-between gap-3`}><p className="m-0">{summary?.completion_percent == null ? 'This snapshot has no titles.' : `${format(summary.completion_percent)}% of your list is completed.`} {summary && `You scored ${count(summary.rated, 'title')}.`}</p><Link className="text-term-accent" href={href({ tab: 'library' })}>Explore every title →</Link></div>}
     </Panel>
     <Panel title="YOUR LIST, BY STATUS" src="my_status" blurb="Select a status to explore its titles. Bar lengths compare counts, starting at zero.">
       {pending ?? <BarList rows={summary!.statuses.map((row) => ({ ...row, href: href({ tab: 'library', anime_status: row.key }) }))} />}
@@ -108,17 +109,17 @@ function Timeline({ data, pending, href }: { data?: AnimeData; pending: ReactNod
           <tbody>{months.map(row => <tr key={row.period} className="border-t border-term-rule2">
             <th scope="row" className="py-2 font-normal">{row.period}</th>
             <td>{row.started ? <Link className="inline-block min-w-10 py-3 text-term-accent underline"
-              aria-label={`${row.started} starts in ${row.period}`}
+              aria-label={`${count(row.started, 'start')} in ${row.period}`}
               href={href({ tab: 'library', anime_start_month: row.period })}>{row.started}</Link> : 0}</td>
             <td>{row.completed ? <Link className="inline-block min-w-10 py-3 text-term-accent underline"
-              aria-label={`${row.completed} completions in ${row.period}`}
+              aria-label={`${count(row.completed, 'completion')} in ${row.period}`}
               href={href({ tab: 'library', anime_finish_month: row.period })}>{row.completed}</Link> : 0}</td>
           </tr>)}</tbody>
         </table>
       </div> : <PanelEmpty title="No complete dates" body="This chart needs at least one full start or finish date." />)}
     </Panel>
     <Panel title="START TO FINISH, HONESTLY" src="finished_date − started_date" blurb="Elapsed calendar days among completed titles with both dates, excluding reversed or future dates." stats={summary ? [{ big: format(summary.median_elapsed_days), unit: 'median elapsed days' }, { big: format(summary.duration_sample), unit: 'eligible titles' }, { big: format(summary.same_day_completions), unit: 'same-day start and finish' }] : undefined} caveat="These spans include breaks and idle time. Same-day dates do not establish a binge, watch duration or viewing streak.">
-      {pending ?? <div className={TEXT}><p>Start dates are usable for {format(summary!.dated_starts)} of {format(summary!.total)} titles. Finish dates are usable for {format(summary!.dated_completions)} of {format(summary!.completed)} completed titles.</p><Link className="text-term-accent" href={href({ tab: 'library', anime_year: 'undated' })}>Inspect completed titles missing full finish dates →</Link>
+      {pending ?? <div className={TEXT}><p>Start dates are usable for {format(summary!.dated_starts)} of {count(summary!.total, 'title')}. Finish dates are usable for {format(summary!.dated_completions)} of {count(summary!.completed, 'completed title')}.</p><Link className="text-term-accent" href={href({ tab: 'library', anime_year: 'undated' })}>Inspect completed titles missing full finish dates →</Link>
         {summary!.future_completions > 0 ? <Link className="mt-2 block text-term-accent"
           href={href({ tab: 'library', anime_year: 'future' })}>Inspect future finish dates →</Link> : null}
       </div>}
@@ -186,7 +187,9 @@ function Library({ data, pending, href }: { data?: AnimeData; pending: ReactNode
     const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = `spyboxd-anime-${data.snapshot.username}.csv`; anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setExportMessage(`Exported all ${filtered.length} matching titles, not just this page.`);
+    setExportMessage(filtered.length > 50
+      ? `Exported all ${count(filtered.length, 'matching title')} across all pages.`
+      : `Exported ${count(filtered.length, 'matching title')}.`);
   }
   const issues: Record<string, string> = { progress_exceeds_total: 'Progress exceeds total episodes', finish_before_start: 'Finish before start', invalid_date: 'Invalid date', partial_date: 'Partial date', future_date: 'Future date' };
   return <PanelCollection ready={Boolean(data)}>
@@ -242,7 +245,9 @@ function Library({ data, pending, href }: { data?: AnimeData; pending: ReactNode
         </form>
         <div className="flex flex-wrap items-center gap-3 p-3"><button className={BUTTON} disabled={!filtered.length} onClick={exportRows}>Export matching CSV</button><p role="status" className="m-0 text-t11 text-term-muted">{exportMessage || 'CSV includes all matches and the original date strings.'}</p></div>
         <p className="m-0 scroll-mt-36 px-3 pb-3 text-t11 text-term-muted" role="status" ref={range} tabIndex={-1}>
-          {filtered.length ? `${page * 50 + 1}–${Math.min((page + 1) * 50, filtered.length)} of ${filtered.length} titles` : '0 matching titles'}
+          {filtered.length <= 1
+            ? count(filtered.length, 'matching title')
+            : `${page * 50 + 1}–${Math.min((page + 1) * 50, filtered.length)} of ${count(filtered.length, 'title')}`}
         </p>
         {rows.length ? <div role="region" aria-label="Anime results table" tabIndex={0} className="overflow-x-auto">
           <table className="w-full min-w-[720px] border-collapse text-left font-term-sans text-t115">
@@ -289,7 +294,7 @@ function Library({ data, pending, href }: { data?: AnimeData; pending: ReactNode
             SHA-256 ({data!.snapshot.fingerprint_basis ?? (data!.snapshot.source === 'MAL API' ? 'normalized list and predecessor snapshot' : 'decompressed XML')}): {data!.snapshot.sha256}
           </p>
           <p className="text-t11">Your 20 most recent snapshots appear here. If storage fills up, new imports stop and your history stays intact.</p>
-          <ul className="list-disc space-y-2 pl-5">{data!.history.map((row) => <li key={row.id}><Link className="text-term-accent" href={animeHref({ tab: 'library', anime_snapshot: row.id })}>{when(row.imported_at)} · {row.titles} titles{row.id === data!.snapshot.id ? ' · viewing' : ''}</Link></li>)}</ul>
+          <ul className="list-disc space-y-2 pl-5">{data!.history.map((row) => <li key={row.id}><Link className="text-term-accent" href={animeHref({ tab: 'library', anime_snapshot: row.id })}>{when(row.imported_at)} · {count(row.titles, 'title')}{row.id === data!.snapshot.id ? ' · viewing' : ''}</Link></li>)}</ul>
           <Link href="/anime?tab=library" className="text-term-accent">Return to latest list</Link>
         </details>
       </div>}
@@ -330,20 +335,20 @@ export default function AnimeWorkspace() {
     finally { setUploading(false); if (input.current) input.current.value = ''; }
   }
   const controls = <div className="mx-[var(--gutter)] mt-4 rounded-lg bg-term-panel p-4 font-term-sans">
-    <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="m-0 break-all text-t115 font-semibold text-term-ink">{data ? `${data.snapshot.username} · ${format(data.summary.total)} titles` : 'Your private MyAnimeList workspace'}</p><p className="m-0 mt-1 text-t105 text-term-muted">{data ? `${data.snapshot.source === 'MAL API' ? 'MAL API snapshot saved' : 'XML imported'} ${when(data.snapshot.imported_at)}${snapshotId ? ' · viewing a saved snapshot' : ''}` : 'Upload a MAL anime export. No MAL password or API key needed.'}</p></div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="m-0 break-all text-t115 font-semibold text-term-ink">{data ? `${data.snapshot.username} · ${count(data.summary.total, 'title')}` : 'Your private MyAnimeList workspace'}</p><p className="m-0 mt-1 text-t105 text-term-muted">{data ? `${data.snapshot.source === 'MAL API' ? 'MAL API snapshot saved' : 'XML imported'} ${when(data.snapshot.imported_at)}${snapshotId ? ' · viewing a saved snapshot' : ''}` : 'Upload a MAL anime export. No MAL password or API key needed.'}</p></div>
       <input ref={input} type="file" accept=".xml,.xml.gz,application/gzip,text/xml,application/xml" className="sr-only" tabIndex={-1} aria-label="MAL export file" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file); }} disabled={uploading} />
       <button type="button" className={BUTTON} disabled={uploading || !isSignedIn} onClick={() => input.current?.click()}>{uploading ? 'Importing…' : 'Import MAL export'}</button>
     </div>
     {snapshotId ? <Link className="inline-block py-2 text-t11 text-term-accent"
       href={animeHref({ tab: tab.id })}>View latest snapshot →</Link> : null}
     {data && (data.summary.undated_completions > 0 || data.summary.future_completions > 0) ?
-      <p className="mb-0 mt-2 text-t105 text-term-muted">Timeline: {data.summary.dated_completions} / {data.summary.completed} completions dated.{' '}
+      <p className="mb-0 mt-2 text-t105 text-term-muted">Timeline: {data.summary.dated_completions} / {count(data.summary.completed, 'completion')} dated.{' '}
         {data.summary.undated_completions > 0 ? <Link prefetch={false} className="text-term-accent underline underline-offset-2"
           href={href({ tab: 'library', anime_year: 'undated' })}>{data.summary.undated_completions} {data.summary.undated_completions === 1 ? 'lacks' : 'lack'} a full finish date.</Link> : null}{' '}
         {data.summary.future_completions > 0 ? <Link prefetch={false} className="text-term-accent underline underline-offset-2"
           href={href({ tab: 'library', anime_year: 'future' })}>Future finish dates · {data.summary.future_completions}</Link> : null}
       </p> : null}
-    {data?.metadata_coverage ? <p className="mb-0 mt-2 text-t105 text-term-muted">Metadata: {data.metadata_coverage.enriched} / {data.metadata_coverage.total} titles · {data.metadata_coverage.stale} stale. <button className="min-h-8 px-2 text-term-accent disabled:opacity-50" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh insights</button></p> : null}
+    {data?.metadata_coverage ? <p className="mb-0 mt-2 text-t105 text-term-muted">Metadata: {data.metadata_coverage.enriched} / {count(data.metadata_coverage.total, 'title')} · {data.metadata_coverage.stale} stale. <button className="min-h-8 px-2 text-term-accent disabled:opacity-50" disabled={query.isFetching} onClick={() => query.refetch()}>Refresh insights</button></p> : null}
     <details className="mt-1 text-t105 text-term-muted"><summary className="cursor-pointer py-2 text-term-accent">Privacy & catalogue sources</summary><p className="mt-1">Snapshots are saved for your account only, separate from group statistics. Catalogue providers receive public title IDs, never your scores, watch history or XML. Opt-in MAL sync sends your imported username to MAL to read that public list; it never modifies your MAL account.</p>{data?.metadata_coverage?.latest_fetched_at ? <p>Latest catalogue fetch: {when(data.metadata_coverage.latest_fetched_at)}. This is not a personal-list refresh date. Catalogue source: {data.metadata_coverage.source}.</p> : null}</details>
     <AnimeSyncControls ownerId={isSignedIn ? userId : null}
       latestLoaded={data ? data.history[0]?.id ?? data.snapshot.id : query.isSuccess ? null : undefined} />
@@ -352,7 +357,7 @@ export default function AnimeWorkspace() {
   </div>;
   return <TerminalShell section={section} tabId={tab.id} controls={controls}
     feature={tab.id === 'overview' ? <SectionIntro section={section} src="/anime.webp">
-      {data ? `${format(data.summary.completed)} completed · ${format(data.summary.episodes_watched)} episodes recorded · ${format(data.summary.rated)} scored` : 'Your private MyAnimeList collection'}
+      {data ? `${format(data.summary.completed)} completed · ${count(data.summary.episodes_watched, 'episode')} recorded · ${format(data.summary.rated)} scored` : 'Your private MyAnimeList collection'}
     </SectionIntro> : null}>
     {tab.id === 'overview' ? <Overview data={data} pending={pending} href={href} /> : null}
     {tab.id === 'timeline' ? <Timeline data={data} pending={pending} href={href} /> : null}

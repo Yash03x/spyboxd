@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import Panel from '../../components/terminal/Panel';
+import { count } from '../../components/terminal/plural';
 import PanelCollection from '../../components/terminal/PanelCollection';
 import { PanelEmpty, panelState } from '../../components/terminal/states';
 import { compareAnime, type AnimeData, type AnimeEntry } from '../../services/animeApi';
@@ -49,7 +50,7 @@ export default function AnimeHistory({ data, pending, ownerId }: { data?: AnimeD
     : [];
   const options = [...history, ...linked].sort((a, b) => b.id - a.id);
   const snapshotOptions = options.map(row => (
-    <option key={row.id} value={row.id}>#{row.id} · {new Date(row.imported_at).toLocaleString()} · {row.titles} titles</option>
+    <option key={row.id} value={row.id}>#{row.id} · {new Date(row.imported_at).toLocaleString()} · {count(row.titles, 'title')}</option>
   ));
   const selected = (id: number) => options.some(row => row.id === id) ? String(id) : '';
   const rows = useMemo(() => filterAnimeChanges(changes?.changes ?? [], filters), [changes, filters]);
@@ -76,7 +77,8 @@ export default function AnimeHistory({ data, pending, ownerId }: { data?: AnimeD
     const csv = toCsv(['mal_id', 'title', 'change', 'field', 'before', 'after'], rows.flatMap(row => (row.fields.length ? row.fields : ['status', 'score', 'episodes_watched']).map(field => [row.mal_id, row.title, row.kind, LABELS[field] ?? field, value(row.before, field), value(row.after, field)])));
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = `spyboxd-anime-changes-${before}-${after}.csv`; anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000); setExported(`Exported all ${rows.length} matching title changes.`);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setExported(`Exported ${count(rows.length, 'matching title change')}.`);
   }
   return <PanelCollection ready={Boolean(data) && !query.isLoading}
     pinParams={!error && changes ? pair : { anime_before: '', anime_after: '' }}>
@@ -117,7 +119,7 @@ export default function AnimeHistory({ data, pending, ownerId }: { data?: AnimeD
           <button className={BUTTON} disabled={!rows.length} onClick={exportChanges}>Export changes CSV</button>
         </div>
         <p className="my-3 scroll-mt-36 text-term-muted" ref={range} tabIndex={-1} role="status">
-          <span>{rows.length} matching title changes</span>
+          <span>{count(rows.length, 'matching title change')}</span>
           {rows.length > PAGE_SIZE ? ` · Showing ${start + 1}–${Math.min(rows.length, start + PAGE_SIZE)}` : ''}
         </p>
         {rows.length ? <ul className="m-0 list-none p-0">{rows.slice(start, start + PAGE_SIZE).map(row => <li key={row.mal_id} className="border-t border-term-rule2 py-3"><div className="flex flex-wrap items-baseline justify-between gap-2"><strong className="min-w-0 break-words text-term-ink">{row.title}</strong><span className="text-t105 uppercase text-term-muted">MAL {row.mal_id} · {row.kind}</span></div><dl className="my-2">{(row.fields.length ? row.fields : ['status', 'score', 'episodes_watched']).map(field => <div key={field} className="my-1 flex flex-wrap gap-x-3"><dt className="text-term-muted">{LABELS[field] ?? field}</dt><dd className="m-0 min-w-0 break-words">{value(row.before, field)} → {value(row.after, field)}</dd></div>)}</dl><div className="flex gap-4 text-term-accent">{row.before ? <a href={animeHref({ tab: 'library', anime_id: row.mal_id }, String(before))}>Earlier entry →</a> : null}{row.after ? <a href={animeHref({ tab: 'library', anime_id: row.mal_id }, String(after))}>Later entry →</a> : null}</div></li>)}</ul> : <PanelEmpty title={changes?.changes.length ? 'No changes match these filters' : 'No comparable list changes'} body="Clear the filters or choose a different pair of snapshots. No change is also a valid result." />}

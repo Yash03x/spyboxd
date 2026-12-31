@@ -7,6 +7,7 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ChevronDown, List } from 'lucide-react';
 
+import { count as quantity } from '../../components/terminal/plural';
 import { explicitGroup, requestedProfiles } from '../../lib/profileParams';
 import { useAdminScope } from '../../hooks/useAdminScope';
 import { useCurrentUser } from '../../hooks/useCurrentUser';
@@ -246,15 +247,15 @@ export default function Wrapped() {
         </div>
         <footer className={styles.footer}>
           <div>
-            <p>Diary dates · {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. {data.current.rated} rated of {data.current.watches} watches.</p>
+            <p>Diary dates · {group ? quantity(data.group.length, 'profile') : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. {data.current.rated} rated out of {quantity(data.current.watches, 'watch', 'watches')}.</p>
             {data.catalogue?.checkpoint?.status === 'unchanged' && <p>
-              Catalogue unchanged · {count(data.catalogue.checkpoint.checked ?? 0)} distinct films across both years. Missing credits can still exist.
+              Catalogue unchanged · {quantity(data.catalogue.checkpoint.checked ?? 0, 'distinct film')} across both years. Missing credits can still exist.
             </p>}
             <p>Compared with all of {year - 1}. Undated films excluded. <Link href="/data?tab=refreshes">Check coverage</Link></p>
           </div>
         </footer>
         {printing && <div className={styles.print}>
-          <p>Diary dates for {group ? data.group.length + ' profiles' : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. Compared with all of {year - 1}. Undated films excluded.</p>
+          <p>Diary dates for {group ? quantity(data.group.length, 'profile') : '@' + data.subject} · Jan 1 – {date(data.current.through)}, {year}. Compared with all of {year - 1}. Undated films excluded.</p>
           <CatalogueNotice data={data} />
           {chapters.map(c => data.current.watches || c.id === 'stats'
             ? <div key={c.id}><h2>{c.label}</h2><c.View data={data} print /></div> : null)}
