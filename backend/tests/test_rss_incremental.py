@@ -603,6 +603,81 @@ def test_later_feed_revision_updates_known_rating_and_like(database):
     }
 
 
+@pytest.mark.parametrize("session_fixture", ["database", "postgres_rss"])
+@pytest.mark.parametrize("edited", ["like", "rating"])
+def test_feed_revision_does_not_replay_the_other_member_field(request, session_fixture, edited):
+    db = request.getfixturevalue(session_fixture)
+    profile = _seed_authoritative_baseline(db)
+    # The current film can differ from both the old diary and the feed.
+    for record in (db.get(ProfileFilm, 10), db.get(Rating, 10)):
+        record.rating = 4.5
+        record.is_liked = edited == "rating"
+    db.commit()
+    revised = (
+        HEAT_ITEM.replace("Like>No", "Like>Yes")
+        if edited == "like"
+        else HEAT_ITEM.replace("Rating>4.0", "Rating>3.5")
+    )
+    client = FakeSession(FakeResponse(_feed(HEAT_ITEM)), FakeResponse(_feed(revised)))
+    assert poll_profile_feed(db, profile, session=client)["status"] == "unchanged"
+    assert poll_profile_feed(db, profile, session=client)["status"] == "updated"
+
+    db.expire_all()
+    event = db.get(WatchEvent, 10)
+    assert event.rating == (4.0 if edited == "like" else 3.5)
+    assert event.is_liked is (edited == "like")
+    for record in (db.get(ProfileFilm, 10), db.get(Rating, 10)):
+        assert record.rating == (4.5 if edited == "like" else 3.5)
+        assert record.is_liked is True
+    assert profile.avg_rating == db.get(ProfileFilm, 10).rating
+    assert db.query(ProfileDataChange).one().change_type == f"{edited}_changed"
+
+
+def test_stale_seed_values_do_not_replay_after_omission_and_reordering(database):
+    profile = _seed_authoritative_baseline(database)
+    stale = HEAT_ITEM.replace("Rating>4.0", "Rating>1.0").replace("Like>No", "Like>Yes")
+    omitted = stale.replace("<letterboxd:memberRating>1.0</letterboxd:memberRating>", "").replace(
+        "<letterboxd:memberLike>Yes</letterboxd:memberLike>", ""
+    )
+    # The first RSS values disagree with the full snapshot. Later edits
+    # must compare against the previous feed, not the values we retained.
+    for body in (_feed(stale), _feed(ARRIVAL_ITEM, omitted), _feed(stale, ARRIVAL_ITEM)):
+        result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(body)))
+        assert result["status"] in {"updated", "unchanged"}
+        for model in (WatchEvent, ProfileFilm, Rating):
+            assert database.get(model, 10).rating == 4.0
+            assert database.get(model, 10).is_liked is False
+
+    revised = stale.replace("Rating>1.0", "Rating>3.5")
+    result = poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(revised))))
+    assert result["status"] == "updated"
+    for model in (WatchEvent, ProfileFilm, Rating):
+        assert database.get(model, 10).rating == 3.5
+        assert database.get(model, 10).is_liked is False
+
+
+def test_old_feed_manifest_seeds_existing_entries_and_imports_new_viewings(database):
+    profile = _seed_authoritative_baseline(database)
+    stale = HEAT_ITEM.replace("Rating>4.0", "Rating>1.0")
+    poll_profile_feed(database, profile, session=FakeSession(FakeResponse(_feed(stale))))
+    sync = database.query(ProfileSync).filter_by(source_kind="rss_incremental").one()
+    sync.importer_version = "1"
+    sync.manifest = {k: v for k, v in sync.manifest.items() if k != "member_observations"}
+    database.commit()
+
+    revised = stale.replace("Like>No", "Like>Yes")
+    client = FakeSession(
+        FakeResponse(_feed(ARRIVAL_ITEM, revised)),
+        FakeResponse(_feed(ARRIVAL_ITEM, revised.replace("Rating>1.0", "Rating>3.0"))),
+    )
+    assert poll_profile_feed(database, profile, session=client)["watch_events_created"] == 1
+    assert database.get(ProfileFilm, 10).rating == 4.0
+    assert database.get(ProfileFilm, 10).is_liked is False
+    assert poll_profile_feed(database, profile, session=client)["status"] == "updated"
+    assert database.get(ProfileFilm, 10).rating == 3.0
+    assert database.get(ProfileFilm, 10).is_liked is False
+
+
 def test_omitted_feed_rating_never_clears_a_known_rating(database):
     profile = _seed_authoritative_baseline(database)
     instant = datetime(2026, 7, 29, 10, tzinfo=timezone.utc)

@@ -99,6 +99,85 @@ def test_full_snapshot_keeps_same_title_films_separate_through_reordering(reques
         assert sorted(events) == [("9100", "100"), ("9101", "101")]
 
 
+@pytest.mark.parametrize("db_name", ["database", "postgres_rss"])
+def test_resolved_film_aliases_share_current_ratings_likes_and_history(request, db_name, tmp_path):
+    db = request.getfixturevalue(db_name)
+    db.autoflush = False
+    profile = _create_profile(db)
+    # A title-only library, a numeric rating and a slug-only diary entry can
+    # all describe one work. A replay must also keep the same row identities.
+    initial_ids = None
+    for step, stars in enumerate((4.5, 3.0, None)):
+        root = tmp_path / str(step)
+        root.mkdir()
+        (root / "films.csv").write_text("Name,Year,Tags\nFixture,2010,Library\n")
+        (root / "ratings.csv").write_text(
+            "Name,Year,Film_ID,Slug,Rating\n"
+            + (f"Fixture,2010,701,fixture,{stars}\n" if stars else "")
+        )
+        (root / "likes.csv").write_text(
+            "Name,Year,Film_ID,Slug\n" + ("Fixture,2010,701,fixture\n" if stars else "")
+        )
+        (root / "diary.csv").write_text(
+            "Name,Year,Slug,Watched Date,Rating,Tags\nFixture,2010,fixture,2024-01-02,2.5,diary\n"
+        )
+        (root / "reviews.csv").write_text(
+            "Name,Year,Film_ID,Slug,Date,Review,Tags\n"
+            'Fixture,2010,701,fixture,2024-01-02,Text,"LIBRARY,review"\n'
+        )
+        _import_bundle(db, profile, root)
+        _import_bundle(db, profile, root)
+
+        movie = db.query(Movie).one()
+        film = db.query(ProfileFilm).one()
+        legacy = db.query(Rating).one()
+        watch = db.query(WatchEvent).filter_by(superseded_at=None).one()
+        ids = (movie.id, film.id, legacy.id, watch.id)
+        if initial_ids is None:
+            initial_ids = ids
+        assert ids == initial_ids
+        assert film.movie_id == legacy.movie_id == watch.movie_id == movie.id
+        assert movie.letterboxd_id == legacy.letterboxd_id == "701"
+        assert legacy.film_slug == "fixture"
+        assert film.rating == legacy.rating == stars
+        assert film.is_liked == legacy.is_liked == bool(stars)
+        assert film.has_review
+        assert film.tags == legacy.tags == ["Library", "diary", "review"]
+        assert watch.rating == 2.5
+        assert film.latest_watched_date == legacy.watched_date == watch.watched_date
+
+
+@pytest.mark.parametrize("db_name", ["database", "postgres_rss"])
+def test_diary_refresh_clears_omitted_dates_without_retiring_library_rows(request, db_name, tmp_path):
+    db = request.getfixturevalue(db_name)
+    profile = _create_profile(db)
+    initial = tmp_path / "initial"
+    films = [_movie("One", 2020, "71", rating=3.5), _movie("Two", 2021, "72", rating=4.0)]
+    _write_full_html_bundle(initial, films=films)
+    _add_diary(initial, [
+        {**film, "Watched Date": "2025-03-02", "Rewatch": "Yes"} for film in films
+    ])
+    _import_bundle(db, profile, initial)
+    assert all(film.rewatch_count == 1 for film in db.query(ProfileFilm))
+
+    for i, data in enumerate(("One,2020,71,2025-03-05\n", "")):
+        root = tmp_path / str(i)
+        root.mkdir()
+        (root / "diary.csv").write_text("Name,Year,Film_ID,Watched Date\n" + data)
+        _import_bundle(db, profile, root)
+        assert db.query(WatchEvent).filter_by(superseded_at=None).count() == 1 - i
+        rows = db.query(ProfileFilm, Rating).join(Rating, Rating.id == ProfileFilm.legacy_rating_id).all()
+        assert len(rows) == 2
+        for film, legacy in rows:
+            keep = legacy.movie_title == "One" and i == 0
+            expected = datetime(2025, 3, 5).date() if keep else None
+            assert film.first_watched_date == film.latest_watched_date == legacy.watched_date == expected
+            assert film.watch_count == int(keep)
+            assert film.rewatch_count == 0 and not legacy.is_rewatch
+            assert film.removed_at is None
+            assert film.rating == legacy.rating == (3.5 if legacy.movie_title == "One" else 4.0)
+
+
 def test_mixed_csv_ids_remain_literal_even_when_a_neighbor_is_blank(database, tmp_path):
     profile = _create_profile(database)
     bundle = tmp_path / "ids"

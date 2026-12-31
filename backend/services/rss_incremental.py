@@ -41,7 +41,7 @@ from services.profile_changes import capture_profile_state, record_profile_chang
 
 
 MAX_RSS_BYTES = 2 * 1024 * 1024
-RSS_IMPORTER_VERSION = "1"
+RSS_IMPORTER_VERSION = "2"
 DEFAULT_INTERVAL_SECONDS = 10 * 60
 DEFAULT_MAX_BACKOFF_SECONDS = 24 * 60 * 60
 DEFAULT_LEASE_SECONDS = 5 * 60
@@ -477,6 +477,28 @@ def _event_entry_key(guid: str) -> str:
     return match.group(1) if match else guid
 
 
+def _observation_key(item: RSSFeedItem) -> str:
+    # A viewing can switch between a watch and a review GUID. Keep the
+    # stable entry identifier out of the persisted sync manifest.
+    return hashlib.sha256(_event_entry_key(item.guid).encode("utf-8")).hexdigest()
+
+
+def _member_observations(
+    items: Sequence[RSSFeedItem], previous: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Remember the last explicit member values in this bounded feed window."""
+    observations = {}
+    for item in items[:250]:
+        key = _observation_key(item)
+        values = previous.get(key, {}).copy()
+        if item.rating is not None:
+            values["rating"] = item.rating
+        if item.is_liked is not None:
+            values["liked"] = item.is_liked
+        observations[key] = values
+    return observations
+
+
 def _has_feed_overlap(db: Session, profile_id: int, items: Sequence[RSSFeedItem]) -> bool:
     tokens = sorted({token for item in items for token in _entry_tokens(item.guid)})
     if not tokens:
@@ -741,6 +763,7 @@ def _upsert_rss_items(
     profile: Profile,
     sync: ProfileSync,
     items: Sequence[RSSFeedItem],
+    previous_observations: Dict[str, Dict[str, Any]],
     initial_seed: bool = False,
 ) -> tuple[Dict[str, int], List[RSSFeedItem]]:
     applied: List[RSSFeedItem] = []
@@ -830,17 +853,24 @@ def _upsert_rss_items(
         # The first successful fetch establishes the rolling RSS cursor. Keep
         # the authoritative snapshot's values for entries it already knew,
         # while still importing genuinely new entries that appeared after it.
-        # Later RSS revisions to a known GUID are applied normally.
+        # Compare member fields with the previous *feed*, which may itself
+        # disagree with the authoritative diary. An unrelated edit must not
+        # copy that stale value to the event, review or current film.
         apply_revision = event_created or not initial_seed
+        previous = previous_observations.get(_observation_key(item))
+        rating_changed = item.rating is not None and (
+            event_created or (previous is not None and item.rating != previous.get("rating"))
+        )
+        like_changed = item.is_liked is not None and (
+            event_created or (previous is not None and item.is_liked != previous.get("liked"))
+        )
         if apply_revision:
             event.watched_date = item.watched_date
-            # An omitted RSS rating is not proof that a previously known film
-            # rating was removed. Only an authoritative full sync may clear it.
-            if item.rating is not None or event_created:
+            if rating_changed:
                 event.rating = item.rating
             if item.is_rewatch is not None or event_created:
                 event.is_rewatch = bool(item.is_rewatch)
-            if item.is_liked is not None or event_created:
+            if like_changed:
                 event.is_liked = bool(item.is_liked)
         event.has_review = bool(event.has_review or item.has_review)
         event.source_entry_id = event.source_entry_id or item.guid
@@ -849,9 +879,9 @@ def _upsert_rss_items(
         event.last_seen_profile_sync_id = sync.id
         db.flush()
         claimed_event_ids.add(event.id)
-        if apply_revision and item.rating is not None:
+        if rating_changed:
             rating_observations.add(event.id)
-        if apply_revision and item.is_liked is not None:
+        if like_changed:
             like_observations.add(event.id)
 
         if item.has_review:
@@ -906,7 +936,7 @@ def _upsert_rss_items(
                 review.published_date = item.watched_date
                 if item.review_text or review_created:
                     review.review_text = item.review_text
-                if item.rating is not None or review_created:
+                if rating_changed or review_created:
                     review.rating = item.rating
             # RSS exposes review prose but no authoritative spoiler flag. Do
             # not infer one from words such as "spoiler" inside the text.
@@ -1408,6 +1438,9 @@ def poll_profile_feed(
         predecessor_id = previous.id if previous else baseline_id
         fingerprint = f"rss:{predecessor_id}:{activity_sha256}"
         previous_items = set(previous_manifest.get("item_sha256", []))
+        # Pre-v2 manifests cannot say which member field changed. Seed their
+        # known entries once, while still applying genuinely new viewings.
+        previous_observations = previous_manifest.get("member_observations", {})
         changed_items = [item for item in items if item.content_sha256 not in previous_items]
         guid_digest = hashlib.sha256(
             "\n".join(item.guid for item in items).encode("utf-8")
@@ -1426,6 +1459,7 @@ def poll_profile_feed(
                 "feed_sha256": body_sha256,
                 "activity_sha256": activity_sha256,
                 "item_sha256": [item.content_sha256 for item in items[:250]],
+                "member_observations": _member_observations(items, previous_observations),
                 "item_guids_sha256": guid_digest,
                 "item_count": len(items),
                 "baseline_profile_sync_id": baseline_id,
@@ -1447,6 +1481,7 @@ def poll_profile_feed(
             profile=profile,
             sync=sync,
             items=changed_items,
+            previous_observations=previous_observations,
             initial_seed=initial_seed,
         )
         stats["items"] = len(items)

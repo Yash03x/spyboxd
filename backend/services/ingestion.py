@@ -169,42 +169,20 @@ def _new_legacy_payload(
     }
 
 
-def _merge_legacy_payload(
-    target: Dict[str, Any],
-    row: Mapping[str, Any],
-    identity: MovieIdentity,
-    *,
-    allow_watched_date: bool,
-) -> None:
-    if not target.get("letterboxd_id") and identity.letterboxd_id:
-        target["letterboxd_id"] = identity.letterboxd_id
-    if not target.get("film_slug") and identity.letterboxd_slug:
-        target["film_slug"] = identity.letterboxd_slug
-    if not target.get("poster_url") and identity.poster_url:
-        target["poster_url"] = identity.poster_url
-    if target.get("rating") is None:
-        target["rating"] = _bounded_rating(first_value(row, ("Rating", "Stars")))
-    if allow_watched_date:
-        watched_date = _diary_watch_date(row)
-        if watched_date and (not target["watched_date"] or watched_date > target["watched_date"]):
-            target["watched_date"] = watched_date
-    target["is_rewatch"] = bool(target.get("is_rewatch")) or parse_boolean(
-        first_value(row, ("Rewatch", "Is_Rewatch", "Is Rewatch"))
-    )
-    target["is_liked"] = bool(target.get("is_liked")) or parse_boolean(
-        first_value(row, ("Liked", "Is_Liked", "Is Liked"))
-    )
-    target["has_review"] = bool(target.get("has_review")) or parse_boolean(
-        first_value(row, ("Has_Review", "Has Review"))
-    )
-    existing_tags = list(target.get("tags") or [])
-    seen_tags = {tag.casefold() for tag in existing_tags}
-    for tag in parse_tags(first_value(row, ("Tags", "Tag"))):
-        if tag.casefold() not in seen_tags:
-            existing_tags.append(tag)
-            seen_tags.add(tag.casefold())
-    target["tags"] = existing_tags
-    # Prefer the current library title and slug over those on older diary rows.
+def _merge_legacy_payload(target: Dict[str, Any], incoming: Dict[str, Any]) -> None:
+    """Combine facts about the same work in source order, before or after resolution."""
+    for field in ("letterboxd_id", "film_slug", "poster_url", "movie_year", "rating"):
+        if target[field] is None:
+            target[field] = incoming[field]
+    watched_date = incoming["watched_date"]
+    if watched_date and (not target["watched_date"] or watched_date > target["watched_date"]):
+        target["watched_date"] = watched_date
+    for field in ("is_rewatch", "is_liked", "has_review"):
+        target[field] = target[field] or incoming[field]
+    if incoming["tags"]:
+        target["tags"] = parse_tags([*target["tags"], *incoming["tags"]])
+    # Retain the current library title and slug, even for an older diary alias.
+    identity = incoming["identity"]
     target["identity"] = _enrich_identity(target["identity"], {
         (identity.normalized_title, identity.release_year): identity
     })
@@ -245,20 +223,13 @@ def _build_legacy_movies(
                 continue
             identity = _enrich_identity(identity, identity_lookup)
             key = identity.canonical_key
-            if key not in movies:
-                movies[key] = _new_legacy_payload(
-                    profile_id,
-                    identity,
-                    row,
-                    allow_watched_date=allow_watched_date,
-                )
+            payload = _new_legacy_payload(
+                profile_id, identity, row, allow_watched_date=allow_watched_date,
+            )
+            if key in movies:
+                _merge_legacy_payload(movies[key], payload)
             else:
-                _merge_legacy_payload(
-                    movies[key],
-                    row,
-                    identity,
-                    allow_watched_date=allow_watched_date,
-                )
+                movies[key] = payload
 
     ingest_frame(getattr(analyzer_profile, "all_films", pd.DataFrame()))
     ingest_frame(getattr(analyzer_profile, "ratings", pd.DataFrame()), derived_ratings=True)
@@ -274,25 +245,6 @@ def _build_legacy_movies(
     # official exports do not include a redundant boolean column.
     ingest_frame(getattr(analyzer_profile, "likes", pd.DataFrame()), force_liked=True)
 
-    # Review tags apply to the reviewed film. Unioning them here makes both
-    # source kinds compute the same film-level tag union: an official export
-    # (whose diary rows lack review-only tags) no longer narrows the
-    # film-level tags an HTML sync previously established. A review confirms
-    # the film was reviewed but never creates a new film on its own.
-    for row in frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())):
-        identity = movie_identity_from_row(row)
-        if identity is None:
-            continue
-        identity = _enrich_identity(identity, identity_lookup)
-        payload = movies.get(identity.canonical_key)
-        if payload is None:
-            continue
-        payload["has_review"] = True
-        review_tags = parse_tags(first_value(row, ("Tags", "Tag")))
-        existing_tags = {tag.casefold() for tag in payload["tags"]}
-        payload["tags"].extend(
-            tag for tag in review_tags if tag.casefold() not in existing_tags
-        )
     return movies
 
 
@@ -465,6 +417,14 @@ def _reconcile_legacy_rows(
             seen_rating_ids.add(rating.id)
         ratings_by_movie_id[movie_id] = rating
 
+    if diary_authoritative and not films_authoritative:
+        # A complete diary can arrive on its own. Losing the last log for
+        # a film clears its timing, not its current rating or membership.
+        for rating in existing_ratings:
+            if rating.id not in seen_rating_ids and rating.removed_at is None:
+                rating.watched_date = None
+                rating.is_rewatch = False
+
     # Only pre-existing IDs participate in removal detection. Assign the
     # newly created IDs and persist changed ratings together.
     db.flush()
@@ -505,7 +465,7 @@ def _reconcile_legacy_rows(
     claimed_review_ids = set()
     review_occurrences: Dict[Tuple[int, Optional[str]], int] = defaultdict(int)
     review_count = 0
-    for row_number, row in enumerate(frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())), start=1):
+    for row in frame_records(getattr(analyzer_profile, "reviews", pd.DataFrame())):
         identity = movie_identity_from_row(row)
         if identity is None:
             continue
@@ -577,6 +537,19 @@ def _reconcile_legacy_rows(
         tags_value = first_value(row, ("Tags", "Tag"))
         if tags_value is not None:
             review.tags = parse_tags(tags_value)
+        # Match by the resolved movie. A review can contribute tags and a
+        # stable ID under a different alias, but cannot create a library row.
+        film = legacy_movies.get(movie.id)
+        if film is not None:
+            film["has_review"] = True
+            if tags_value is not None:
+                film["tags"] = parse_tags([*film["tags"], *review.tags])
+            legacy = ratings_by_movie_id.get(movie.id)
+            if legacy is not None:
+                legacy.letterboxd_id = movie.letterboxd_id or legacy.letterboxd_id
+                legacy.film_slug = legacy.film_slug or movie.letterboxd_slug
+                if tags_authoritative:
+                    legacy.tags = film["tags"]
         db.flush()
         claimed_review_ids.add(review.id)
         review_count += 1
@@ -696,7 +669,7 @@ def _upsert_profile_films(
         values["rewatch_count"] += int(event["is_rewatch"])
         values["is_liked"] = values["is_liked"] or event["is_liked"]
         values["has_review"] = values["has_review"] or event["has_review"]
-        values["tags"] = list(dict.fromkeys([*values["tags"], *event["tags"]]))
+        values["tags"] = parse_tags([*values["tags"], *event["tags"]])
 
     states: Dict[int, Dict[str, Any]] = {}
     for movie_id, payload in legacy_movies.items():
@@ -705,7 +678,7 @@ def _upsert_profile_films(
             "rating": _bounded_rating(payload["rating"]),
             "is_liked": bool(payload["is_liked"]) or bool(values.get("is_liked")),
             "has_review": bool(payload["has_review"]) or bool(values.get("has_review")),
-            "tags": list(dict.fromkeys([*(payload.get("tags") or []), *(values.get("tags") or [])])),
+            "tags": parse_tags([*payload["tags"], *values.get("tags", [])]),
             "dates": values.get("dates", []),
             "watch_count": values.get("watch_count", 0),
             "rewatch_count": values.get("rewatch_count", 0),
@@ -763,9 +736,14 @@ def _upsert_profile_films(
         item.removed_at = None
         result[movie_id] = item
 
-    if all_films_authoritative:
+    if all_films_authoritative or diary_authoritative:
         for movie_id, item in existing.items():
-            if movie_id not in states and item.removed_at is None:
+            if movie_id in states or item.removed_at is not None:
+                continue
+            if diary_authoritative:
+                item.first_watched_date = item.latest_watched_date = None
+                item.watch_count = item.rewatch_count = 0
+            if all_films_authoritative:
                 item.removed_at = now
     db.flush()
     return result, len(states)
@@ -2055,7 +2033,10 @@ def unified_data_loader(analyzer_profile, profile_id: int, db: Session):
         resolver.preload(payload["identity"] for payload in payloads.values())
         for payload in payloads.values():
             movie = resolver.resolve(payload["identity"])
-            legacy_movies.setdefault(movie.id, payload)
+            if movie.id in legacy_movies:
+                _merge_legacy_payload(legacy_movies[movie.id], payload)
+            else:
+                legacy_movies[movie.id] = payload
 
         diary_authoritative = _source_present(analyzer_profile, "diary.csv")
         films_authoritative = _source_present(
