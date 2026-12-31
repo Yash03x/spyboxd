@@ -307,6 +307,9 @@ def _snapshot(profile_count: int = 1) -> dict:
 def _snapshot_meta(as_of: date) -> dict:
     return {
         "format_version": DASHBOARD_SNAPSHOT_FORMAT_VERSION,
+        "group_limit": 6,
+        "top_movies_limit": 10,
+        "profile_sync_total": 0,
         "activity_window_start": "2025-08-01",
         "activity_as_of": as_of.isoformat(),
     }
@@ -350,6 +353,50 @@ def test_dashboard_cache_reuses_matching_metadata(database, monkeypatch):
     monkeypatch.setattr(repository, "refresh_dashboard_analytics_snapshot", unexpected_refresh)
 
     assert repository.get_dashboard_analytics_snapshot(now=now) == cached
+
+
+@pytest.mark.parametrize("group_limit,top_movies_limit", [(2, 10), (6, 15)])
+def test_dashboard_cache_includes_the_requested_limits(database, monkeypatch, group_limit, top_movies_limit):
+    now = datetime(2026, 7, 30, 10, tzinfo=timezone.utc)
+    profile = _profile(1, "alpha")
+    profile.updated_at = now
+    database.add(profile)
+    _seed_cached_snapshot(database, timestamp=now, meta=_snapshot_meta(now.date()))
+    repository = AnalyticsRepository(database)
+    calls = []
+
+    def build(**kwargs):
+        calls.append(kwargs)
+        return _snapshot()
+
+    monkeypatch.setattr(repository, "build_dashboard_analytics_snapshot", build)
+    for _ in range(2):
+        repository.get_dashboard_analytics_snapshot(group_limit, top_movies_limit, now=now)
+    assert calls == [{"group_limit": group_limit, "top_movies_limit": top_movies_limit, "now": now}]
+
+
+def test_dashboard_cache_and_health_share_one_profile_read(database):
+    now = datetime(2026, 7, 30, 10, tzinfo=timezone.utc)
+    ready, pending, inactive = [_profile(i, f"member{i}") for i in range(1, 4)]
+    ready.last_scraped_at = datetime(2026, 7, 26, tzinfo=timezone.utc)
+    pending.scraping_status = "pending"
+    inactive.is_active = False
+    inactive.last_scraped_at = pending.last_scraped_at = now
+    ready.updated_at = pending.updated_at = inactive.updated_at = now
+    database.add_all([ready, pending, inactive])
+    cached = _seed_cached_snapshot(database, timestamp=now, meta=_snapshot_meta(now.date()))
+    statements = []
+
+    @event.listens_for(database.get_bind(), "before_cursor_execute")
+    def count_queries(_connection, _cursor, statement, *_args):
+        statements.append(statement)
+
+    snapshot, health = AnalyticsRepository(database).get_dashboard_snapshot_with_health(now=now)
+    assert len(statements) == 2
+    assert snapshot == cached
+    assert health["active_profiles"] == 2
+    assert health["completed_profiles"] == 1
+    assert health["last_synced_at"].startswith("2026-07-26")
 
 
 @pytest.mark.parametrize(

@@ -10,12 +10,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from auth import ClerkUser
+from database.film_state import profile_film_totals
 from database.models import (
     AppUser,
     Profile,
     ProfileAccessRequest,
     ProfileFollowEdge,
-    Rating,
     UserTrackedProfile,
 )
 from services.profile_username import canonical_profile_username
@@ -124,6 +124,17 @@ def accessible_profiles(db: Session, clerk_user: ClerkUser) -> list[Profile]:
     if clerk_user.is_admin:
         return db.query(Profile).order_by(Profile.updated_at.desc()).all()
     return tracked_profiles(db, clerk_user, app_user=app_user)
+
+
+def scoped_profiles(
+    db: Session, clerk_user: ClerkUser, scope: Optional[str],
+) -> list[Profile]:
+    """Use an admin's personal set when requested, preserving legacy defaults."""
+    if scope == "global" and not clerk_user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin role required for global analytics")
+    if scope == "tracked":
+        return tracked_profiles(db, clerk_user)
+    return accessible_profiles(db, clerk_user)
 
 
 def tracked_profiles(
@@ -251,15 +262,7 @@ def list_profile_catalog(
         .all()
     )
     profile_ids = [profile.id for profile in profiles]
-    rating_counts = {
-        profile_id: count
-        for profile_id, count in (
-            db.query(Rating.profile_id, func.count(Rating.id))
-            .filter(Rating.profile_id.in_(profile_ids) if profile_ids else false())
-            .group_by(Rating.profile_id)
-            .all()
-        )
-    }
+    totals = profile_film_totals(db, profile_ids)
 
     return {
         "profiles": [
@@ -268,7 +271,7 @@ def list_profile_catalog(
                 "username": profile.username,
                 "display_name": profile.display_name,
                 "profile_image_url": profile.profile_image_url,
-                "total_films": rating_counts.get(profile.id, 0),
+                "total_films": totals[profile.id].total_films,
                 "is_tracked": profile.id in tracked_profile_ids,
             }
             for profile in profiles

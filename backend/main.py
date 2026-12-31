@@ -16,9 +16,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Query, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.formparsers import MultiPartException
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from api.dependencies import get_active_upload_user
 from api.routes.activity import router as activity_router
 from api.routes.film_ratings import router as film_ratings_router
@@ -36,7 +36,11 @@ from api.routes.rating_comparison import router as rating_comparison_router
 from auth import ClerkUser, get_admin_user, get_current_user, get_upload_user
 from database.connection import engine, get_db, init_db
 from services.film_artwork import attach_event_artwork
-from database.models import Movie, Profile, ProfileFavoriteMovie, ProfileFilm, WatchEvent
+from database.film_state import (
+    STAR_VALUES, FilmTotals, active_films, current_film_rows, profile_diary,
+    has_imported_films, profile_film_totals, review_counts, unmapped_ratings,
+)
+from database.models import Movie, Profile, ProfileFavoriteMovie, WatchEvent
 from database.repository import (
     ProfileRepository, RatingRepository, ReviewRepository, AnalyticsRepository
 )
@@ -207,6 +211,7 @@ class PublicLibraryStats(BaseModel):
 
 class PublicSystemStats(BaseModel):
     library: Optional[PublicLibraryStats] = None
+    mixed_library: Optional[PublicLibraryStats] = None
     total_profiles: int = Field(ge=0)
     total_movies_tracked: int = Field(ge=0)
     total_reviews: int = Field(ge=0)
@@ -216,7 +221,7 @@ class PublicSystemStats(BaseModel):
 class PublicActivityPoint(BaseModel):
     month: str
     movies_watched: int = Field(ge=0)
-    unique_movies: int = Field(ge=0)
+    unique_movies: Optional[int] = Field(default=None, ge=0)
     average_rating: Optional[float] = Field(default=None, ge=0, le=5)
     is_partial: bool
 
@@ -264,16 +269,30 @@ def _safe_nonnegative_int(value) -> int:
     return max(0, numeric)
 
 
-def _safe_public_timestamp(value) -> datetime:
-    if isinstance(value, datetime):
-        return value
+def _safe_public_timestamp(value) -> Optional[datetime]:
+    """Never make an unavailable source look fresh by using the request time."""
     if isinstance(value, str):
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
-            pass
-    return datetime.now(timezone.utc)
+            return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _public_activity_point(point: dict) -> dict:
+    watches = _safe_nonnegative_int(point.get("movies_watched"))
+    distinct = _safe_nonnegative_int(point.get("unique_movies"))
+    # Older snapshots lack distinct counts. Only an empty month implies zero.
+    films = distinct if 0 < distinct <= watches else None
+    return {
+        "month": point["month"],
+        "movies_watched": watches,
+        "unique_movies": films if watches else 0,
+        "average_rating": _safe_public_rating(point.get("average_rating")),
+        "is_partial": point.get("is_partial") is True,
+    }
 
 
 def _safe_public_rating(value, default: Optional[float] = None) -> Optional[float]:
@@ -313,18 +332,20 @@ def _public_dashboard_payload(
     raw_summary = (snapshot.get("group_signals") or {}).get("summary") or {}
     activity_data = snapshot.get("activity_data") or []
     coverage = None
-    if feed_health and feed_health.get("checked_at"):
+    if feed_health and (checked_at := _safe_public_timestamp(feed_health.get("checked_at"))):
         counts = feed_health.get("profiles") or {}
         coverage = {
             "active": _safe_nonnegative_int(counts.get("active")),
             "fresh": _safe_nonnegative_int(counts.get("fresh")),
             "window_seconds": max(60, _safe_nonnegative_int(feed_health.get("freshness_window_seconds"))),
-            "checked_at": _safe_public_timestamp(feed_health["checked_at"]),
+            "checked_at": checked_at,
         }
-    library = system_stats.get("library")
-    public_library = None
-    if isinstance(library, dict):
-        public_library = {
+
+    def library_stats(key: str) -> Optional[dict]:
+        library = system_stats.get(key)
+        if not isinstance(library, dict):
+            return None
+        return {
             "films": _safe_nonnegative_int(library.get("films")),
             "average_rating": _safe_public_rating(library.get("average_rating")),
             "rating_distribution": _public_rating_distribution(library.get("rating_distribution")),
@@ -332,7 +353,8 @@ def _public_dashboard_payload(
 
     return {
         "system_stats": {
-            "library": public_library,
+            "library": library_stats("library"),
+            "mixed_library": library_stats("mixed_library"),
             "total_profiles": _safe_nonnegative_int(system_stats.get("total_profiles")),
             "total_movies_tracked": _safe_nonnegative_int(system_stats.get("total_movies_tracked")),
             "total_reviews": _safe_nonnegative_int(system_stats.get("total_reviews")),
@@ -343,13 +365,7 @@ def _public_dashboard_payload(
         },
         "rating_distribution": _public_rating_distribution(snapshot.get("rating_distribution")),
         "activity_data": [
-            {
-                "month": point["month"],
-                "movies_watched": _safe_nonnegative_int(point.get("movies_watched")),
-                "unique_movies": _safe_nonnegative_int(point.get("unique_movies")),
-                "average_rating": _safe_public_rating(point.get("average_rating")),
-                "is_partial": point.get("is_partial") is True,
-            }
+            _public_activity_point(point)
             for point in activity_data
             if isinstance(point, dict)
             and isinstance(point.get("month"), str)
@@ -371,13 +387,9 @@ def _public_dashboard_payload(
             "feeds": coverage,
             "active_profiles": _safe_nonnegative_int(profile_health.get("active_profiles")),
             "completed_profiles": _safe_nonnegative_int(profile_health.get("completed_profiles")),
-            "last_synced_at": (
-                _safe_public_timestamp(profile_health.get("last_synced_at"))
-                if profile_health.get("last_synced_at")
-                else None
-            ),
+            "last_synced_at": _safe_public_timestamp(profile_health.get("last_synced_at")),
         },
-        "timestamp": _safe_public_timestamp(snapshot.get("timestamp")),
+        "timestamp": _safe_public_timestamp(snapshot.get("timestamp")) or datetime.now(timezone.utc),
     }
 
 
@@ -532,7 +544,29 @@ class _UploadBodyLimit:
         await self.app(scope, bounded_receive, send)
 
 
+class _ResponsePolicy:
+    """Keep scoped responses and errors out of shared and browser caches.
+
+    The public aggregate route opts in to caching explicitly. Do not buffer
+    streaming exports or uploads to set response headers.
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def set_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("Cache-Control", "private, no-store")
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+            await send(message)
+
+        await self.app(scope, receive, set_headers if scope["type"] == "http" else send)
+
+
 app.add_middleware(_UploadBodyLimit)
+app.add_middleware(_ResponsePolicy)
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -606,8 +640,6 @@ async def get_public_profile(
     Signed-in profile snapshot used by the legacy share-page URL.
     Access is limited to profiles visible to the caller.
     """
-    rating_repo = RatingRepository(db)
-
     profile = require_profile_access(db, user, username)
     if not profile.is_active:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -615,19 +647,11 @@ async def get_public_profile(
     if profile.scraping_status != "completed":
         raise HTTPException(status_code=404, detail="Profile has no public data yet")
 
-    all_entries = rating_repo.get_ratings_by_profile(profile.id)
-    total_films = len(all_entries)
-    rated_films = len([entry for entry in all_entries if entry.rating is not None and entry.rating > 0])
-    liked_films = len([entry for entry in all_entries if entry.is_liked])
-    avg_rating = _safe_json_float(profile.avg_rating, 0.0)
-
+    totals = profile_film_totals(db, [profile.id])[profile.id]
     return {
         "username": profile.username,
-        "total_films": total_films,
-        "rated_films": rated_films,
-        "liked_films": liked_films,
-        "avg_rating": avg_rating,
-        "total_reviews": profile.total_reviews or 0,
+        **totals.counts(),
+        "total_reviews": review_counts(db, [profile.id]).get(profile.id, profile.total_reviews or 0),
         "profile_image_url": profile.profile_image_url,
         "bio": profile.bio,
         "location": profile.location,
@@ -773,48 +797,36 @@ def extract_zip_file(uploaded_file, temp_dir):
 
 # Profile Management Endpoints
 def _serialize_profiles(db: Session, profiles) -> dict:
-    rating_repo = RatingRepository(db)
     profile_list = []
     active = [profile for profile in profiles if profile.is_active]
+    profile_ids = [profile.id for profile in active]
+    totals = profile_film_totals(db, profile_ids)
+    reviews = review_counts(db, profile_ids)
     # Letterboxd does not publish a join date on a public profile page -- it
     # only appears in an account's own export -- so every scraped profile has
     # none and the card read "Member Since: Unknown" for all but one. The first
     # logged diary entry is something we do hold for everyone, and for the one
     # profile that has both they agree to within a week.
-    first_logged: Dict[int, Any] = {}
+    first_logged = {}
     if active:
         first_logged = dict(
             db.query(WatchEvent.profile_id, func.min(WatchEvent.watched_date))
             .filter(
-                WatchEvent.profile_id.in_([profile.id for profile in active]),
+                WatchEvent.profile_id.in_(profile_ids),
                 # Active events only. The Member card's "First logged" already
                 # excludes superseded rows, and the roster's SINCE read the
                 # same fact without the filter — so a re-imported profile
                 # could carry two different first-logged years on two panels.
                 WatchEvent.superseded_at.is_(None),
+                WatchEvent.watched_date <= datetime.now(timezone.utc).date(),
             )
             .group_by(WatchEvent.profile_id)
             .all()
         )
     for profile in active:
         profile_dict = profile.to_dict()
-        all_entries = rating_repo.get_ratings_by_profile(profile.id)
-        
-        # Calculate separate counts
-        total_films = len(all_entries)  # All films in database (watched/rated/liked)
-        rated_films = len([r for r in all_entries if r.rating is not None and r.rating > 0])  # Only films with actual ratings
-        liked_films = len([r for r in all_entries if r.is_liked])  # Films that are liked
-        
-        profile_dict['total_films'] = total_films  # All films discovered
-        profile_dict['rated_films'] = rated_films  # Only films with ratings
-        profile_dict['liked_films'] = liked_films  # Only films that are liked
-        # Remove total_movies to avoid confusion - use total_films instead
-        
-        if rated_films > 0:
-            profile_dict['avg_rating'] = sum(r.rating for r in all_entries if r.rating and r.rating > 0) / rated_films
-        else:
-            profile_dict['avg_rating'] = 0
-
+        profile_dict.update(totals[profile.id].counts())
+        profile_dict['total_reviews'] = reviews.get(profile.id, profile.total_reviews or 0)
         profile_dict['data_coverage'] = extract_data_coverage(profile.enhanced_metrics)
         earliest = first_logged.get(profile.id)
         profile_dict['first_logged_date'] = earliest.isoformat() if earliest else None
@@ -875,19 +887,18 @@ async def get_consolidated_dashboard_analytics(
 
 
 @app.get("/api/public/dashboard", response_model=PublicDashboardResponse)
-async def get_public_dashboard_analytics(
+def get_public_dashboard_analytics(
     response: Response,
     db: Session = Depends(get_db),
 ):
     """Return one identity-free aggregate snapshot for the public homepage."""
 
     analytics_repo = AnalyticsRepository(db)
-    snapshot = analytics_repo.get_dashboard_analytics_snapshot(
+    snapshot, health = analytics_repo.get_dashboard_snapshot_with_health(
         group_limit=6,
         top_movies_limit=10,
     )
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    health = analytics_repo.get_public_profile_health()
     feeds = rss_health_check(db)
     return _public_dashboard_payload(
         snapshot,
@@ -1024,30 +1035,23 @@ def _profile_external_links(profile: Profile) -> List[dict]:
     return links
 
 
-def _profile_favorite_films(db: Session, profile_id: int) -> List[dict]:
-    """Letterboxd's four favourite films for a profile, in display order."""
+def _profile_favorite_films(
+    db: Session, profile_id: int, *, include_legacy: Optional[bool] = None,
+) -> List[dict]:
+    """Letterboxd's four favourite films in display order, with current ratings."""
+    if include_legacy is None:
+        include_legacy = unmapped_ratings(db, [profile_id]).first() is not None
+    films = active_films(db, [profile_id], include_legacy=include_legacy)
     rows = (
-        db.query(ProfileFavoriteMovie, Movie)
+        db.query(ProfileFavoriteMovie, Movie, films.c.id, films.c.rating)
         .join(Movie, Movie.id == ProfileFavoriteMovie.movie_id)
+        .outerjoin(films, films.c.movie_id == ProfileFavoriteMovie.movie_id)
         .filter(ProfileFavoriteMovie.profile_id == profile_id)
         .order_by(ProfileFavoriteMovie.position.asc())
         .all()
     )
-    # A stated favourite and a logged one are different claims, and the gap
-    # between them is the interesting part: across the tracked profiles, four
-    # favourites are absent from their owner's diary entirely and five more are
-    # logged without ever being rated.
-    library = {
-        movie_id: rating
-        for movie_id, rating in db.query(ProfileFilm.movie_id, ProfileFilm.rating)
-        .filter(
-            ProfileFilm.profile_id == profile_id,
-            ProfileFilm.removed_at.is_(None),
-        )
-        .all()
-    }
     favorites: List[dict] = []
-    for favorite, movie in rows:
+    for favorite, movie, film_id, rating in rows:
         letterboxd_url = movie.letterboxd_url
         if not letterboxd_url and movie.letterboxd_slug:
             letterboxd_url = f"https://letterboxd.com/film/{movie.letterboxd_slug}/"
@@ -1061,12 +1065,8 @@ def _profile_favorite_films(db: Session, profile_id: int) -> List[dict]:
                 # None means "not in their diary at all"; a row present with a
                 # null rating means watched but never scored. The two read very
                 # differently under a picture somebody chose as a favourite.
-                "in_library": favorite.movie_id in library,
-                "own_rating": (
-                    float(library[favorite.movie_id])
-                    if library.get(favorite.movie_id) is not None
-                    else None
-                ),
+                "in_library": film_id is not None,
+                "own_rating": rating if rating in STAR_VALUES else None,
             }
         )
     return favorites
@@ -1076,8 +1076,9 @@ def _profile_header_payload(
     db: Session,
     profile: Profile,
     *,
-    films_this_year: Optional[int] = None,
-    total_films: Optional[int] = None,
+    films_this_year: Optional[int],
+    totals: FilmTotals,
+    total_reviews: int,
 ) -> dict:
     """Serialize everything Letterboxd's own profile header shows, plus ours.
 
@@ -1087,6 +1088,9 @@ def _profile_header_payload(
     treat null as "not observed" and render nothing for it.
     """
     stats_snapshot = profile.stats_snapshot if isinstance(profile.stats_snapshot, dict) else None
+    average = totals.avg_rating
+    if not totals.total_films and profile.avg_rating and not has_imported_films(db, profile.id):
+        average = _safe_public_rating(profile.avg_rating)
     return {
         "username": profile.username,
         "display_name": profile.display_name,
@@ -1111,11 +1115,11 @@ def _profile_header_payload(
         # Derived from the synced diary, because Letterboxd's "this year"
         # counter is not carried in any import surface.
         "films_this_year": films_this_year,
-        "favorites": _profile_favorite_films(db, profile.id),
+        "favorites": _profile_favorite_films(db, profile.id, include_legacy=totals.include_legacy),
         # Spyboxd-only context that Letterboxd's page never shows.
-        "synced_films": total_films,
-        "avg_rating": _safe_json_float(profile.avg_rating, 0.0),
-        "total_reviews": profile.total_reviews,
+        "synced_films": totals.total_films,
+        "avg_rating": average,
+        "total_reviews": total_reviews,
         "last_scraped_at": profile.last_scraped_at.isoformat() if profile.last_scraped_at else None,
         "metadata_synced_at": profile.metadata_synced_at.isoformat() if profile.metadata_synced_at else None,
         # Letterboxd's own /<user>/stats/ figures, forwarded as observed:
@@ -1125,56 +1129,47 @@ def _profile_header_payload(
     }
 
 
+def _recent_entry(row) -> dict:
+    return {
+        "movie_id": row.movie_id,
+        "movie_title": row.movie_title,
+        "movie_year": row.movie_year,
+        "rating": row.rating if row.rating in STAR_VALUES else None,
+        "watched_date": row.watched_date.isoformat() if row.watched_date else None,
+        "is_rewatch": bool(row.is_rewatch),
+        "tags": _safe_tag_list(row.tags),
+    }
+
+
 @app.get("/profiles/{username}/analysis")
 async def get_analysis(
     username: str,
     db: Session = Depends(get_db),
     user: ClerkUser = Depends(get_current_user),
 ):
-    """Get detailed analysis for a specific profile"""
-    profile_repo = ProfileRepository(db)
-    rating_repo = RatingRepository(db)
-    review_repo = ReviewRepository(db)
-    
+    """Use film state for current ratings and occurrences for watch history."""
     profile = require_profile_access(db, user, username)
     if not profile.is_active or profile.scraping_status != "completed":
         raise HTTPException(status_code=404, detail="Profile has no available analysis")
 
-    # Get rating distribution
-    rating_distribution = rating_repo.get_rating_distribution(profile.id)
-    
-    # Get monthly stats
-    monthly_stats = rating_repo.get_monthly_watch_stats(profile.id, months=12)
-    
-    # Get recent ratings and reviews
-    recent_ratings = rating_repo.get_ratings_by_profile(profile.id, limit=20)
-    recent_reviews = review_repo.get_reviews_by_profile(profile.id, limit=10)
-    
-    # Get recent watching trend (movies with watched dates)
-    recent_watching = rating_repo.get_ratings_by_profile(profile.id)
-    recent_watching_with_dates = [r for r in recent_watching if r.watched_date]
-    recent_watching_sorted = sorted(recent_watching_with_dates, key=lambda x: x.watched_date, reverse=True)[:10]
-    
-    # Calculate detailed film counts
-    all_entries = rating_repo.get_ratings_by_profile(profile.id)
-    total_films = len(all_entries)
-    rated_films = len([r for r in all_entries if r.rating is not None and r.rating > 0])
-    liked_films = len([r for r in all_entries if r.is_liked])
+    today = datetime.now(timezone.utc).date()
+    totals = profile_film_totals(db, [profile.id])[profile.id]
+    monthly_stats = RatingRepository(db).get_monthly_watch_stats(profile.id, months=12, as_of=today)
+    total_reviews = review_counts(db, [profile.id]).get(profile.id, profile.total_reviews or 0)
+    recent_reviews = ReviewRepository(db).get_reviews_by_profile(profile.id, limit=10, as_of=today)
+    films_this_year, watches = profile_diary(db, profile.id, today)
 
-    # Letterboxd's header shows a "this year" count that no import surface
-    # carries, so derive it from watch dates. A dataset with no watch dates at
-    # all cannot answer the question, and reports null instead of a false zero.
-    dated_entries = [r for r in all_entries if r.watched_date]
-    current_year = datetime.now(timezone.utc).year
-    films_this_year = (
-        len([r for r in dated_entries if r.watched_date.year == current_year])
-        if dated_entries
-        else None
-    )
-
-    # Aggregate film-level tag usage across every entry for this profile
-    tag_usage: dict = {}
-    for entry in all_entries:
+    # Read the tag and rating projection once without materializing an entire
+    # ORM library for each of the counts, recent lists and tag summary.
+    recent_ratings = []
+    rating_distribution: dict[str, int] = {}
+    tag_usage: dict[str, int] = {}
+    for entry in current_film_rows(db, profile.id, totals.include_legacy).yield_per(500):
+        if entry.rating in STAR_VALUES:
+            key = str(entry.rating)
+            rating_distribution[key] = rating_distribution.get(key, 0) + 1
+            if len(recent_ratings) < 20 and (entry.watched_date is None or entry.watched_date <= today):
+                recent_ratings.append(_recent_entry(entry))
         for tag in _safe_tag_list(entry.tags):
             tag_usage[tag] = tag_usage.get(tag, 0) + 1
     tag_counts = [
@@ -1182,14 +1177,10 @@ async def get_analysis(
         for tag, count in sorted(tag_usage.items(), key=lambda item: (-item[1], item[0].lower()))
     ]
 
-
-    analysis = {
+    return {
         "username": profile.username,
-        "total_films": total_films,
-        "rated_films": rated_films,
-        "liked_films": liked_films,
-        "avg_rating": _safe_json_float(profile.avg_rating, 0.0),
-        "total_reviews": profile.total_reviews,
+        **totals.counts(),
+        "total_reviews": total_reviews,
         "join_date": profile.join_date.isoformat() if profile.join_date else None,
         "last_scraped_at": profile.last_scraped_at.isoformat() if profile.last_scraped_at else None,
         "scraping_status": profile.scraping_status,
@@ -1199,46 +1190,32 @@ async def get_analysis(
             db,
             profile,
             films_this_year=films_this_year,
-            total_films=total_films,
+            totals=totals,
+            total_reviews=total_reviews,
         ),
         "rating_distribution": rating_distribution,
         "monthly_stats": monthly_stats,
         "tag_counts": tag_counts,
-        "recent_ratings": [
-            {
-                "movie_title": r.movie_title,
-                "movie_year": r.movie_year,
-                "rating": _safe_json_float(r.rating),
-                "watched_date": r.watched_date.isoformat() if r.watched_date else None,
-                "is_rewatch": r.is_rewatch,
-                "tags": _safe_tag_list(r.tags)
-            } for r in recent_ratings
-        ],
+        "recent_ratings": recent_ratings,
         "recent_reviews": [
             {
+                **({"movie_id": r.movie_id} if r.movie_id is not None else {}),
                 "movie_title": r.movie_title,
                 "movie_year": r.movie_year,
-                "rating": _safe_json_float(r.rating),
+                "rating": r.rating if r.rating in STAR_VALUES else None,
                 "review_text": r.review_text[:200] + "..." if r.review_text and len(r.review_text) > 200 else r.review_text,
                 "contains_spoilers": bool(r.contains_spoilers),
-                "published_date": r.published_date.isoformat() if r.published_date else None,
+                "published_date": (
+                    r.published_date.isoformat() if r.published_date else
+                    r.published_at.date().isoformat() if r.published_at else None
+                ),
                 "likes_count": r.likes_count,
                 "tags": _safe_tag_list(r.tags)
             } for r in recent_reviews
         ],
-        "recent_watching_trend": [
-            {
-                "movie_title": r.movie_title,
-                "movie_year": r.movie_year,
-                "watched_date": r.watched_date.isoformat() if r.watched_date else None,
-                "rating": _safe_json_float(r.rating),
-                "is_rewatch": r.is_rewatch,
-                "tags": _safe_tag_list(r.tags)
-            } for r in recent_watching_sorted
-        ]
+        "recent_watching_trend": [_recent_entry(row) for row in watches],
     }
 
-    return analysis
 
 @app.post("/profiles/create")
 async def create_profile(
